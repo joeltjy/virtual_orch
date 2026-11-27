@@ -1,4 +1,5 @@
 #include "VirtualOrch/reduction/HybridGroupReductionTransformer.h"
+#include "VirtualOrch/UserSettings.h"
 #include "VirtualOrch/reduction/GroupChord.h"
 
 #include "VirtualOrch/KeyLanding.h"
@@ -233,23 +234,32 @@ auto HybridGroupReductionTransformer::applySettings() -> void {
     // with the substitution, half the fires in a B-flat/D passage played chords made for other pitches
     w.outsideTopFiveAsRankOne = false;
     w.maxFireNotes = getMaxPolyphony(); // monophonic (cap 1): a fire places one note, not COUNT
+    // "hybrid" (Nov 27 2026, viewer trial): the free notes one mono line, the WAIT-fired notes anything
+    w.freeMonophonic = UserSettings::simultaneousHybrid();
+    if (w.freeMonophonic)
+        w.maxFireNotes = 0;
     w.ascendingChords = true; // W's rule: pitch >= the previous one at a shared onset
     w.maxAheadCs = 300;       // W: onsets at most 3 s ahead
-    w.tdLevel = s.tdLevel;
-    w.tdGamma = tdGamma(false);
-    w.sizeBias = s.sizeBias;
-    w.chordBeta = s.chordBeta;
-    w.sizeBiasLog = s.sizeBiasLog;
-    w.gammaLogTilt = s.gammaLogTilt;
-    w.durationTilt = s.durationTilt;
-    w.maxGapCs = s.maxGapCs;
+    // Model 2 (the piano playing) has no density target (Joel, Nov 27 2026: simultaneous playing is auto or
+    // monophonic only): as TD AUTO, whatever the TD / OD / CD. Only model 1 (continuation) is steered.
+    w.tdLevel = TemporalDensity::kAuto;
+    w.tdGamma = std::nullopt;
+    w.sizeBias = 0.0f;
+    w.chordBeta = std::nullopt;
+    w.sizeBiasLog = false;
+    w.gammaLogTilt = false;
+    w.durationTilt = 0.0f;
+    w.maxGapCs = 0;
+    w.targetGapCs = 0.0f;
+    w.guardGapLoCs = 0;
+    w.guardGapHiCs = 0;
     // model 2: the main adjustments (all OFF by default) with the widget's taus
     w.pitchBias = biases && isPitchBiasEnabled();
-    w.durationBias = biases && isDurationBiasEnabled() && durationBiasAtTd(td);
+    w.durationBias = biases && isDurationBiasEnabled() && durationBiasAtTd(TemporalDensity::kAuto);
     w.onsetGapBias = biases && isOnsetGapBiasEnabled();
     w.shortGap = isShortGapPenaltyEnabled();
     w.logitTd = isLogitTdEnabled();
-    w.tdDurationTaper = w.logitTd && getMaxPolyphony() > 0 && td > 4;
+    w.tdDurationTaper = false; // no target
     w.pitchTau = getPitchTauBase();
     w.pitchTauPrime = getPitchTauPrimeBase();
     w.durationTau = getDurationTauBase();
@@ -432,6 +442,7 @@ auto HybridGroupReductionTransformer::tickTdControl() -> void {
         lastOdUpdateMs = -1;
         lastOdGammaMs = -1;
         betaValue.store(0.0f);
+        thetaValue.store(0.0f);
         splitSizeValue.store(0.0f);
         splitLengthValue.store(0.0f);
         lastTdTickMs = wallMs(); // the first update after a full tick of new notes
@@ -445,6 +456,11 @@ auto HybridGroupReductionTransformer::tickTdControl() -> void {
             OpLog::emit(OpLog::Src::Rt, "TD_CTRL_SOFT_RESET",
                         {{"gamma_m1", tdControlSilent.current().gamma}, {"gamma_m2", tdControlWait.current().gamma}});
     }
+    // The OT's tremolo lever (theta) belongs to model 1's CD control: 0 while model 2 plays (no target), the CD
+    // controller's again when model 1 draws. Re-sent on every step so the command stays fresh and the OT's own
+    // TD-based tremolo controller stays off.
+    if (split)
+        DensitySplit::commandTremolo(silentActive.load() ? thetaValue.load() : 0.0f, juce::Time::getMillisecondCounterHiRes());
     const int64_t nowMs = wallMs();
     if (lastTdTickMs >= 0 && static_cast<double>(nowMs - lastTdTickMs) < TdController::kTickMs)
         return;
@@ -591,7 +607,7 @@ auto HybridGroupReductionTransformer::tickTdControl() -> void {
         // OD v2: gamma on its own cadence (tickOdV2), which takes the engines' sensitivity
     } else {
         tickOne(tdControlSilent, silentEngine, "m1");
-        tickOne(tdControlWait, waitEngine, "m2");
+        // model 2 has no density target: its controller does not tick (so it does not wind up either)
     }
     const std::lock_guard<std::mutex> lock(tdViewMutex);
     tdViews = std::move(views);
@@ -701,7 +717,10 @@ auto HybridGroupReductionTransformer::tickCd() -> void {
 }
 
 auto HybridGroupReductionTransformer::tickCd(const GroupTokenEngine::SplitStats &st1,
-                                             const GroupTokenEngine::SplitStats &st2) -> void {
+                                             const GroupTokenEngine::SplitStats &modelTwo) -> void {
+    // model 2 has no density target: its draws are not the controller's to learn from (its stats are dropped)
+    (void) modelTwo;
+    const GroupTokenEngine::SplitStats st2{};
     const int32_t td = tdValueProvider ? tdValueProvider() : TemporalDensity::kAuto;
     const bool split = DensitySplit::enabled.load() && (td != TemporalDensity::kAuto || DensitySplit::odOverride.load() > 0);
     if (! split)
@@ -769,7 +788,8 @@ auto HybridGroupReductionTransformer::tickCd(const GroupTokenEngine::SplitStats 
     in.clockRunning = clockRunning;
     const auto &cd = cdControl.tick(in);
     using L = DensitySplit::CdController;
-    DensitySplit::commandTremolo(static_cast<float>(cd.x[L::Tremolo]), juce::Time::getMillisecondCounterHiRes());
+    thetaValue.store(static_cast<float>(cd.x[L::Tremolo]));
+    DensitySplit::commandTremolo(silentActive.load() ? thetaValue.load() : 0.0f, juce::Time::getMillisecondCounterHiRes());
     splitSizeValue.store(static_cast<float>(cd.x[L::Size]));
     splitLengthValue.store(static_cast<float>(cd.x[L::Length]));
     betaValue.store(static_cast<float>(cd.x[L::Beta]));

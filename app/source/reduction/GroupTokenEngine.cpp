@@ -1297,7 +1297,8 @@ auto GroupTokenEngine::countCommittedForBias(int32_t onsetCs, int notes) -> void
     }
 }
 
-auto GroupTokenEngine::drawBody(int32_t onsetCs, int32_t minPitch, bool pianoAllowed, bool stacked) -> std::optional<OutNote> {
+auto GroupTokenEngine::drawBody(int32_t onsetCs, int32_t minPitch, bool pianoAllowed, bool stacked, bool freeNote)
+    -> std::optional<OutNote> {
     drewPianoPitch = false;
     drewForcedChordNote = false;
     auto desired = tokens();
@@ -1373,7 +1374,8 @@ auto GroupTokenEngine::drawBody(int32_t onsetCs, int32_t minPitch, bool pianoAll
     // v1.4: a velocity (a single note; 8..120, 0 would be a note-off in the app) or a SHAPE x N (a group on this
     // bass), then the group's velocity. No groups in the line modes or under a one-note chord cap.
     auto ranges3 = velocityRanges();
-    if (! isLine() && cfg.maxChordNotes > 1)
+    const bool groupsOk = ! isLine() && cfg.maxChordNotes > 1 && ! (cfg.freeMonophonic && freeNote); // a mono line: no group
+    if (groupsOk)
         ranges3.insert(ranges3.begin(), allShapes());
     std::vector<float> shaped;
     if (cfg.sizeBias != 0.0f || cfg.pitchBias) { // the size and pitch bias on the SHAPE x N tokens
@@ -1381,7 +1383,7 @@ auto GroupTokenEngine::drawBody(int32_t onsetCs, int32_t minPitch, bool pianoAll
         applyShapeBias(shaped, note - kOrch0, onsetCs);
         l3 = &shaped;
     }
-    if (cfg.chordBeta.has_value() && ! isLine() && cfg.maxChordNotes > 1) // DensitySplit: alpha's slope (shapes drawable)
+    if (cfg.chordBeta.has_value() && groupsOk) // DensitySplit: alpha's slope (shapes drawable)
     {
         countShapeDraw(rangeProbs(*l3, ranges3, cfg.otherTemperature, cfg.minP), cfg.otherTemperature);
         countShapeReach(*l3, ranges3);
@@ -1455,6 +1457,8 @@ auto GroupTokenEngine::drawEvent() -> std::vector<OutNote> {
     else
         lo = std::max({cur.floorCs, cur.exclHiCs == INT32_MIN ? INT32_MIN : cur.exclHiCs + 1, nowCs});
     lo = std::max(lo, cfg.minOnsetCs); // the polyphony cap
+    if (cfg.freeMonophonic && ! line && cur.freeLineEndCs != INT32_MIN)
+        lo = std::max(lo, cur.freeLineEndCs); // the free line: no overlap with the previous free note
     if (lo - baseCs > kOnsetMax)
         return out; // past the end of the onset window: wait until the base moves on (maybeShrinkContext);
                     // clamped, every further note was stacked on onset 9999
@@ -1464,7 +1468,7 @@ auto GroupTokenEngine::drawEvent() -> std::vector<OutNote> {
     const int32_t loRel = rel(lo);
     const int32_t hiRel = std::min(kOnsetMax, std::max(loRel, hi - baseCs));
     std::vector<std::pair<int32_t, int32_t>> ranges{{loRel, hiRel + 1}};
-    const bool chordOk = ! line && cur.chordOnCs != INT32_MIN && cur.chordOnCs >= nowCs - cfg.chordLateCs
+    const bool chordOk = ! line && ! cfg.freeMonophonic && cur.chordOnCs != INT32_MIN && cur.chordOnCs >= nowCs - cfg.chordLateCs
                          && cur.chordOnCs >= cfg.minOnsetCs && cur.chordOnCs < lo
                          && (! cfg.ascendingChords || cur.lastOrchPitch <= std::min(kPianoHigh, cfg.pitchHigh))
                          && cur.chordCount < std::min(cfg.maxChordNotes, kMaxChord);
@@ -1724,7 +1728,10 @@ auto GroupTokenEngine::drawEvent() -> std::vector<OutNote> {
     // a WAIT is [first piano quad][orchestra quads][other piano quads], so after a piano group the model often wants
     // another piano note; masked to orchestra pitches (ascending within the onset) it walked up the scale into a
     // 12-note cluster. A piano pitch drops the onset and duration, and the next plain onset is strictly later.
-    auto note = drawBody(onset, same && cfg.ascendingChords ? cur.lastOrchPitch : kPianoLow, chordMode(), same);
+    // the free mono line (freeMonophonic): C#4 and up (PolyphonyCap::kMonoLowestPitch), while the register reaches it
+    const int32_t freeFloor = cfg.freeMonophonic && cfg.pitchHigh >= 61 ? 61 : kPianoLow;
+    auto note = drawBody(onset, std::max(same && cfg.ascendingChords ? cur.lastOrchPitch : kPianoLow, freeFloor), chordMode(),
+                         same, true);
     if (! note.has_value()) {
         if (drewForcedChordNote) {
             drawLog.clear();
@@ -1760,6 +1767,8 @@ auto GroupTokenEngine::drawEvent() -> std::vector<OutNote> {
     cur.chordCount = same ? cur.chordCount + 1 : 1;
     cur.lastOrchPitch = note->pitch;
     cur.clockCs = cur.floorCs = cur.chordOnCs = onset;
+    if (cfg.freeMonophonic)
+        cur.freeLineEndCs = onset + std::max(1, note->durationCs);
     cur.exclHiCs = onset + gap();
     event("orch", onset, note->pitch, note->durationCs);
     out.push_back(*note);
@@ -2631,6 +2640,8 @@ auto GroupTokenEngine::interrupt() -> void {
 }
 
 auto GroupTokenEngine::dropGeneratedFrom(int32_t cutCs) -> void {
+    if (cur.freeLineEndCs != INT32_MIN && cur.freeLineEndCs > cutCs)
+        cur.freeLineEndCs = cutCs; // the free line's notes from the cut on are gone
     mirrored.erase(std::remove_if(mirrored.begin(), mirrored.end(), [cutCs](const auto &n) { return n.onsetCs >= cutCs; }),
                    mirrored.end());
     // Only the orchestra notes from the cut on go; piano notes after it are written back (the legacy rewind).

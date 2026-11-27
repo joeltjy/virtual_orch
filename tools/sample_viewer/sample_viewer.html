@@ -98,7 +98,7 @@ pre { white-space: pre-wrap; font-size: 11px; color: var(--ink2); max-height: 16
   <h2>Run</h2>
   <div class="row"><label>Prompt (continuation), s</label><input type="number" id="promptS" value="5" step="0.5" min="0.5"></div>
   <div class="row"><label>Continuation length, s</label><input type="number" id="seconds" value="15" step="1" min="1"></div>
-  <div class="row" id="simModeRow"><label>Simultaneous mode</label><select id="simMode"><option value="auto">auto (no TD / OD / CD target)</option><option value="monophonic">monophonic (auto + one note at a time)</option></select></div>
+  <div class="row" id="simModeRow"><label>Simultaneous mode</label><select id="simMode"><option value="auto">auto (no TD / OD / CD target)</option><option value="hybrid">hybrid (free notes one mono line from C#4, WAIT notes anything)</option><option value="monophonic">monophonic (auto + one note at a time)</option></select></div>
   <div class="row"><label>Tail after the input, s</label><input type="number" id="tailS" value="3" step="1" min="0"></div>
   <h2>Logit adjustments <button id="resetPreset" style="float:right;font-size:11px;padding:1px 6px">reset to preset</button></h2>
   <div id="logitBox"></div>
@@ -109,8 +109,7 @@ pre { white-space: pre-wrap; font-size: 11px; color: var(--ink2); max-height: 16
   <div class="row"><label>TD</label><select id="td"><option>auto</option><option selected>8</option><option>16</option><option>32</option><option>64</option><option>128</option></select></div>
   <div class="row"><label>Model 2 start delay, ms</label><input type="number" id="startDelayMs" step="500" min="0"></div>
   <div class="row"><label>Mood preset</label><select id="moodPreset"><option value="">none</option></select></div>
-  <div class="row"><label>Preset sets its register mix</label><input type="checkbox" id="presetRegisterMix" checked></div>
-  <div class="note" id="presetNote" style="display:none">The preset sets the instruments, TD and register (with the mix: AUTO and its register mix), over the two settings below.</div>
+  <div class="note" id="presetNote" style="display:none">The preset sets the instruments, TD / OD and its pitch bounds (register AUTO), over the settings below.</div>
   <div class="row"><label>OT instruments</label><select id="otInstruments"></select></div>
   <div class="row"><label>Orchestration mode</label><select id="orchMode"><option value="jam">Jam</option><option value="accompaniment">Accompaniment</option></select></div>
   <div class="row"><label>OT temperatures</label><span><input type="number" id="temp0" step="0.05" style="width:52px"><input type="number" id="temp1" step="0.05" style="width:52px"><input type="number" id="temp2" step="0.05" style="width:52px"></span></div>
@@ -186,7 +185,7 @@ $("otInstruments").innerHTML = Object.keys(INSTRUMENT_SETS).map(k => `<option>${
 $("moodPreset").innerHTML += ["Solemn", "Mysterious", "Tender", "Playful", "Passionate", "Heroic", "Stormy", "Grand"].map(k => `<option>${k}</option>`).join("");
 function syncPresetUi() {
   const on = $("moodPreset").value !== "";
-  $("td").disabled = on; $("otInstruments").disabled = on; $("presetRegisterMix").disabled = !on;
+  $("td").disabled = on; $("otInstruments").disabled = on;
   $("presetNote").style.display = on ? "block" : "none";
 }
 $("moodPreset").addEventListener("change", syncPresetUi);
@@ -233,7 +232,7 @@ function applySettingsToForm(v) {
   $("outerVoicesOutward").checked = v.outerVoicesOutward; $("oneInstrumentPerOctave").checked = v.oneInstrumentPerOctave;
   $("sustainPedal").checked = v.sustainPedal;
   $("otInstruments").value = INSTRUMENT_SETS[v.instruments] ? v.instruments : "Grand";
-  $("moodPreset").value = v.moodPreset || ""; $("presetRegisterMix").checked = v.presetRegisterMix !== false;
+  $("moodPreset").value = v.moodPreset || "";
   $("odTarget").value = v.odTarget || ""; $("cdTarget").value = v.cdTarget || "";
   syncPresetUi(); syncOdCdUi();
 }
@@ -247,7 +246,7 @@ function formValues() {
   v.outerVoicesOutward = $("outerVoicesOutward").checked; v.oneInstrumentPerOctave = $("oneInstrumentPerOctave").checked;
   v.sustainPedal = $("sustainPedal").checked;
   v.instruments = $("otInstruments").value;
-  v.moodPreset = $("moodPreset").value; v.presetRegisterMix = $("presetRegisterMix").checked;
+  v.moodPreset = $("moodPreset").value;
   v.odTarget = $("odTarget").value; v.cdTarget = $("cdTarget").value;
   return v;
 }
@@ -268,7 +267,7 @@ $("generate").addEventListener("click", async () => {
                      td: v.td === "auto" ? "auto" : parseInt(v.td), startDelayMs: v.startDelayMs, orchestrationMode: v.orchestrationMode,
                      outputTemperatures: v.temps, outerVoicesOutward: v.outerVoicesOutward, oneInstrumentPerOctave: v.oneInstrumentPerOctave,
                      sustainPedal: v.sustainPedal, instruments: INSTRUMENT_SETS[v.instruments] || INSTRUMENT_SETS.Grand,
-                     moodPreset: v.moodPreset || "", presetRegisterMix: v.presetRegisterMix,
+                     moodPreset: v.moodPreset || "",
                      odTarget: parseInt(v.odTarget) || 0, cdTarget: parseFloat(v.cdTarget) || 0 };
   if ($("mode").value === "simultaneous") Object.assign(settings, { simultaneousMode: $("simMode").value, td: "auto", odTarget: 0, cdTarget: 0 });
   const req = { sample: $("sample").value, system: $("system").value, mode: $("mode").value, settings,

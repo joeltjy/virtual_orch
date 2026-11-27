@@ -92,6 +92,14 @@ window rules and the switching between models are as in `HYBRID_V12.md`. What di
 
 Model 1 (m1_v4) runs the same engine with no WAITs. It writes free notes and groups.
 
+Since Nov 27 2026:
+- Durations of both models are drawn at `durationTemperature` / `durationMinP` (1.0 / 0 in `hybrid_v14.json`).
+- Model 2's WAIT share at the onset step is capped at `waitCeiling` (0.8).
+- Model 2 has no density target: TD/OD/CD steer model 1 only. See `docs/CD_OD_ITERATIONS.md` and
+  `docs/SAMPLING_NOTES.md`.
+- With `UserSettings::simultaneousHybrid` ("hybrid"), model 2's free notes are one monophonic line from C#4, and its
+  WAIT-fired notes are unrestricted.
+
 ## Code
 
 | file | what it is |

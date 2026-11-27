@@ -17,7 +17,7 @@
 // --settings (JSON, all optional): {"logitAdjustments": {...preset format...}, "td": 8..128 | "auto",
 //   "outputTemperatures": [a, b, c], "startDelayMs": n, "orchestrationMode": "jam" | "accompaniment",
 //   "instruments": [OT instrument ids] (default: the Grand preset's), "moodPreset": "Solemn" ... (instruments, TD,
-//   register; overrides "td" and "instruments"), "presetRegisterMix": bool (the preset sets AUTO + its register mix), "forceTd": bool (a preset with "td" over its
+//   register; overrides "td" and "instruments"), "presetRegisterMix": bool (unused since the presets set pitch bounds; the viewer no longer sends it), "forceTd": bool (a preset with "td" over its
 //   own), "tdSlope": "estimated" (option B, default) | "legacy", "tdSplit": bool (v1.4 OD / CD, default true), "odTarget": n and "cdTarget": x (set OD / CD directly: over the TD and the preset; 0 = from the TD), "outerVoicesOutward": bool, "oneInstrumentPerOctave": bool, "sustainPedal": bool (send the file's CC64:
 //   the app reads the pianos' pedal as its pause pedal; default false)}
 //
@@ -306,6 +306,8 @@ int main(int argc, char **argv) {
         UserSettings::setOuterVoicesOutward(static_cast<bool>(settings["outerVoicesOutward"]));
     if (settings.hasProperty("oneInstrumentPerOctave"))
         UserSettings::setOneInstrumentPerOctave(static_cast<bool>(settings["oneInstrumentPerOctave"]));
+    // v1.4 simultaneous "hybrid" (fork 2's trial setting; "simultaneousMode": "hybrid" below sets it too)
+    UserSettings::setSimultaneousHybrid(static_cast<bool>(settings.getProperty("simultaneousHybrid", false)));
     s.outputProcessor = std::make_unique<NullOutput>();
 
     // TD: the Launchpad's TD row (cols 0..6 = 1, 2, 4, ..., 64; the side button = AUTO), callbacks on as live
@@ -408,12 +410,16 @@ int main(int argc, char **argv) {
     // OD and CD set directly (the viewer's OD / CD fields): over the TD and the preset's OD
     DensitySplit::odOverride.store(static_cast<int32_t>(settings.getProperty("odTarget", 0)));
     DensitySplit::cdOverride.store(static_cast<double>(settings.getProperty("cdTarget", 0.0)));
-    // "simultaneousMode" (simultaneous runs only; continuation ignores it): "auto" = no density target (TD AUTO, no
-    // OD / CD, over the TD and the preset's TD), no polyphony cap; "monophonic" = the same with the Mono cap (1)
+    // "simultaneousMode" (simultaneous runs only; continuation ignores it), all with no density target (TD AUTO, no
+    // OD / CD, over the TD and the preset's TD): "auto" = no polyphony cap; "hybrid" = model 2's free notes one mono
+    // line (C#4 and up, no overlap), its WAIT-fired notes anything (UserSettings::simultaneousHybrid);
+    // "monophonic" = the Mono cap (1)
     if (const auto sm = settings.getProperty("simultaneousMode", "").toString(); ! continuation && sm.isNotEmpty()) {
         const bool mono = sm.equalsIgnoreCase("monophonic");
-        if (! mono && ! sm.equalsIgnoreCase("auto"))
-            fail("simultaneousMode must be auto or monophonic, not " + sm);
+        const bool hybrid = sm.equalsIgnoreCase("hybrid");
+        if (! mono && ! hybrid && ! sm.equalsIgnoreCase("auto"))
+            fail("simultaneousMode must be auto, hybrid or monophonic, not " + sm);
+        UserSettings::setSimultaneousHybrid(hybrid);
         auto &g = s.midiInputProcess.getLaunchpadGrid();
         if (TemporalDensity::get() != TemporalDensity::kAuto)
             g.handleInput(LaunchpadGrid::kTdRow, LaunchpadGrid::kSideCol, true, 20000u); // after any preset press
@@ -421,7 +427,7 @@ int main(int argc, char **argv) {
         DensitySplit::cdOverride.store(0.0);
         g.setMaxPolyphony(mono ? 1 : 0);
         s.applyAccompanimentCap();
-        std::printf("simultaneous mode: %s (TD %s, polyphony cap %d)\n", mono ? "monophonic" : "auto",
+        std::printf("simultaneous mode: %s (TD %s, polyphony cap %d)\n", mono ? "monophonic" : hybrid ? "hybrid" : "auto",
                     TemporalDensity::get() == TemporalDensity::kAuto ? "AUTO" : "not AUTO", g.effectivePolyphonyCap());
     }
     std::printf("OD controller: %s\n", DensitySplit::odV2.load()     ? (DensitySplit::odKernelGamma.load() ? "kernel (per second, guard)" : DensitySplit::odOldMeasure.load() ? "v2 on the 3 s window, every 2 s" : "v2 fresh onsets, every 5 onsets")

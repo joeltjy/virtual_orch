@@ -250,6 +250,10 @@ public:
          *  of the model's own pitch distribution (before any mask or bias) is not drawn: the chord ends
          *  (ForcedChordNote.h, as v1.1 / v1.2; Nov 27 2026). 0 = off. */
         float minChordNoteShare = ForcedChordNote::kDefaultMinShare;
+        /** Free notes as one monophonic line (v1.4 simultaneous "hybrid", Nov 27 2026): single plain notes (no group,
+         *  no stacking), each starting no earlier than the previous free note ends, at C#4 and up while the register
+         *  reaches there. Notes fired by a WAIT are not affected. */
+        bool freeMonophonic = false;
         /** Line A: a legato fill whose start is more than this in the past is skipped (the engine is behind). */
         int32_t lagGuardCs = 10;
         /** Context window: past `maxTokens` the oldest events go (re-based to onset 0), down to `keepTokens`. */
@@ -535,6 +539,7 @@ private:
         int32_t lastOrchPitch = -1;
         int32_t lastPianoCs = INT32_MIN;
         int32_t freeFloorCs = INT32_MIN; // line B: next free onset >= this
+        int32_t freeLineEndCs = INT32_MIN; // freeMonophonic: the end of the last free note
         bool afterExpired = false;       // an EXPIRED since the last piano onset
         int32_t chainK = 0;              // chord mode: [EXPIRED] then a WAIT was drawn; the next draw is that WAIT, this K
     };
@@ -722,7 +727,9 @@ private:
     auto drawEvent() -> std::vector<OutNote>;
     /** One note's duration, pitch, velocity at onsetCs. pianoAllowed: piano pitches too; one drawn -> nullopt, drewPianoPitch. */
     /** stacked: an item on the current chord onset (the forced-chord-note rule applies; one -> nullopt, drewForcedChordNote). */
-    auto drawBody(int32_t onsetCs, int32_t minPitch, bool pianoAllowed = false, bool stacked = false) -> std::optional<OutNote>;
+    /** freeNote: a free (not WAIT-fired) note (freeMonophonic: no group). */
+    auto drawBody(int32_t onsetCs, int32_t minPitch, bool pianoAllowed = false, bool stacked = false, bool freeNote = false)
+        -> std::optional<OutNote>;
     /** Cs from the last orchestra onset before the earliest legal new onset (loRel) to the cell before it. */
     [[nodiscard]] auto realGapOffset(int32_t loRel) const -> int32_t;
     bool drewPianoPitch = false;

@@ -721,3 +721,11 @@ Check, 1 run each: 0 notes outside the bound in all 5. Medians: Stormy 61, Solem
 Heroic 69. A ceiling does not pull a preset down by itself: Stormy stays around C4 (49–71) under "below C5".
 
 Stormy lowered to below E4 (Joel, 15:30): 1 run, RT median 56 (was 61), range 33–64, 0 notes above 64, CD 43% in band.
+
+## Port to main: model 2 untargeted, 49aaa6f's durations (Nov 27, 15:00–)
+
+- Joel: simultaneous playing has no density target. v1.4's model 2 gets no γ / α / β / δ, no guard and no taper.
+  Its TD controller doesn't tick, CD ignores its statistics, and θ is commanded only while model 1 draws (0
+  otherwise). OD and CD now steer model 1 (continuation) only.
+- 49aaa6f (duration temperature 1.0 / min-p 0, WAIT ceiling 0.8) was cherry-picked on top. The δ curve uses the
+  duration draws' temperature. The numbers above were measured at 0.5 / 0.25.

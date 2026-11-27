@@ -255,6 +255,7 @@ private:
     int64_t lastOdUpdateMs = -1; // the 5-onset cadence's fallback timer (CD; OD v2's own measurement)
     int64_t lastOdGammaMs = -1;  // gamma's 2 s cadence (odOldMeasure)
     std::atomic<float> betaValue{0.0f};
+    std::atomic<float> thetaValue{0.0f}; // CD v2 theta (the OT tremolo lever); commanded only while model 1 draws
     std::atomic<float> splitSizeValue{0.0f}; // alpha's size bias (read by the settings build)
     std::atomic<float> splitLengthValue{0.0f}; // alpha's length tilt (iteration 7)
     std::atomic<int32_t> odTargetValue{0}; // the OD gamma steers to (0: split off / AUTO)

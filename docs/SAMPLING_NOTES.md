@@ -17,17 +17,42 @@ Status: **done** = in the code; **chosen** = agreed, not built yet; **trial** = 
   values (duration τ 0.5, τ′ 0), whatever the τ fields said: those are model 2's.
 - Branch: `sample_viewer` (not committed yet).
 
-## Simultaneous playing: only two modes, auto and monophonic — chosen (2026-11-27)
+## Simultaneous playing: three modes, no density target — done (2026-11-27)
 
-- Simultaneous runs have no density target: TD AUTO, so there is no γ and no OD/CD split, and the OD/CD fields
-  aren't used. **auto** has no polyphony cap; **monophonic** is auto plus the Mono cap (1).
-- Viewer: the "Simultaneous mode" selector, shown in simultaneous mode only. TD, OD and CD are greyed out
-  there. `SampleRender` setting: `"simultaneousMode": "auto" | "monophonic"`, applied after any mood preset.
-  Continuation ignores it and is unchanged.
-- Why: with TD 8 (the old viewer default) v1.4 split it into OD 1/s × CD 4. That gave γ down to −4.5,
-  chords of 5–11 notes, and TD after the OT up to 54.
-- Still open: model 2's ~3 s WAITs ignore the piano onsets inside them (silences of 2–3 s). The 2026-11-27
-  `test_simultaneous` / maestro_sample_07 runs show it.
+- **No density target while the piano plays** (Joel). In the app, v1.4's model 2 gets no density levers, whatever
+  the TD, OD or CD:
+  - TD AUTO, so no γ, size bias, β, length tilt, OD guard or duration taper;
+  - the duration bias is gated as at TD AUTO;
+  - model 2's TD controller doesn't tick, and the CD controller ignores model 2's statistics;
+  - while model 2 plays, the OT's tremolo command is 0 (kept fresh, so the OT's own TD-based tremolo controller
+    stays off). It returns to the CD controller's θ when model 1 draws.
+
+  Only model 1 (continuation) is steered by OD/CD. `HybridGroupReductionTransformer::applySettings`, `tickCd`,
+  `tickTdControl`.
+- **Modes** (the viewer's "Simultaneous mode" selector; `SampleRender` `"simultaneousMode"`):
+  - **auto:** no cap.
+  - **hybrid:** model 2's free notes are one monophonic line (single notes, C#4 and up, no overlap); its
+    WAIT-fired notes are unrestricted (`GroupTokenEngine::Settings::freeMonophonic`,
+    `UserSettings::simultaneousHybrid`, fork 2's trial).
+  - **monophonic:** the Mono cap (1).
+
+  In the viewer all three also set TD AUTO with no OD/CD. TD, OD and CD are greyed out, and continuation ignores
+  the setting. In the app, monophonic is the Mono pad; hybrid is only the `UserSettings` flag so far (no pad or menu
+  yet).
+- Why: with TD 8 (the old viewer default) v1.4 split it into OD 1/s × CD 4. That gave γ down to −4.5, chords of
+  5–11 notes, and TD after the OT up to 54.
+- Model 2's ~3 s WAITs ignored the piano onsets inside them, giving 2–3 s silences. The WAIT ceiling of 0.8 from
+  49aaa6f (below) is the first fix to try against this.
+
+## v1.4: duration temperature 1.0 / min-p 0 and a WAIT ceiling of 0.8 — done (49aaa6f, 2026-11-27)
+
+- From `origin/hybrid-v14` (cherry-picked): every DUR/SDUR draw of both models samples at
+  `durationTemperature` 1.0 / `durationMinP` 0 (`hybrid_v14.json`). At 0.5 / 0.25 the durations collapsed to
+  10 cs.
+- Model 2's WAIT share at the onset step is capped at `waitCeiling` 0.8. m2v4_d3 WAITs ~90% on dense piano.
+- The CD controller's length curve (δ) now predicts durations at the same temperature / min-p.
+- The OD/CD tuning in `CD_OD_ITERATIONS.md` was done before this (durations at 0.5 / 0.25), so its in-band numbers
+  need a re-check.
 
 ## TD controller: γ drops faster when far over the target — trial (2026-11-26)
 

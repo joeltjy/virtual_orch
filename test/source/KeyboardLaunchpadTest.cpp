@@ -110,9 +110,9 @@ TEST(KeyboardLaunchpad, aKeyDoesWhatItsButtonDoes) {
     EXPECT_FALSE(grid.getGridState(kStrings + 1, LaunchpadGrid::kModelColFirst));
     listener.keyStateChanged(false, &dummy);
 
-    // 4 = TD 8 (manual), 8 = AUTO back on.
+    // 4 = TD 64 (manual; pads 8..128), 8 = AUTO back on.
     EXPECT_TRUE(listener.keyPressed(juce::KeyPress('4'), &dummy));
-    EXPECT_EQ(TemporalDensity::get(), 8);
+    EXPECT_EQ(TemporalDensity::get(), 64);
     listener.keyStateChanged(false, &dummy);
     EXPECT_TRUE(listener.keyPressed(juce::KeyPress('8'), &dummy));
     EXPECT_TRUE(TemporalDensity::isAuto());

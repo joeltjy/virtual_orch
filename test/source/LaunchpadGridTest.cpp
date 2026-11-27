@@ -221,26 +221,26 @@ TEST(LaunchpadGrid, TdLevelPressTurnsAutoOffAndSelectsLevel) {
     for (int col = 0; col < LaunchpadGrid::kTdLevelCount; ++col)
         EXPECT_EQ(ledFor(leds, row, col), LaunchpadLighting::kOff);
 
-    grid.handleInput(row, 3, true, 1000);
+    grid.handleInput(row, 1, true, 1000);
     EXPECT_FALSE(TemporalDensity::isAuto());
-    EXPECT_EQ(TemporalDensity::get(), 8);
+    EXPECT_EQ(TemporalDensity::get(), 16); // pads 8..128
     EXPECT_EQ(ledFor(leds, row, LaunchpadGrid::kSideCol), LaunchpadLighting::kRed);
     for (int col = 0; col < LaunchpadGrid::kTdLevelCount; ++col)
         EXPECT_EQ(ledFor(leds, row, col),
-                  col == 3 ? LaunchpadLighting::kTdGradient[3] : LaunchpadLighting::kOff);
+                  col == 1 ? LaunchpadLighting::kTdGradient[1] : LaunchpadLighting::kOff);
 
-    grid.handleInput(row, 5, true, 1000);
-    EXPECT_EQ(TemporalDensity::get(), 32);
-    EXPECT_EQ(ledFor(leds, row, 3), LaunchpadLighting::kOff);
-    EXPECT_EQ(ledFor(leds, row, 5), LaunchpadLighting::kTdGradient[5]);
+    grid.handleInput(row, 3, true, 1000);
+    EXPECT_EQ(TemporalDensity::get(), 64);
+    EXPECT_EQ(ledFor(leds, row, 1), LaunchpadLighting::kOff);
+    EXPECT_EQ(ledFor(leds, row, 3), LaunchpadLighting::kTdGradient[3]);
 
     restoreAutoTd(grid, 2000);
 }
 
-TEST(LaunchpadGrid, theAppStartsAtTd4) {
-    EXPECT_EQ(TemporalDensity::kDefault, 4);
+TEST(LaunchpadGrid, theAppStartsAtTd8) {
+    EXPECT_EQ(TemporalDensity::kDefault, 8);
     LaunchpadGrid grid;
-    EXPECT_EQ(TemporalDensity::kLevels[static_cast<size_t>(grid.getManualTdLevelIndex())], 4);
+    EXPECT_EQ(TemporalDensity::kLevels[static_cast<size_t>(grid.getManualTdLevelIndex())], 8);
 }
 
 TEST(LaunchpadGrid, AutoTdToggleRestoresLastManualLevel) {
@@ -250,25 +250,25 @@ TEST(LaunchpadGrid, AutoTdToggleRestoresLastManualLevel) {
     restoreAutoTd(grid, 100);
     constexpr int row = LaunchpadGrid::kTdRow;
 
-    // AUTO off with no level chosen yet → the default, TD 4.
+    // AUTO off with no level chosen yet → the default, TD 8.
     grid.handleInput(row, LaunchpadGrid::kSideCol, true, 1000);
     EXPECT_EQ(TemporalDensity::get(), TemporalDensity::kDefault);
-    EXPECT_EQ(ledFor(leds, row, 2), LaunchpadLighting::kTdGradient[2]);
+    EXPECT_EQ(ledFor(leds, row, 0), LaunchpadLighting::kTdGradient[0]); // TD 8 is pad 0 (pads 8..128)
 
-    grid.handleInput(row, 3, true, 1000);
-    EXPECT_EQ(TemporalDensity::get(), 8);
+    grid.handleInput(row, 1, true, 1000);
+    EXPECT_EQ(TemporalDensity::get(), 16);
 
     grid.handleInput(row, LaunchpadGrid::kSideCol, true, 2000); // AUTO on
     EXPECT_TRUE(TemporalDensity::isAuto());
-    EXPECT_EQ(ledFor(leds, row, 3), LaunchpadLighting::kOff);
+    EXPECT_EQ(ledFor(leds, row, 1), LaunchpadLighting::kOff);
     EXPECT_EQ(ledFor(leds, row, LaunchpadGrid::kSideCol), LaunchpadLighting::kGreen);
 
     grid.handleInput(row, LaunchpadGrid::kSideCol, true, 2000 + 10); // burst: ignored
     EXPECT_TRUE(TemporalDensity::isAuto());
 
-    grid.handleInput(row, LaunchpadGrid::kSideCol, true, 3000); // AUTO off → back to 8
-    EXPECT_EQ(TemporalDensity::get(), 8);
-    EXPECT_EQ(ledFor(leds, row, 3), LaunchpadLighting::kTdGradient[3]);
+    grid.handleInput(row, LaunchpadGrid::kSideCol, true, 3000); // AUTO off → back to 16
+    EXPECT_EQ(TemporalDensity::get(), 16);
+    EXPECT_EQ(ledFor(leds, row, 1), LaunchpadLighting::kTdGradient[1]);
 
     restoreAutoTd(grid, 4000);
 }
@@ -436,7 +436,10 @@ TEST(LaunchpadGrid, PresetSetsTheControlledSideTdAndRegister) {
         }
     EXPECT_TRUE(grid.getGridState(kWinds, user(0))) << "your side is not the controlled one";
     EXPECT_EQ(TemporalDensity::get(), TemporalDensity::kLevels[static_cast<size_t>(preset.tdLevelIndex)]);
-    EXPECT_EQ(RegisterRange::get(), preset.registerValue);
+    // Nov 27 2026: a preset sets AUTO and its pitch bounds (Stormy: below C5)
+    EXPECT_EQ(RegisterRange::get(), RegisterRange::kAuto);
+    EXPECT_EQ(RegisterRange::highPitch(), preset.below > 0 ? preset.below : RegisterRange::kRtHigh);
+    EXPECT_EQ(RegisterRange::lowPitch(), preset.above > 0 ? preset.above : RegisterRange::kRtLow);
     EXPECT_EQ(grid.getActivePreset(), stormy);
     EXPECT_FALSE(grid.isActivePresetModified());
 
@@ -446,8 +449,10 @@ TEST(LaunchpadGrid, PresetSetsTheControlledSideTdAndRegister) {
     EXPECT_FALSE(grid.getGridState(kWinds, user(0)));
     EXPECT_TRUE(grid.getGridState(kStrings, user(2))); // tremolo
 
-    // Leave the process-wide TD / register as the other tests expect.
-    grid.handleInput(LaunchpadGrid::kRegisterRow, LaunchpadGrid::kSideCol, true, 3000);
+    // Leave the process-wide TD / register as the other tests expect (a preset now leaves AUTO, with its bounds)
+    if (! RegisterRange::isAuto())
+        grid.handleInput(LaunchpadGrid::kRegisterRow, LaunchpadGrid::kSideCol, true, 3000);
+    RegisterRange::setPresetBounds(0, 0);
     restoreAutoTd(grid, 4000);
     ASSERT_TRUE(RegisterRange::isAuto());
 }
@@ -557,7 +562,9 @@ TEST(TemporalDensity, StartsAutoAndKnowsValidLevels) {
         EXPECT_TRUE(TemporalDensity::isValid(level));
     EXPECT_FALSE(TemporalDensity::isValid(3));
     EXPECT_TRUE(TemporalDensity::isValid(64));
-    EXPECT_FALSE(TemporalDensity::isValid(128));
+    EXPECT_TRUE(TemporalDensity::isValid(128));
+    EXPECT_FALSE(TemporalDensity::isValid(1)); // pads 2..128 since Nov 26 2026
+    EXPECT_FALSE(TemporalDensity::isValid(256));
 }
 
 

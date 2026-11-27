@@ -310,6 +310,15 @@ auto GroupTokenEngine::pick(const std::vector<float> &logits,
     return token;
 }
 
+auto GroupTokenEngine::realGapOffset(int32_t loRel) const -> int32_t {
+    // from the last orchestra onset before the earliest legal new onset to the cell before it (c = t - ref >= 1)
+    int32_t lastOrch = INT32_MIN;
+    for (const auto &it: items)
+        if (it.kind == Kind::Orch && it.onsetCs < loRel + baseCs)
+            lastOrch = std::max(lastOrch, it.onsetCs);
+    return lastOrch == INT32_MIN ? 0 : std::max(0, loRel - 1 + baseCs - lastOrch);
+}
+
 auto GroupTokenEngine::applyTdGamma(std::vector<float> &logits, int32_t loRel, int32_t hiRel) -> void {
     const float gamma = *cfg.tdGamma;
     const float temp = std::max(cfg.onsetTemperature, 1e-4f);
@@ -333,8 +342,57 @@ auto GroupTokenEngine::applyTdGamma(std::vector<float> &logits, int32_t loRel, i
     const float before = lse();
     if (! std::isfinite(before))
         return;
-    for (int32_t t = first; t <= last; ++t)
-        logits[static_cast<size_t>(t)] += gamma * TdOnsetBias::kernelFor(gamma, cfg.tdLevel, t - ref);
+    if (cfg.gammaLogTilt) {
+        // DensitySplit iteration 6: -gamma log2(gap / target gap), gap = the real time since the last orchestra onset
+        int32_t lastOrchOnset = INT32_MIN;
+        for (const auto &it: items)
+            if (it.kind == Kind::Orch && it.onsetCs < loRel + baseCs)
+                lastOrchOnset = std::max(lastOrchOnset, it.onsetCs);
+        const int32_t off = lastOrchOnset == INT32_MIN ? 0 : std::max(0, ref + baseCs - lastOrchOnset);
+        const double target = 200.0 / std::max(1, cfg.tdLevel);
+        std::vector<double> base, gaps, tilt;
+        for (int32_t t = first; t <= last; ++t) {
+            const double gap = static_cast<double>(t - ref + off);
+            const double w = -std::log2(gap / target);
+            auto &l = logits[static_cast<size_t>(t)];
+            if (std::isfinite(l)) {
+                l += gamma * static_cast<float>(w);
+                base.push_back(l);
+                gaps.push_back(gap);
+                tilt.push_back(w);
+            }
+        }
+        const float after = lse();
+        if (std::isfinite(after)) {
+            const float restore = temp * (before - after);
+            for (int32_t t = first; t <= last; ++t)
+                logits[static_cast<size_t>(t)] += restore;
+        }
+        if (! base.empty()) { // E[gap | new onset] at each offset of gamma
+            std::vector<double> l(base.size());
+            for (int i = 0; i < DensitySplit::kCurveN; ++i) {
+                const double d = DensitySplit::curveDelta(i);
+                for (size_t j = 0; j < base.size(); ++j)
+                    l[j] = base[j] + d * tilt[j];
+                const auto ps = DensitySplit::samplingProbs(l, temp, 0.0, cfg.topP);
+                double e = 0.0;
+                for (size_t j = 0; j < ps.size(); ++j)
+                    e += ps[j] * gaps[j];
+                gapCurveSum[static_cast<size_t>(i)] += e;
+            }
+            ++gapCurveDraws;
+        }
+        return;
+    }
+    if (cfg.targetGapCs > 0.0f) {
+        // OD v2: the kernel on the real gap over the target gap
+        const int32_t off = realGapOffset(loRel);
+        for (int32_t t = first; t <= last; ++t)
+            logits[static_cast<size_t>(t)] += gamma * TdOnsetBias::kernelGap(gamma, cfg.targetGapCs, t - ref + off);
+    } else {
+        for (int32_t t = first; t <= last; ++t)
+            logits[static_cast<size_t>(t)] += gamma * TdOnsetBias::kernelFor(gamma, cfg.tdLevel, t - ref);
+    }
     const float after = lse();
     if (std::isfinite(after)) {
         const float restore = temp * (before - after);
@@ -351,7 +409,7 @@ auto GroupTokenEngine::applyTdGamma(std::vector<float> &logits, int32_t loRel, i
     std::vector<float> scores(static_cast<size_t>(last - ref + 1), kNegInf); // index c; c = 0 left out
     for (int32_t t = first; t <= last; ++t)
         scores[static_cast<size_t>(t - ref)] = logits[static_cast<size_t>(t)];
-    if (const auto s = TdOnsetBias::sensitivity(scores, 0, offset, cfg.tdLevel, temp, gamma)) {
+    if (const auto s = TdOnsetBias::sensitivity(scores, 0, offset, cfg.tdLevel, temp, gamma, cfg.targetGapCs)) {
         sensitivitySum += *s;
         ++sensitivityDraws;
     }
@@ -380,10 +438,300 @@ auto GroupTokenEngine::orchestraHistory() const -> std::vector<int32_t> {
     return quads;
 }
 
+auto GroupTokenEngine::orchestraHistoryDecoded() const -> std::vector<int32_t> {
+    std::vector<int32_t> quads;
+    quads.reserve(items.size() * 8);
+    static const GroupChord::VoicingBankV4 none;
+    const auto bank = GroupChord::sharedBank();
+    for (const auto &it: items) {
+        if (it.kind != Kind::Orch && it.kind != Kind::Chord)
+            continue;
+        std::vector<int32_t> pitches{it.pitch};
+        if (it.shape >= 0) // a group: its notes, voiced by the bank (a fixed seed per group: the same notes each time)
+            pitches = (bank ? *bank : none)
+                          .decode(it.pitch, it.shape, static_cast<uint64_t>(it.onsetCs) * 131u + static_cast<uint64_t>(it.pitch),
+                                  cfg.pitchHigh); // within the register, as played (GroupChord::expand)
+        for (const int32_t p: pitches) {
+            quads.push_back(it.onsetCs);
+            quads.push_back(static_cast<int32_t>(DenseVocab::DurOffset) + std::clamp(it.durationCs, 1, 995));
+            quads.push_back(static_cast<int32_t>(DenseVocab::NoteOffset) + DenseConfig::MaxPitch * 1 + std::clamp(p, 0, 127));
+            quads.push_back(static_cast<int32_t>(DenseVocab::VelocityOffset) + it.velocity);
+        }
+    }
+    return quads;
+}
+
+auto GroupTokenEngine::applyShapeBias(std::vector<float> &logits, int32_t bassPitch, int32_t onsetCs) const -> void {
+    const int32_t s0 = shape0();
+    if (cfg.sizeBias != 0.0f)
+        for (int32_t off = 0; off < GroupChord::kShapes; ++off) {
+            const auto id = static_cast<size_t>(s0 + off);
+            if (id < logits.size() && std::isfinite(logits[id]))
+                logits[id] += cfg.sizeBias * (cfg.sizeBiasLog ? std::log2(static_cast<float>(GroupChord::shape(off).n))
+                                                              : static_cast<float>(GroupChord::shape(off).n - 1));
+        }
+    if (! cfg.pitchBias)
+        return;
+    // the pitch bias's shift of every orchestra pitch here (a copy of the scheduler: nothing is counted)
+    std::vector<float> probe(logits.size(), 0.0f);
+    auto scheduler = pitchScheduler;
+    applyPitchBias(probe, {}, onsetCs, scheduler);
+    const auto shift = [&](int32_t p) {
+        const auto id = static_cast<size_t>(kOrch0 + std::clamp(p, 0, 127));
+        return id < probe.size() ? probe[id] : 0.0f;
+    };
+    float base = 0.0f;
+    for (int32_t iv = 1; iv < 12; ++iv)
+        base += shift(bassPitch + iv) / 11.0f;
+    for (int32_t off = 0; off < GroupChord::kShapes; ++off) {
+        const auto id = static_cast<size_t>(s0 + off);
+        if (id >= logits.size() || ! std::isfinite(logits[id]))
+            continue;
+        const auto &iv = GroupChord::shape(off).intervals;
+        float sum = 0.0f;
+        int n = 0;
+        for (const int32_t x: iv)
+            if (x != 0) {
+                sum += shift(bassPitch + x);
+                ++n;
+            }
+        if (n > 0)
+            logits[id] += sum / static_cast<float>(n) - base;
+    }
+}
+
 auto GroupTokenEngine::clampToRegister(int32_t &lo, int32_t &hi) const -> bool {
     lo = std::max(lo, cfg.pitchLow);
     hi = std::min(hi, cfg.pitchHigh);
     return lo <= hi;
+}
+
+auto GroupTokenEngine::rangeProbs(const std::vector<float> &logits,
+                                  const std::vector<std::pair<int32_t, int32_t>> &ranges, float temperature,
+                                  float minP, int32_t step) const -> std::vector<float> {
+    // as pick(): the ranges, min-p on the masked logits, then the temperature / top-p of pickFrom
+    std::vector<float> scores(logits.size(), kNegInf);
+    float peak = kNegInf;
+    for (const auto &[lo, hi]: ranges)
+        for (int32_t t = std::max(lo, 0); t < std::min(hi, static_cast<int32_t>(logits.size())); t += step) {
+            scores[static_cast<size_t>(t)] = logits[static_cast<size_t>(t)];
+            peak = std::max(peak, logits[static_cast<size_t>(t)]);
+        }
+    if (minP > 0 && std::isfinite(peak)) {
+        const float cut = peak + std::log(minP);
+        for (auto &x: scores)
+            if (x < cut)
+                x = kNegInf;
+    }
+    return samplingProbs(scores, temperature);
+}
+
+auto GroupTokenEngine::countShapeDraw(const std::vector<float> &probs, float temperature) -> void {
+    const int32_t s0 = shape0();
+    double mass = 0.0, mean = 0.0, sq = 0.0, lg = 0.0, nlg = 0.0;
+    for (size_t i = 0; i < probs.size(); ++i) {
+        const double p = probs[i];
+        if (p <= 0.0)
+            continue;
+        const auto id = static_cast<int32_t>(i);
+        const double n = id >= s0 && id < s0 + GroupChord::kShapes ? GroupChord::shape(id - s0).n : 1.0;
+        mass += p;
+        mean += p * n;
+        sq += p * n * n;
+        lg += p * std::log2(n);
+        nlg += p * n * std::log2(n);
+    }
+    if (mass <= 0.0)
+        return;
+    mean /= mass;
+    // dE[N]/dx under the bias's form at this temperature: Cov(N, log2 N) (tilt) or Var(N) (x (N - 1)), / temperature
+    const double cov = cfg.sizeBiasLog ? nlg / mass - mean * (lg / mass) : sq / mass - mean * mean;
+    sizeVarSum += std::max(0.0, cov) / std::max(static_cast<double>(temperature), 1e-3);
+    sizeMeanSum += mean;
+    ++sizeDraws;
+}
+
+auto GroupTokenEngine::countShapeReach(const std::vector<float> &logits,
+                                       const std::vector<std::pair<int32_t, int32_t>> &ranges) -> void {
+    if (cfg.minP <= 0.0f)
+        return;
+    const int32_t s0 = shape0();
+    float peak = kNegInf;
+    for (const auto &[lo, hi]: ranges)
+        for (int32_t t = std::max(lo, 0); t < std::min(hi, static_cast<int32_t>(logits.size())); ++t)
+            peak = std::max(peak, logits[static_cast<size_t>(t)]);
+    if (! std::isfinite(peak))
+        return;
+    // halfway into the min-p set, so a group is not only kept but drawn now and then
+    const double need = peak + 0.5 * std::log(static_cast<double>(cfg.minP));
+    double best = 1e9;
+    for (int32_t off = 0; off < GroupChord::kShapes; ++off) {
+        const auto id = static_cast<size_t>(s0 + off);
+        if (id >= logits.size() || ! std::isfinite(logits[id]))
+            continue;
+        const double gap = need - logits[id];
+        if (gap <= 0.0) {
+            best = 0.0;
+            break;
+        }
+        best = std::min(best, gap / std::log2(static_cast<double>(GroupChord::shape(off).n)));
+    }
+    if (best < 1e8)
+        sizeReaches.push_back(best);
+}
+
+auto GroupTokenEngine::countSizeCurve(const std::vector<float> &logits,
+                                      const std::vector<std::pair<int32_t, int32_t>> &ranges, int32_t bassPitch) -> void {
+    const int32_t s0 = shape0();
+    // a group counts the notes that play on this bass: its voicing within the register (GroupChord::expand drops the
+    // notes above the top), not its N; the lever's tilt stays x log2 N (the token's own N)
+    static const GroupChord::VoicingBankV4 none;
+    const auto bank = GroupChord::sharedBank();
+    const auto played = [&](int32_t offset) -> double {
+        if (bassPitch < 0)
+            return GroupChord::shape(offset).n;
+        const auto pitches = (bank ? *bank : none)
+                                 .decode(bassPitch, offset, static_cast<uint64_t>(bassPitch) * 131u + static_cast<uint64_t>(offset),
+                                         std::max(bassPitch, cfg.pitchHigh));
+        return static_cast<double>(std::max<size_t>(pitches.size(), 1));
+    };
+    std::vector<double> base, tilt, n;
+    for (const auto &[lo, hi]: ranges)
+        for (int32_t t = std::max(lo, 0); t < std::min(hi, static_cast<int32_t>(logits.size())); ++t) {
+            const float l = logits[static_cast<size_t>(t)];
+            if (! std::isfinite(l))
+                continue;
+            const bool group = t >= s0 && t < s0 + GroupChord::kShapes;
+            const double size = group ? GroupChord::shape(t - s0).n : 1.0;
+            base.push_back(l);
+            n.push_back(group ? played(t - s0) : 1.0);
+            // the lever's form: x log2 N (sizeBiasLog) or x (N - 1) on the groups, 0 on a plain note
+            tilt.push_back(group ? (cfg.sizeBiasLog ? std::log2(size) : size - 1.0) : 0.0);
+        }
+    if (base.empty())
+        return;
+    std::vector<double> l(base.size());
+    for (int i = 0; i < DensitySplit::kCurveN; ++i) {
+        const double d = DensitySplit::curveDelta(i);
+        for (size_t j = 0; j < base.size(); ++j)
+            l[j] = base[j] + d * tilt[j];
+        const auto ps = DensitySplit::samplingProbs(l, cfg.otherTemperature, cfg.minP, cfg.topP);
+        double e = 0.0;
+        for (size_t j = 0; j < ps.size(); ++j)
+            e += ps[j] * n[j];
+        sizeCurveSum[static_cast<size_t>(i)] += e;
+    }
+    ++sizeCurveDraws;
+}
+
+auto GroupTokenEngine::countSameCurve(const std::vector<float> &logits,
+                                      const std::vector<std::pair<int32_t, int32_t>> &ranges, int32_t sameToken) -> void {
+    std::vector<double> base;
+    int same = -1;
+    for (const auto &[lo, hi]: ranges)
+        for (int32_t t = std::max(lo, 0); t < std::min(hi, static_cast<int32_t>(logits.size())); ++t) {
+            const float l = logits[static_cast<size_t>(t)];
+            if (! std::isfinite(l))
+                continue;
+            if (t == sameToken)
+                same = static_cast<int>(base.size());
+            base.push_back(l);
+        }
+    if (same < 0)
+        return;
+    std::vector<double> l = base;
+    for (int i = 0; i < DensitySplit::kCurveN; ++i) {
+        l[static_cast<size_t>(same)] = base[static_cast<size_t>(same)] + DensitySplit::curveDelta(i);
+        const auto ps = DensitySplit::samplingProbs(l, cfg.onsetTemperature, 0.0, cfg.topP); // onsets: no min-p
+        sameCurveSum[static_cast<size_t>(i)] += ps[static_cast<size_t>(same)];
+    }
+    ++sameCurveDraws;
+}
+
+auto GroupTokenEngine::applyDurationTilt(std::vector<float> &logits, int32_t lo, int32_t hi, bool count) -> void {
+    std::vector<double> base, ds, tilt;
+    for (int32_t id = std::max(lo, 0); id < std::min(hi, static_cast<int32_t>(logits.size())); id += 5) {
+        auto &l = logits[static_cast<size_t>(id)];
+        if (! std::isfinite(l))
+            continue;
+        const double d = static_cast<double>(id - kDur0);
+        const double w = std::log2(std::max(d, 1.0) / 10.0);
+        l += cfg.durationTilt * static_cast<float>(w);
+        base.push_back(l);
+        ds.push_back(d);
+        tilt.push_back(w);
+    }
+    if (! count || base.empty())
+        return;
+    std::vector<double> l(base.size());
+    for (int i = 0; i < DensitySplit::kCurveN; ++i) {
+        const double dd = DensitySplit::curveDelta(i);
+        for (size_t j = 0; j < base.size(); ++j)
+            l[j] = base[j] + dd * tilt[j];
+        const auto ps = DensitySplit::samplingProbs(l, cfg.otherTemperature, cfg.minP, cfg.topP);
+        double e = 0.0;
+        for (size_t j = 0; j < ps.size(); ++j)
+            e += ps[j] * ds[j];
+        durCurveSum[static_cast<size_t>(i)] += e;
+    }
+    ++durCurveDraws;
+}
+
+auto GroupTokenEngine::takeSplitStats() -> SplitStats {
+    SplitStats out;
+    out.onsetDraws = pSameDraws;
+    out.shapeDraws = sizeDraws;
+    if (pSameDraws > 0) {
+        out.pSame = pSameSum / pSameDraws;
+        out.betaSlope = betaSlopeSum / pSameDraws;
+    }
+    if (sizeDraws > 0 && sizeMeanSum > 0.0)
+        out.sizeSlope = sizeVarSum / sizeMeanSum;
+    if (sizeCurveDraws > 0) {
+        DensitySplit::Curve c{};
+        for (size_t i = 0; i < c.size(); ++i)
+            c[i] = sizeCurveSum[i] / sizeCurveDraws;
+        out.sizeCurve = c;
+    }
+    if (sameCurveDraws > 0) {
+        DensitySplit::Curve c{};
+        for (size_t i = 0; i < c.size(); ++i)
+            c[i] = sameCurveSum[i] / sameCurveDraws;
+        out.sameCurve = c;
+        out.sameDraws = sameCurveDraws;
+    }
+    if (gapCurveDraws > 0) {
+        DensitySplit::Curve c{};
+        for (size_t i = 0; i < c.size(); ++i)
+            c[i] = gapCurveSum[i] / gapCurveDraws;
+        out.gapCurve = c;
+        out.gapDraws = gapCurveDraws;
+    }
+    if (durCurveDraws > 0) {
+        DensitySplit::Curve c{};
+        for (size_t i = 0; i < c.size(); ++i)
+            c[i] = durCurveSum[i] / durCurveDraws;
+        out.durCurve = c;
+    }
+    durCurveSum = {};
+    durCurveDraws = 0;
+    gapCurveSum = {};
+    gapCurveDraws = 0;
+    sizeCurveSum = {};
+    sameCurveSum = {};
+    sizeCurveDraws = sameCurveDraws = 0;
+    if (! sizeReaches.empty()) {
+        std::nth_element(sizeReaches.begin(), sizeReaches.begin() + static_cast<std::ptrdiff_t>(sizeReaches.size() / 2),
+                         sizeReaches.end());
+        out.sizeReach = sizeReaches[sizeReaches.size() / 2];
+        sizeReaches.clear();
+    }
+    pSameSum = 0.0;
+    betaSlopeSum = 0.0;
+    pSameDraws = 0;
+    sizeVarSum = sizeMeanSum = 0.0;
+    sizeDraws = 0;
+    return out;
 }
 
 auto GroupTokenEngine::takeSensitivity() -> std::pair<std::optional<double>, int> {
@@ -916,10 +1264,11 @@ auto GroupTokenEngine::applyDurationBias(std::vector<float> &logits, const std::
     DenseDurationBias::applyDurationLogitsBias(logits, window, taus.tau, taus.tauPrime);
 }
 
-auto GroupTokenEngine::applyPitchBias(std::vector<float> &logits, const std::vector<int32_t> &history,
+auto GroupTokenEngine::applyPitchBias(std::vector<float> &logits, const std::vector<int32_t> & /*history*/,
                                           int32_t onsetCs, DensePitchBias::PitchTauScheduler &scheduler) const
     -> void {
-    const auto window = DensePitchBias::collectPitchWindowAt(history, onsetCs, -1);
+    // v1.4 (Nov 26 2026): the statistics count every note of every group (decoded), not just its bass
+    const auto window = DensePitchBias::collectPitchWindowAt(orchestraHistoryDecoded(), onsetCs, -1);
     const auto taus = scheduler.evaluate(onsetCs, window.uniquePitches, window.uniqueDeltas, cfg.pitchTau,
                                          cfg.pitchTauPrime, true);
     DensePitchBias::applyNoteLogitsBias(logits, window, taus.tau, taus.tauPrime);
@@ -946,8 +1295,9 @@ auto GroupTokenEngine::countCommittedForBias(int32_t onsetCs, int notes) -> void
     }
 }
 
-auto GroupTokenEngine::drawBody(int32_t onsetCs, int32_t minPitch, bool pianoAllowed) -> std::optional<OutNote> {
+auto GroupTokenEngine::drawBody(int32_t onsetCs, int32_t minPitch, bool pianoAllowed, bool stacked) -> std::optional<OutNote> {
     drewPianoPitch = false;
+    drewForcedChordNote = false;
     auto desired = tokens();
     desired.push_back(rel(onsetCs));
     const auto *l1 = logitsFor(desired);
@@ -968,6 +1318,12 @@ auto GroupTokenEngine::drawBody(int32_t onsetCs, int32_t minPitch, bool pianoAll
         applyTdDurationTaper(biased);
         l1 = &biased;
     }
+    if (cfg.chordBeta.has_value()) { // DensitySplit: alpha's length lever (and its curve)
+        if (l1 != &biased)
+            biased = *l1;
+        applyDurationTilt(biased, kDur0 + cfg.minDurationCs, kDur0 + cfg.maxDurationCs + 1, true);
+        l1 = &biased;
+    }
     const int32_t dur = pick(*l1, {{kDur0 + cfg.minDurationCs, kDur0 + cfg.maxDurationCs + 1}}, cfg.otherTemperature, cfg.minP, 5);
     if (dur < 0)
         return std::nullopt;
@@ -983,6 +1339,7 @@ auto GroupTokenEngine::drawBody(int32_t onsetCs, int32_t minPitch, bool pianoAll
     const auto *l2 = logitsFor(desired);
     if (l2 == nullptr)
         return std::nullopt;
+    const auto *raw2 = l2; // the model's own pitch step, before the pitch bias (the forced-chord-note rule)
     if (cfg.pitchBias) {
         biased = *l2;
         applyPitchBias(biased, history, onsetCs, pitchScheduler);
@@ -991,6 +1348,15 @@ auto GroupTokenEngine::drawBody(int32_t onsetCs, int32_t minPitch, bool pianoAll
     std::vector<std::pair<int32_t, int32_t>> pitchRanges{{kOrch0 + lo, kOrch0 + hi + 1}};
     if (pianoAllowed)
         pitchRanges.push_back({kPiano0 + kPianoLow, kPiano0 + kPianoHigh + 1}); // the model may want a piano note
+    // the forced-chord-note rule (v1.1 / v1.2, Nov 27 2026 for v1.4): an item stacked on the chord's onset whose
+    // allowed pitches hold less than minChordNoteShare of the model's own pitch distribution (raw logits, before the
+    // register mask and the pitch bias) is not drawn: the model does not want another item here, the mask would force it
+    if (stacked && cfg.minChordNoteShare > 0.0f
+        && ForcedChordNote::share(*raw2, pitchRanges, {{kOrch0, kOrch0 + 128}, {kPiano0, kPiano0 + 128}})
+               < cfg.minChordNoteShare) {
+        drewForcedChordNote = true;
+        return std::nullopt;
+    }
     const int32_t note = pick(*l2, pitchRanges, cfg.otherTemperature, cfg.minP);
     if (note < 0)
         return std::nullopt;
@@ -1007,6 +1373,18 @@ auto GroupTokenEngine::drawBody(int32_t onsetCs, int32_t minPitch, bool pianoAll
     auto ranges3 = velocityRanges();
     if (! isLine() && cfg.maxChordNotes > 1)
         ranges3.insert(ranges3.begin(), allShapes());
+    std::vector<float> shaped;
+    if (cfg.sizeBias != 0.0f || cfg.pitchBias) { // the size and pitch bias on the SHAPE x N tokens
+        shaped = *l3;
+        applyShapeBias(shaped, note - kOrch0, onsetCs);
+        l3 = &shaped;
+    }
+    if (cfg.chordBeta.has_value() && ! isLine() && cfg.maxChordNotes > 1) // DensitySplit: alpha's slope (shapes drawable)
+    {
+        countShapeDraw(rangeProbs(*l3, ranges3, cfg.otherTemperature, cfg.minP), cfg.otherTemperature);
+        countShapeReach(*l3, ranges3);
+        countSizeCurve(*l3, ranges3, note - kOrch0); // N as played on this bass (the register cap)
+    }
     const int32_t x = pick(*l3, ranges3, cfg.otherTemperature, cfg.minP);
     if (x < 0)
         return std::nullopt;
@@ -1078,7 +1456,9 @@ auto GroupTokenEngine::drawEvent() -> std::vector<OutNote> {
     if (lo - baseCs > kOnsetMax)
         return out; // past the end of the onset window: wait until the base moves on (maybeShrinkContext);
                     // clamped, every further note was stacked on onset 9999
-    const int32_t hi = std::max(lo, nowCs + cfg.maxAheadCs);
+    int32_t hi = std::max(lo, nowCs + cfg.maxAheadCs);
+    if (cfg.maxGapCs > 0) // DensitySplit: no new onset more than maxGapCs after the last one (or now)
+        hi = std::min(hi, std::max(lo, std::max(cur.clockCs, nowCs) + cfg.maxGapCs));
     const int32_t loRel = rel(lo);
     const int32_t hiRel = std::min(kOnsetMax, std::max(loRel, hi - baseCs));
     std::vector<std::pair<int32_t, int32_t>> ranges{{loRel, hiRel + 1}};
@@ -1112,8 +1492,9 @@ auto GroupTokenEngine::drawEvent() -> std::vector<OutNote> {
         return out;
     std::vector<float> shifted;
     const bool gammaOn = cfg.tdGamma.has_value() && cfg.tdLevel >= 1;
-    const bool chordShiftOn = cfg.logitTd && chordOk && cfg.tdLevel > 1;
-    if (gammaOn || cfg.onsetGapBias || cfg.shortGap || chordShiftOn) {
+    const bool betaOn = cfg.chordBeta.has_value() && chordOk; // DensitySplit: beta in place of the chord shift
+    const bool chordShiftOn = ! cfg.chordBeta.has_value() && cfg.logitTd && chordOk && cfg.tdLevel > 1;
+    if (gammaOn || cfg.onsetGapBias || cfg.shortGap || chordShiftOn || betaOn) {
         shifted = *logits;
         if (cfg.onsetGapBias) {
             const auto window = DenseOnsetGapBias::collectOnsetGapWindow(orchestraHistory(), std::max(nowCs, cur.clockCs), -1);
@@ -1130,7 +1511,56 @@ auto GroupTokenEngine::drawEvent() -> std::vector<OutNote> {
             if (std::isfinite(chord))
                 chord += TdOnsetBias::chordShift(cfg.tdLevel, cur.chordCount);
         }
+        if (betaOn) {
+            auto &chord = shifted[static_cast<size_t>(rel(cur.chordOnCs))];
+            if (std::isfinite(chord))
+                chord += *cfg.chordBeta;
+        }
         logits = &shifted;
+    }
+    if (cfg.guardGapHiCs > 0 && ! line) {
+        // OD v2's runaway guard: a new onset only at a real gap in [lo, hi]; stacking (the chord cell) untouched.
+        // With nothing drawable in the range, only the drawable onset nearest to it is kept.
+        if (logits != &shifted) {
+            shifted = *logits;
+            logits = &shifted;
+        }
+        const int32_t off = realGapOffset(loRel);
+        const int32_t ref = loRel - 1;
+        const int32_t top = std::min(hiRel, static_cast<int32_t>(shifted.size()) - 1);
+        bool anyIn = false;
+        int32_t nearest = -1, nearestDist = INT32_MAX;
+        for (int32_t t = std::max(loRel, 0); t <= top; ++t) {
+            if (! std::isfinite(shifted[static_cast<size_t>(t)]))
+                continue;
+            const int32_t g = t - ref + off;
+            const int32_t dist = g < cfg.guardGapLoCs ? cfg.guardGapLoCs - g : g > cfg.guardGapHiCs ? g - cfg.guardGapHiCs : 0;
+            if (dist == 0)
+                anyIn = true;
+            if (dist < nearestDist) {
+                nearestDist = dist;
+                nearest = t;
+            }
+        }
+        for (int32_t t = std::max(loRel, 0); t <= top; ++t) {
+            const int32_t g = t - ref + off;
+            const bool in = g >= cfg.guardGapLoCs && g <= cfg.guardGapHiCs;
+            if (anyIn ? ! in : t != nearest)
+                shifted[static_cast<size_t>(t)] = kNegInf;
+        }
+    }
+    if (cfg.chordBeta.has_value() && ! line && ! betaOn)
+        ++sameCurveDraws; // iteration 9: no stacking possible at this draw: P(same onset) 0 at every offset
+    if (betaOn) { // beta's slope: P(same onset) as drawn
+        countSameCurve(*logits, ranges, rel(cur.chordOnCs));
+        const auto ps = rangeProbs(*logits, ranges, cfg.onsetTemperature, 0.0f);
+        const auto at = static_cast<size_t>(rel(cur.chordOnCs));
+        if (at < ps.size()) {
+            pSameSum += ps[at];
+            // B = 1 / (1 - p): d ln B / d beta = p / temperature (the bias is added before the temperature)
+            betaSlopeSum += ps[at] / std::max(static_cast<double>(cfg.onsetTemperature), 1e-3);
+            ++pSameDraws;
+        }
     }
     int32_t t = pick(*logits, ranges, cfg.onsetTemperature, 0.0f);
     if (cfg.minWaitCs > 0 && waitOk && t >= kWait0 && t < kCount0 && waitValue(t) < cfg.minWaitCs) {
@@ -1256,8 +1686,16 @@ auto GroupTokenEngine::drawEvent() -> std::vector<OutNote> {
     // a WAIT is [first piano quad][orchestra quads][other piano quads], so after a piano group the model often wants
     // another piano note; masked to orchestra pitches (ascending within the onset) it walked up the scale into a
     // 12-note cluster. A piano pitch drops the onset and duration, and the next plain onset is strictly later.
-    auto note = drawBody(onset, same && cfg.ascendingChords ? cur.lastOrchPitch : kPianoLow, chordMode());
+    auto note = drawBody(onset, same && cfg.ascendingChords ? cur.lastOrchPitch : kPianoLow, chordMode(), same);
     if (! note.has_value()) {
+        if (drewForcedChordNote) {
+            drawLog.clear();
+            cur.exclHiCs = std::max(cur.exclHiCs, onset);
+            cur.chordOnCs = INT32_MIN; // the chord is done: the next item is later
+            cur.chordCount = 0;
+            event("drop", onset, cur.lastOrchPitch, 0, "stacked item: the model gave the allowed pitches < min share");
+            return out;
+        }
         if (drewPianoPitch) {
             drawLog.clear();
             ++st.pianoPitchDrops;
@@ -1334,6 +1772,18 @@ auto GroupTokenEngine::decodeBlock(std::vector<int32_t> desired, int32_t k, int3
                 applyPitchBias(biased, history, onsetCs, pitchScheduler);
             l = &biased;
         }
+        if (bias == 3 && (cfg.sizeBias != 0.0f || cfg.pitchBias) && block.size() >= 2) { // SHAPE: over the drawn BASS
+            if (l != &biased)
+                biased = *l;
+            applyShapeBias(biased, block.back() - kOrch0, onsetCs);
+            l = &biased;
+        }
+        if (bias == 1 && cfg.chordBeta.has_value() && cfg.durationTilt != 0.0f) { // SDUR: the length lever too
+            if (l != &biased)
+                biased = *l;
+            applyDurationTilt(biased, kDur0 + cfg.minDurationCs, kDur0 + cfg.maxDurationCs + 1, false);
+            l = &biased;
+        }
         if (bias == 1 && cfg.tdDurationTaper && cfg.tdLevel > 1) { // SDUR, as drawBody's duration
             if (l != &biased)
                 biased = *l;
@@ -1383,7 +1833,7 @@ auto GroupTokenEngine::decodeBlock(std::vector<int32_t> desired, int32_t k, int3
     if (single)
         for (const auto &v: velocityRanges())
             ranges.push_back(v);
-    const int32_t x = next(ranges, 1);
+    const int32_t x = next(ranges, 1, 3);
     if (x < 0)
         return {};
     if (x >= shape0() && x < shape0() + GroupChord::kShapes && next({{kVel0 + 8, kVel0 + 121}}, 8) < 0)

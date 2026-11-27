@@ -367,6 +367,41 @@ inline auto applyOuterVoiceDeltaForbid(ForbidBits &forbid,
     return (used & claimedDeltas) == 0;
 }
 
+/** The Δs (bit Δ+1) at which some instrument of the family is legal under its forbid bits. */
+[[nodiscard]] inline auto legalDeltasOfFamily(const FamilySpec &family, int32_t familyForbidBits) -> int32_t {
+    int32_t deltas = 0;
+    for (int32_t instrIdx = 0; instrIdx < family.numInstruments; ++instrIdx)
+        for (const int32_t delta: {-1, 0, 1})
+            if ((familyForbidBits & (1 << iodBit(instrIdx, delta))) == 0)
+                deltas |= (1 << (delta + 1));
+    return deltas;
+}
+
+/**
+ * Whether every family in `familiesMask` (bit f = family f) can still play at least one legal note: with
+ * oneInstrumentPerOctave, each on its own Δ, none of them in `claimedDeltas` (an assignment of families to Δs,
+ * searched exhaustively: at most 4 families and 3 Δs). Nov 27 2026: a GROUPS choice with no legal voicing left
+ * the family step with nothing legal, and its fallback played the first mask (trumpet an octave down) out of range.
+ */
+[[nodiscard]] inline auto familiesFeasible(int32_t familiesMask, const ForbidBits &forbid, int32_t claimedDeltas = 0)
+    -> bool {
+    if (familiesMask == 0)
+        return true;
+    int32_t f = 0;
+    while ((familiesMask & (1 << f)) == 0)
+        ++f;
+    const int32_t rest = familiesMask & ~(1 << f);
+    const int32_t legal = legalDeltasOfFamily(familySpecs[static_cast<size_t>(f)], forbid.familyForbid[static_cast<size_t>(f)]);
+    if (! UserSettings::oneInstrumentPerOctave())
+        return legal != 0 && familiesFeasible(rest, forbid, 0);
+    for (int32_t d = 0; d < 3; ++d) {
+        const int32_t bit = 1 << d;
+        if ((legal & bit) != 0 && (claimedDeltas & bit) == 0 && familiesFeasible(rest, forbid, claimedDeltas | bit))
+            return true;
+    }
+    return false;
+}
+
 /**
  * −τ log π_y on GROUPS vocab ids [groupsOffset, groupsHi).
  * π_y = (count_y + ε) / (N + groupsSize · ε) over the recent groups masks (1…15).
@@ -524,6 +559,8 @@ struct EncoderWindow {
             const int32_t outPitch = basePitch + 12 * delta;
             if (outPitch < 0 || outPitch > 127)
                 continue;
+            if (! gmPitchInRange(gm, outPitch))
+                continue; // the backstop (Nov 27 2026): no path may play an instrument outside its range
             const auto local = localIdForIodGm(gm);
             if (! local.has_value())
                 continue;

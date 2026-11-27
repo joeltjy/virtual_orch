@@ -1,5 +1,7 @@
 #pragma once
 
+#include "VirtualOrch/DensitySplit.h"
+
 #include <array>
 #include <chrono>
 #include <climits>
@@ -16,6 +18,7 @@
 #include "VirtualOrch/reduction/DenseOnsetGapBias.h"
 #include "VirtualOrch/OpLogDraw.h"
 #include "VirtualOrch/reduction/DensePitchBias.h"
+#include "VirtualOrch/reduction/ForcedChordNote.h"
 #include "VirtualOrch/reduction/GroupChord.h"
 #include "VirtualOrch/reduction/StreamingKvCache.h"
 
@@ -228,6 +231,10 @@ public:
         /** A chord's next note: at least the previous pitch (true), or any (false). At most maxChordNotes. */
         bool ascendingChords = true;
         int32_t maxChordNotes = 10;
+        /** An item stacked on the current onset whose allowed bass pitches (the register) hold less than this share
+         *  of the model's own pitch distribution (before any mask or bias) is not drawn: the chord ends
+         *  (ForcedChordNote.h, as v1.1 / v1.2; Nov 27 2026). 0 = off. */
+        float minChordNoteShare = ForcedChordNote::kDefaultMinShare;
         /** Line A: a legato fill whose start is more than this in the past is skipped (the engine is behind). */
         int32_t lagGuardCs = 10;
         /** Context window: past `maxTokens` the oldest events go (re-based to onset 0), down to `keepTokens`. */
@@ -263,6 +270,41 @@ public:
          */
         int32_t tdLevel = 0;
         std::optional<float> tdGamma;
+        /**
+         * v1.4 TD lever (Nov 26 2026, HybridGroup's size controller): every SHAPE x N token's logit gets
+         * sizeBias x (N - 1), so bigger groups (and a group over a single note) get likelier. 0 = off. Negative
+         * (DensitySplit's alpha, Nov 27 2026): smaller groups and plain notes get likelier.
+         */
+        float sizeBias = 0.0f;
+        /**
+         * DensitySplit's beta (Nov 27 2026): added to the logit of "another item on the current chord's onset" at an
+         * onset draw (in place of LogitTD's chord shift). Empty: off.
+         */
+        std::optional<float> chordBeta;
+        /**
+         * The size bias as a tilt x log2 N (DensitySplit, iteration 2): a group of N gets sizeBias x log2 N, a plain note
+         * 0, so the bias multiplies the odds by N^x (in place of x (N - 1), which favoured the biggest groups far more).
+         */
+        bool sizeBiasLog = false;
+        /**
+         * DensitySplit (CD_OD iteration 3): a new orchestra onset at most this far after the last one (or now, if later);
+         * 0 = no limit. Set to TdController's 4 target gaps (4 x 200 / OD target cs): model 1 has no per-draw horizon
+         * and drew onsets 4-15 s ahead, the RT then waited for the clock and gamma, frozen while nothing is drawn, could
+         * not act.
+         */
+        int32_t maxGapCs = 0;
+        /**
+         * OD v2 (Nov 27 2026): the kernel on the real gap (since the last orchestra onset) over this target gap
+         * (100 / OD* cs, OD* per second); 0 = the per-2 s kernel on tdLevel.
+         */
+        float targetGapCs = 0.0f;
+        /** OD v2's runaway guard: new onsets only at real gaps in [guardGapLoCs, guardGapHiCs] (stacking allowed); 0 = off. */
+        int32_t guardGapLoCs = 0;
+        int32_t guardGapHiCs = 0;
+        /** DensitySplit iteration 6: gamma as a log-gap tilt -gamma log2(gap / (200 / tdLevel)) (DensitySplit::OdController). */
+        bool gammaLogTilt = false;
+        /** DensitySplit iteration 7, alpha's length: + durationTilt x log2(d / 10 cs) on the duration draws. */
+        float durationTilt = 0.0f;
         /**
          * Under a polyphony cap a new onset waits for a voice to end, so the density is ~200 / duration onsets per
          * 2 s whatever the onset logits say (Max polyphony 1: ~6 per 2 s at any TD, Nov 25 2026). With this on (set
@@ -408,6 +450,26 @@ public:
      * draws made with a gamma since the last call, and how many there were; resets.
      */
     auto takeSensitivity() -> std::pair<std::optional<double>, int>;
+    /**
+     * DensitySplit's predicted slopes since the last call (then cleared): the mean P(same onset) at the onset draws
+     * where another item could join the chord's onset, and sum Var(N) / sum E[N] over the SHAPE draws (a plain note
+     * N = 1), both under the sampling distribution (temperature, min-p) with every bias on.
+     */
+    struct SplitStats {
+        std::optional<double> betaSlope; // d ln B / d beta: mean P(same onset) / temperature
+        std::optional<double> sizeSlope; // d ln N / d size: sum Cov(N, log2 N) / temperature / sum E[N]
+        std::optional<double> pSame;     // the mean P(same onset), for the log
+        std::optional<double> sizeReach; // the median extra size bias that would make a group drawable (DensitySplit)
+        std::optional<DensitySplit::Curve> sizeCurve; // mean E[N] over the size offsets (DensitySplit::curveDelta)
+        std::optional<DensitySplit::Curve> sameCurve; // mean P(same onset) over the beta offsets
+        int sameDraws = 0;
+        std::optional<DensitySplit::Curve> gapCurve;  // mean E[gap | new onset] (cs) over the gamma offsets
+        std::optional<DensitySplit::Curve> durCurve;  // mean E[duration] (cs) over the length offsets
+        int gapDraws = 0;
+        int onsetDraws = 0;
+        int shapeDraws = 0;
+    };
+    auto takeSplitStats() -> SplitStats;
     [[nodiscard]] auto tokens() const -> std::vector<int32_t>;
     [[nodiscard]] auto base() const -> int32_t { return baseCs; }
     [[nodiscard]] auto hasPendingWait() const -> bool { return pending.has_value(); }
@@ -564,6 +626,15 @@ private:
     auto applyTdDurationTaper(std::vector<float> &logits) const -> void;
     /** The orchestra notes in the context as dense quads (absolute onsets), for the biases. */
     [[nodiscard]] auto orchestraHistory() const -> std::vector<int32_t>;
+    /** As orchestraHistory, with every group decoded into its notes (the pitch bias's statistics, Nov 26 2026). */
+    [[nodiscard]] auto orchestraHistoryDecoded() const -> std::vector<int32_t>;
+    /**
+     * The SHAPE draw's adjustments (Nov 26 2026) on the shape logits after the bass `bassPitch`: the size bias
+     * (cfg.sizeBias x (N - 1)) and, with cfg.pitchBias, the pitch bias of the pitches the shape adds over the bass
+     * (the mean of their pitch-bias shifts, close position, less the mean over the 11 intervals, so groups as a whole
+     * are not favoured over single notes). The schedulers are not advanced (a copy).
+     */
+    auto applyShapeBias(std::vector<float> &logits, int32_t bassPitch, int32_t onsetCs) const -> void;
     /** The register range applied to [lo, hi]; false if no pitch is left (a chord stacked past its top). */
     auto clampToRegister(int32_t &lo, int32_t &hi) const -> bool;
     /**
@@ -582,6 +653,36 @@ private:
     DenseDurationBias::DurationTauScheduler durationScheduler;
     double sensitivitySum = 0.0;
     int sensitivityDraws = 0;
+    double pSameSum = 0.0;
+    double betaSlopeSum = 0.0;
+    int pSameDraws = 0;
+    double sizeVarSum = 0.0;
+    double sizeMeanSum = 0.0;
+    int sizeDraws = 0;
+    /** The sampling probabilities pick() would use for `ranges` (min-p, temperature), over the whole vocabulary. */
+    [[nodiscard]] auto rangeProbs(const std::vector<float> &logits, const std::vector<std::pair<int32_t, int32_t>> &ranges,
+                                  float temperature, float minP, int32_t step = 1) const -> std::vector<float>;
+    /** Var(N) and E[N] of the item size under `probs` (velocity tokens: a plain note, N 1; SHAPE x N: N). */
+    auto countShapeDraw(const std::vector<float> &probs, float temperature) -> void;
+    /** How much more size bias the best group needs to be drawable under min-p (0: one already is). */
+    auto countShapeReach(const std::vector<float> &logits, const std::vector<std::pair<int32_t, int32_t>> &ranges) -> void;
+    std::vector<double> sizeReaches;
+    DensitySplit::Curve sizeCurveSum{};
+    int sizeCurveDraws = 0;
+    DensitySplit::Curve sameCurveSum{};
+    int sameCurveDraws = 0;
+    DensitySplit::Curve gapCurveSum{};
+    int gapCurveDraws = 0;
+    DensitySplit::Curve durCurveSum{};
+    int durCurveDraws = 0;
+    /** The length tilt on the duration logits [lo, hi) (step 5 cs), and its curve when DensitySplit is on. */
+    auto applyDurationTilt(std::vector<float> &logits, int32_t lo, int32_t hi, bool count) -> void;
+    /** Iteration 4: E[N] at each size offset for this shape draw (logits as drawn, every bias on). */
+    auto countSizeCurve(const std::vector<float> &logits, const std::vector<std::pair<int32_t, int32_t>> &ranges,
+                        int32_t bassPitch = -1) -> void;
+    /** P(same onset) at each beta offset for this onset draw. */
+    auto countSameCurve(const std::vector<float> &logits, const std::vector<std::pair<int32_t, int32_t>> &ranges,
+                        int32_t sameToken) -> void;
 
     auto applyInput() -> std::vector<OutNote>;
     auto onGroupHead(const PianoNote &head) -> std::vector<OutNote>;
@@ -598,8 +699,12 @@ private:
     auto takeAfter(int32_t onsetCs) -> std::vector<Item>;
     auto drawEvent() -> std::vector<OutNote>;
     /** One note's duration, pitch, velocity at onsetCs. pianoAllowed: piano pitches too; one drawn -> nullopt, drewPianoPitch. */
-    auto drawBody(int32_t onsetCs, int32_t minPitch, bool pianoAllowed = false) -> std::optional<OutNote>;
+    /** stacked: an item on the current chord onset (the forced-chord-note rule applies; one -> nullopt, drewForcedChordNote). */
+    auto drawBody(int32_t onsetCs, int32_t minPitch, bool pianoAllowed = false, bool stacked = false) -> std::optional<OutNote>;
+    /** Cs from the last orchestra onset before the earliest legal new onset (loRel) to the cell before it. */
+    [[nodiscard]] auto realGapOffset(int32_t loRel) const -> int32_t;
     bool drewPianoPitch = false;
+    bool drewForcedChordNote = false;
     auto fire(const PianoNote &head) -> std::vector<OutNote>;
     /** A pending window closed. `arrivalCs` (chord mode): the piano onset that showed it closed, if one did. */
     auto expire(std::optional<int32_t> arrivalCs = std::nullopt) -> std::vector<OutNote>;

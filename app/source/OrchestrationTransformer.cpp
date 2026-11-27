@@ -1,4 +1,5 @@
 #include "VirtualOrch/OrchestrationTransformer.h"
+#include "VirtualOrch/DensitySplit.h"
 #include "VirtualOrch/reduction/GroupChord.h"
 #include "VirtualOrch/TemporalDensity.h"
 #include "VirtualOrch/OpLog.h"
@@ -507,9 +508,12 @@ auto OrchestrationTransformer::deliverOutputNote(const OrchestrationNote &noteIn
     // the orchestra's TD after the OT: the model's notes only (keyId < 0), not the pianist's orchestrated keys
     if (note.token.note == static_cast<int32_t>(Vocab::ClearQueue))
         tdMeter.clearFrom(note.token.time);
-    else if (note.token.keyId < 0)
-        tdMeter.add(note.token.time, note.token.getRealDuration(),
-                    note.localInstrumentId == OrchestraTdMeter::kTremoloLocalId, note.sourceNoteId);
+    else if (note.token.keyId < 0) {
+        const bool tremolo = note.localInstrumentId == OrchestraTdMeter::kTremoloLocalId;
+        tdMeter.add(note.token.time, note.token.getRealDuration(), tremolo, note.sourceNoteId);
+        if (! tremolo) // DensitySplit iteration 12: the per-orchestra-note tremolo share's denominator
+            DensitySplit::addPlainOrchestraNote();
+    }
     currentOTTime = note.token.time;
     SessionLog::add("OT", juce::String(note.token.toUnderstandableString()) + " instr "
                               + juce::String(note.localInstrumentId) + " vel "
@@ -544,25 +548,36 @@ auto OrchestrationTransformer::orchestraTd() const -> std::optional<OrchestraTdM
 }
 
 auto OrchestrationTransformer::tickTremoloBias() -> void {
+    // DensitySplit (Hybrid v1.4): the RT's CD controller commands the bonus; it goes to the model at once
     const double nowMs = juce::Time::getMillisecondCounterHiRes();
+    const float command = DensitySplit::tremoloCommandAt(nowMs);
+    if (command >= 0.0f && command != tremoloBiasValue.load()) {
+        tremoloBiasValue.store(command);
+        if (orchestrationModel != nullptr)
+            orchestrationModel->setTremoloBias(command);
+    }
     if (lastTremoloTickMs >= 0.0 && nowMs - lastTremoloTickMs < TremoloBiasController::kTickMs)
         return;
     lastTremoloTickMs = nowMs;
     const bool running = ! paused.get() && (clock == nullptr || clock->isRunning());
     const auto reading = running ? orchestraTd() : std::nullopt;
-    const int32_t target = TemporalDensity::get();
+    const int32_t target = DensitySplit::effectiveTd(TemporalDensity::get());
     const bool drew = notesSinceTremoloTick.exchange(0) > 0;
-    const double bonus =
-        tremoloBias.tick(target, reading.has_value() ? std::optional<double>(reading->td) : std::nullopt, drew);
-    tremoloBiasValue.store(static_cast<float>(bonus));
-    if (orchestrationModel != nullptr)
-        orchestrationModel->setTremoloBias(static_cast<float>(bonus));
+    double bonus = command;
+    if (command < 0.0f) {
+        bonus = tremoloBias.tick(target, reading.has_value() ? std::optional<double>(reading->td) : std::nullopt, drew);
+        tremoloBiasValue.store(static_cast<float>(bonus));
+        if (orchestrationModel != nullptr)
+            orchestrationModel->setTremoloBias(static_cast<float>(bonus));
+    }
     if (OpLog::on()) // td 0 = AUTO (no target)
         OpLog::emit(OpLog::Src::Ot, "OT_TD",
                     {{"td", target}, {"measured", reading.has_value() ? reading->td : -1.0},
                      {"events", reading.has_value() ? reading->events : 0.0},
                      {"tremolo_events", reading.has_value() ? reading->tremoloEvents : 0.0},
-                     {"tremolo_bias", bonus}, {"drew", drew}});
+                     {"notes", reading.has_value() ? reading->notes : 0},
+                     {"tremolo_notes", reading.has_value() ? reading->tremoloNotes : 0},
+                     {"tremolo_bias", bonus}, {"commanded", command >= 0.0f}, {"drew", drew}});
 }
 
 void OrchestrationTransformer::threadRun() {

@@ -2,6 +2,7 @@
 
 #include <JuceHeader.h>
 #include "VirtualOrch/AppTime.h"
+#include "VirtualOrch/DensitySplit.h"
 #include "VirtualOrch/OpLog.h"
 
 #include <algorithm>
@@ -29,7 +30,7 @@
  *  Grid rows (row 0 = top of the 8x8):
  *    kModeRow (0)        Edit (col 0) / Jam (col 1) / Accompaniment (col 2); the selected
  *                        one is lit
- *    kTdRow (1)          TD levels 1..64 (cols 0..6); side = AUTO_TD toggle (starts off, at TD 4).
+ *    kTdRow (1)          TD levels 8..128 (cols 0..4; 5, 6 unused); side = AUTO_TD toggle (starts off, at TD 8).
  *                        AUTO on: side green, levels unlit. AUTO off: side red, the
  *                        selected level lit. A level press turns AUTO off and selects it.
  *                        Only this class writes TemporalDensity.
@@ -323,7 +324,9 @@ public:
         // The pads now control the other side: relight both sides, Flush / Reset; a preset
         // applied to the old side is no longer the active one.
         activePreset.store(-1, std::memory_order_relaxed);
+        DensitySplit::presetOd.store(0);
         RegisterMix::Target::set(std::nullopt);
+        RegisterRange::setPresetBounds(0, 0);
         refreshInstrumentLeds();
         refreshPresetLeds();
         refreshSideLed(kFlushRow);
@@ -513,6 +516,7 @@ public:
             if (acceptPress(lastMs, now)) {
                 markPresetModified();
                 RegisterMix::Target::set(std::nullopt); // a register picked by hand replaces the preset's mix
+                RegisterRange::setPresetBounds(0, 0); // and its pitch bounds
                 selectRegister(*reg);
                 emitAction({PerformanceActivity::LaunchpadAction::Kind::Register, 0, *reg, false, false});
                 if (register_callback)
@@ -527,6 +531,7 @@ public:
             if (acceptPress(lastMs, now)) {
                 markPresetModified();
                 RegisterMix::Target::set(std::nullopt); // a register picked by hand replaces the preset's mix
+                RegisterRange::setPresetBounds(0, 0); // and its pitch bounds
                 setRegisterAuto(! RegisterRange::isAuto());
                 emitAction({PerformanceActivity::LaunchpadAction::Kind::RegisterAuto, 0, 0,
                             RegisterRange::isAuto(), false});
@@ -694,21 +699,17 @@ private:
         forEachSidePad(controlledTarget(), [this, &preset](int row, int col, int32_t localId) {
             setPadOn(row, col, MoodPresets::contains(preset, localId));
         });
-        if (RegisterMix::Target::presetsUseMix() && preset.registerMix.has_value()) {
-            setRegisterAuto(true); // C4 +/- 2.5 octaves; the mix steers within it
-            RegisterMix::Target::set(preset.registerMix);
-        } else {
-            RegisterMix::Target::set(std::nullopt);
-            if (preset.registerValue == RegisterRange::kAuto)
-                setRegisterAuto(true);
-            else
-                selectRegister(preset.registerValue);
-        }
+        // Nov 27 2026 (Joel): a preset's register is just its pitch bounds ("below X" / "above X"), a mask on every
+        // generated note within AUTO's C4 +/- 2.5 octaves; no register value, no register mix
+        RegisterMix::Target::set(std::nullopt);
+        setRegisterAuto(true);
+        RegisterRange::setPresetBounds(preset.above, preset.below);
         if (preset.tdLevelIndex < 0)
             setTdAuto(true);
         else
             selectTdLevel(preset.tdLevelIndex);
         activePreset.store(presetIndex, std::memory_order_relaxed);
+        DensitySplit::presetOd.store(preset.odTarget); // the TD pad then sets the total: CD = TD / OD
         activePresetModified.store(false, std::memory_order_relaxed);
         refreshPresetLeds();
     }
@@ -808,7 +809,7 @@ private:
     std::array<std::array<bool, kCols>, kRows> gridState{};
     std::atomic<OrchestrationMode> selectedMode{OrchestrationMode::Jam};
 
-    std::atomic<int> manualTdLevelIndex{2}; // TD 4, the default (TemporalDensity::kDefault)
+    std::atomic<int> manualTdLevelIndex{0}; // TD 8, the default (TemporalDensity::kDefault)
     std::atomic<int> manualRegister{RegisterRange::kMedium};
     std::atomic<int> maxPolyphony{0}; // 0 = no cap
     std::atomic<int> activePreset{-1};

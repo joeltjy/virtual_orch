@@ -48,8 +48,24 @@ public:
             default: return kRtHigh; // AUTO, HIGH
         }
     }
-    [[nodiscard]] static auto lowPitch() -> int32_t { return lowPitch(get()); }
-    [[nodiscard]] static auto highPitch() -> int32_t { return highPitch(get()); }
+    /**
+     * A mood preset's pitch bounds (Nov 27 2026, Joel: "below X" / "above X", a mask on every generated note; 0 = none),
+     * inside the register's own range. A register picked by hand clears them. Bounds that leave nothing are ignored.
+     */
+    static auto setPresetBounds(int32_t above, int32_t below) -> void {
+        presetAbove.store(std::max(above, 0), std::memory_order_relaxed);
+        presetBelow.store(std::max(below, 0), std::memory_order_relaxed);
+    }
+    [[nodiscard]] static auto lowPitch() -> int32_t {
+        const int32_t base = lowPitch(get()), above = presetAbove.load(std::memory_order_relaxed);
+        const int32_t lo = above > 0 ? std::max(base, above) : base;
+        return lo <= highPitchOf(get()) ? lo : base;
+    }
+    [[nodiscard]] static auto highPitch() -> int32_t {
+        const int32_t base = highPitch(get()), below = presetBelow.load(std::memory_order_relaxed);
+        const int32_t hi = below > 0 ? std::min(base, below) : base;
+        return hi >= lowPitch(get()) ? hi : base;
+    }
 
     /**
      * Mask the note ids of a logit block (`instruments` bands of `pitchesPerInstrument` ids from
@@ -91,4 +107,9 @@ private:
     }
 
     static inline std::atomic<int32_t> value{kAuto};
+    static inline std::atomic<int32_t> presetAbove{0};
+    static inline std::atomic<int32_t> presetBelow{0};
+
+private:
+    [[nodiscard]] static auto highPitchOf(int32_t v) -> int32_t { return highPitch(v); }
 };

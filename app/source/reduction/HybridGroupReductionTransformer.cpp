@@ -9,6 +9,7 @@
 #include "VirtualOrch/vocsep/VoiceSeparation.h"
 #include "VirtualOrch/TemporalDensity.h"
 #include "VirtualOrch/reduction/DenseTypes.h"
+#include "VirtualOrch/reduction/TdOnsetBias.h"
 
 #include <algorithm>
 #include <random>
@@ -38,6 +39,18 @@ auto loadOnnx(const char *path, std::vector<size_t> vocabs, std::string &error)
     return onnx;
 }
 
+
+/** Both models' curves, weighted by their draws (DensitySplit). */
+auto mixCurves(const std::optional<DensitySplit::Curve> &a, int na, const std::optional<DensitySplit::Curve> &b, int nb)
+    -> std::optional<DensitySplit::Curve> {
+    const int wa = a.has_value() ? std::max(1, na) : 0, wb = b.has_value() ? std::max(1, nb) : 0;
+    if (wa + wb == 0)
+        return std::nullopt;
+    DensitySplit::Curve c{};
+    for (size_t k = 0; k < c.size(); ++k)
+        c[k] = ((a ? (*a)[k] * wa : 0.0) + (b ? (*b)[k] * wb : 0.0)) / (wa + wb);
+    return c;
+}
 } // namespace
 
 HybridGroupReductionTransformer::HybridGroupReductionTransformer(ModelConfig &modelConfigIn)
@@ -56,7 +69,7 @@ HybridGroupReductionTransformer::HybridGroupReductionTransformer(ModelConfig &mo
         waitTracker.onEvent(e, nowCs());
         logWaitEvent(e);
     };
-    tdValueProvider = [] { return TemporalDensity::get(); };
+    tdValueProvider = [] { return DensitySplit::effectiveTd(TemporalDensity::get()); }; // OD x CD when both are set
 }
 
 auto HybridGroupReductionTransformer::init(const char *silentModelPath, const char *waitModelPath) -> bool {
@@ -147,8 +160,27 @@ auto HybridGroupReductionTransformer::applySettings() -> void {
     s.maxAheadCs = GroupTokenEngine::kOnsetMax; // v1: no per-draw limit
     s.seed = silentSeed;
     const int32_t td = tdValueProvider ? tdValueProvider() : TemporalDensity::kAuto;
-    s.tdLevel = td;
+    const bool split = DensitySplit::enabled.load() && (td != TemporalDensity::kAuto || DensitySplit::odOverride.load() > 0);
+    const bool v2 = split && DensitySplit::odV2.load();
+    // DensitySplit: gamma's kernel and the duration taper scale with the OD target (the onset gap), not the TD
+    // (OD v2: OD per second, the taper still per 2 s: x 2)
+    s.tdLevel = split && odTargetValue.load() > 0 ? (v2 ? 2 : 1) * odTargetValue.load() : td;
+    s.targetGapCs = v2 && ! DensitySplit::odKernelGamma.load() && odTargetValue.load() > 0
+                        ? static_cast<float>(DensitySplit::targetGapCs(odTargetValue.load()))
+                        : 0.0f; // the kernel controller: its own kernel (on tdLevel = OD per 2 s)
+    s.guardGapLoCs = v2 ? DensitySplit::guardGapLoCs.load() : 0;
+    s.guardGapHiCs = v2 ? DensitySplit::guardGapHiCs.load() : 0;
     s.tdGamma = tdGamma(true);
+    s.sizeBias = split ? splitSizeValue.load() : sizeBiasValue.load();
+    s.chordBeta = split ? std::optional<float>(betaValue.load()) : std::nullopt;
+    s.sizeBiasLog = split;
+    s.gammaLogTilt = split && DensitySplit::odCurve.load();
+    s.durationTilt = split ? splitLengthValue.load() : 0.0f;
+    s.maxGapCs = split && odTargetValue.load() > 0
+                     ? static_cast<int32_t>(std::lround(TdOnsetBias::kNegativeGammaMaxGaps
+                                                        * (v2 ? DensitySplit::targetGapCs(odTargetValue.load())
+                                                              : 200.0 / odTargetValue.load())))
+                     : 0;
     const bool biases = biasesActiveNow(); // BiasSettings: the switch and the piano-silence gate
     const int32_t high = RegisterRange::highPitch();
     const int32_t low = PolyphonyCap::lowestPitch(getMaxPolyphony(), RegisterRange::lowPitch(), high); // Mono: above C4
@@ -196,8 +228,14 @@ auto HybridGroupReductionTransformer::applySettings() -> void {
     w.maxFireNotes = getMaxPolyphony(); // monophonic (cap 1): a fire places one note, not COUNT
     w.ascendingChords = true; // W's rule: pitch >= the previous one at a shared onset
     w.maxAheadCs = 300;       // W: onsets at most 3 s ahead
-    w.tdLevel = td;
+    w.tdLevel = s.tdLevel;
     w.tdGamma = tdGamma(false);
+    w.sizeBias = s.sizeBias;
+    w.chordBeta = s.chordBeta;
+    w.sizeBiasLog = s.sizeBiasLog;
+    w.gammaLogTilt = s.gammaLogTilt;
+    w.durationTilt = s.durationTilt;
+    w.maxGapCs = s.maxGapCs;
     // model 2: the main adjustments (all OFF by default) with the widget's taus
     w.pitchBias = biases && isPitchBiasEnabled();
     w.durationBias = biases && isDurationBiasEnabled() && durationBiasAtTd(td);
@@ -226,6 +264,7 @@ auto HybridGroupReductionTransformer::resetStreams(int32_t now) -> void {
     startedAtCs = now;
     streamsStarted = true;
     tdResetRequested.store(true); // a restart starts from gamma 0, not the last stream's
+    dropItemsFrom(INT32_MIN);
     currentTime = now;
     playingSinceMs = -1;
     silentActive.store(true);
@@ -303,6 +342,7 @@ auto HybridGroupReductionTransformer::cutGeneratedFrom(int32_t now) -> void {
         return;
     }
     dropOutputHistoryFrom(now);
+    dropItemsFrom(now);
     pushOutputToken(Token{now, static_cast<int32_t>(DenseVocab::DurOffset), static_cast<int32_t>(Vocab::ClearQueue)});
     silentEngine.dropGeneratedFrom(now);
     waitEngine.dropGeneratedFrom(now);
@@ -336,16 +376,57 @@ auto HybridGroupReductionTransformer::wallMs() const -> int64_t {
 
 auto HybridGroupReductionTransformer::tdGamma(bool silentModel) const -> std::optional<float> {
     const int32_t td = tdValueProvider ? tdValueProvider() : TemporalDensity::kAuto;
-    if (td == TemporalDensity::kAuto)
+    const bool split = DensitySplit::enabled.load() && (td != TemporalDensity::kAuto || DensitySplit::odOverride.load() > 0);
+    if (! split && td == TemporalDensity::kAuto)
         return std::nullopt;
+    if (split && DensitySplit::odV2.load() && ! DensitySplit::odKernelGamma.load())
+        return static_cast<float>((silentModel ? odV2Silent : odV2Wait).current().gamma);
+    if (DensitySplit::enabled.load() && DensitySplit::odCurve.load())
+        return odGammaValue.load(); // DensitySplit: one gamma (OdController) for both models
     return static_cast<float>((silentModel ? tdControlSilent : tdControlWait).current().gamma);
+}
+
+auto HybridGroupReductionTransformer::dropItemsFrom(int32_t cs) -> void {
+    const std::lock_guard<std::mutex> lock(itemMutex);
+    itemRecords.erase(std::remove_if(itemRecords.begin(), itemRecords.end(),
+                                     [cs](const ItemRecord &r) { return r.onsetCs >= cs; }),
+                      itemRecords.end());
 }
 
 auto HybridGroupReductionTransformer::tickTdControl() -> void {
     // Before the rate limit, so the next draw already uses gamma 0.
+    const int32_t tdNow = tdValueProvider ? tdValueProvider() : TemporalDensity::kAuto;
+    const bool split = DensitySplit::enabled.load() && (tdNow != TemporalDensity::kAuto || DensitySplit::odOverride.load() > 0);
+    // v1.4: far under the target, gamma waits two updates (tremolo first, then the size bias); split: gamma steers
+    // OD alone, the CD controller has its own holds
+    tdControlSilent.setFarUnderHoldTicks(split ? 0 : 2);
+    tdControlWait.setFarUnderHoldTicks(split ? 0 : 2);
+    tdControlSilent.setMinGamma(split ? TdController::kMinGammaSplit : TdController::kMinGamma);
+    tdControlWait.setMinGamma(split ? TdController::kMinGammaSplit : TdController::kMinGamma);
     if (tdResetRequested.exchange(false)) {
         tdControlSilent.reset();
         tdControlWait.reset();
+        sizeBiasControl.reset();
+        sizeBiasValue.store(0.0f);
+        cdControl.reset();
+        odControl.reset();
+        odGammaValue.store(0.0f);
+        odV2Silent.reset();
+        odV2Wait.reset();
+        {
+            const std::lock_guard<std::mutex> lock(itemMutex);
+            odGuard.reset();
+            newOnsetsSinceOdUpdate = 0;
+            lastItemOnset = INT32_MIN;
+            freshOnsets.clear();
+        }
+        DensitySplit::guardGapLoCs.store(0);
+        DensitySplit::guardGapHiCs.store(0);
+        lastOdUpdateMs = -1;
+        lastOdGammaMs = -1;
+        betaValue.store(0.0f);
+        splitSizeValue.store(0.0f);
+        splitLengthValue.store(0.0f);
         lastTdTickMs = wallMs(); // the first update after a full tick of new notes
         if (OpLog::on())
             OpLog::emit(OpLog::Src::Rt, "TD_CTRL_RESET", {});
@@ -362,7 +443,7 @@ auto HybridGroupReductionTransformer::tickTdControl() -> void {
         return;
     lastTdTickMs = nowMs;
 
-    // The orchestra's density: distinct onsets of the generated notes in the 3 s ending at the newest one.
+    // The orchestra's density: the generated notes in the 3 s ending at the newest one (every note one event).
     std::optional<double> measured;
     {
         const auto history = getOutputHistorySince(INT32_MIN);
@@ -374,11 +455,11 @@ auto HybridGroupReductionTransformer::tickTdControl() -> void {
             if (isNote(t))
                 frontier = std::max(frontier, t.time);
         if (frontier != INT32_MIN) {
-            std::set<int32_t> onsets;
+            int notes = 0; // every note is one event (a chord counts its notes), as OrchestraTdMeter
             for (const auto &t: history)
                 if (isNote(t) && t.time > frontier - TdController::kWindowCs && t.time <= frontier)
-                    onsets.insert(t.time);
-            measured = TdController::measure(static_cast<int>(onsets.size()));
+                    ++notes;
+            measured = TdController::measure(notes);
         }
     }
     // the orchestra after the OT, when it has a fresh reading (tremolo counts 8 a second there)
@@ -388,28 +469,321 @@ auto HybridGroupReductionTransformer::tickTdControl() -> void {
             measured = *ot;
             measuredAfterOt = true;
         }
-    const int32_t td = tdValueProvider ? tdValueProvider() : TemporalDensity::kAuto;
+    const int32_t td = tdNow;
     const bool clockRunning = clock == nullptr || clock->isRunning();
+
+    // DensitySplit: the reduction's onsets, items and notes in the 3 s ending at its newest item
+    std::optional<double> od, b, n;
+    int onsetsInWindow = 0, itemsInWindow = 0, notesInWindow = 0;
+    {
+        const std::lock_guard<std::mutex> lock(itemMutex);
+        int32_t frontier = INT32_MIN;
+        for (const auto &r: itemRecords)
+            frontier = std::max(frontier, r.onsetCs);
+        if (frontier != INT32_MIN) {
+            std::set<int32_t> onsets;
+            for (const auto &r: itemRecords)
+                if (r.onsetCs > frontier - TdController::kWindowCs && r.onsetCs <= frontier) {
+                    onsets.insert(r.onsetCs);
+                    ++itemsInWindow;
+                    notesInWindow += r.notes;
+                }
+            onsetsInWindow = static_cast<int>(onsets.size());
+        }
+    }
+    if (onsetsInWindow > 0) {
+        od = TdController::measure(onsetsInWindow);
+        b = static_cast<double>(itemsInWindow) / onsetsInWindow;
+        n = static_cast<double>(notesInWindow) / std::max(1, itemsInWindow);
+    }
+    std::optional<OrchestraTdMeter::Reading> otReading;
+    if (orchestraReadingProvider)
+        otReading = orchestraReadingProvider();
+    const int32_t odTarget = split ? DensitySplit::odFor(td, DensitySplit::presetOd.load()) : 0;
+    odTargetValue.store(odTarget);
+
     std::vector<TdControlView> views;
+    if (split) {
+        // CD v2: with OD v2 on its cadence (tickOdV2 -> tickCd), else here on the 2 s gate
+        GroupTokenEngine::SplitStats st1, st2;
+        if (! DensitySplit::odV2.load()) {
+            st1 = silentEngine.takeSplitStats();
+            st2 = waitEngine.takeSplitStats();
+            tickCd(st1, st2);
+        }
+        const auto mix = mixCurves;
+        // gamma: OD from the model's own gap curve (iteration 6)
+        DensitySplit::OdController::Input oi;
+        oi.target = odTarget;
+        oi.measured = od;
+        oi.gapCurve = mix(st1.gapCurve, st1.gapDraws, st2.gapCurve, st2.gapDraws);
+        oi.draws = st1.gapDraws + st2.gapDraws;
+        oi.clockRunning = clockRunning;
+        const auto &os = odControl.tick(oi);
+        odGammaValue.store(static_cast<float>(os.gamma));
+        if (OpLog::on())
+            OpLog::emit(OpLog::Src::Rt, "OD_CTRL",
+                        {{"od_target", odTarget}, {"od", od.value_or(-1.0)}, {"od_pred", os.predicted},
+                         {"gamma", os.gamma}, {"error", os.error}, {"step", os.step}, {"expected", os.expected},
+                         {"observed", os.observed}, {"rho", os.rho}, {"draws", oi.draws},
+                         {"why", os.why.empty() ? OpLog::Value() : OpLog::Value(os.why)}});
+    } else if (DensitySplit::tremoloCommand.load() >= 0.0f) {
+        DensitySplit::commandTremolo(-1.0f, juce::Time::getMillisecondCounterHiRes()); // AUTO / off: the OT's own again
+    }
+    // the size bias: one for both models, on the same reading (held while the clock is stopped); split: alpha's
+    const auto &size = ! split && clockRunning ? sizeBiasControl.tick(td, measured) : sizeBiasControl.current();
+    sizeBiasValue.store(static_cast<float>(size.bonus));
+    // gamma: the TD, or with the split the OD (the reduction's onsets)
+    const bool kernelV2 = split && DensitySplit::odV2.load() && DensitySplit::odKernelGamma.load();
+    // the kernel controller in OD v2's frame: OD per second outside, per 2 s inside
+    const int32_t gammaTarget = split ? (kernelV2 ? 2 * odTarget : odTarget) : td;
+    bool guardOn = false;
+    if (kernelV2) {
+        const std::lock_guard<std::mutex> lock(itemMutex);
+        guardOn = odGuard.active();
+    }
+    const auto gammaMeasured = split ? od : measured;
     const auto tickOne = [&](TdController &controller, GroupTokenEngine &engine, const char *model) {
         const auto [sensitivity, draws] = engine.takeSensitivity();
         juce::ignoreUnused(draws);
         // waiting: drew nothing this tick because a WAIT is pending (not "not drawing")
         const bool waiting = ! sensitivity.has_value() && engine.hasPendingWait();
-        const auto &state = controller.tick({td, measured, sensitivity, clockRunning, waiting});
+        // under the runaway guard gamma is frozen (the guard's mask, not gamma, sets those onsets): no update
+        const auto &state = guardOn ? controller.current()
+                                    : controller.tick({gammaTarget, gammaMeasured, sensitivity, clockRunning, waiting});
         views.push_back({model, state});
+        if (kernelV2 && OpLog::on()) // the viewer's OD lane, in onsets per second
+            OpLog::emit(OpLog::Src::Rt, "OD_CTRL",
+                        {{"v", 2}, {"model", model}, {"controller", "kernel"}, {"od_target", odTarget},
+                         {"od", gammaMeasured.has_value() ? *gammaMeasured / 2.0 : -1.0}, {"gamma", state.gamma},
+                         {"error", state.error}, {"guard_left", guardOn ? 1 : 0},
+                         {"why", guardOn ? OpLog::Value("guard") : state.why.empty() ? OpLog::Value() : OpLog::Value(state.why)}});
         if (OpLog::on()) // td 0 = AUTO (no target: the controller holds)
             OpLog::emit(OpLog::Src::Rt, "TD_CTRL",
                         {{"model", model}, {"td", td}, {"measured", state.measured},
-                         {"measured_by", measuredAfterOt ? "ot" : "rt"}, {"error", state.error},
+                         {"measured_by", split ? "rt_onsets" : measuredAfterOt ? "ot" : "rt"},
+                         {"target", gammaTarget}, {"error", state.error},
                          {"gamma", state.gamma}, {"k", state.k}, {"s_hat", state.sensitivity}, {"m", state.m},
                          {"frozen", state.frozen},
-                         {"why", state.why.empty() ? OpLog::Value() : OpLog::Value(state.why)}});
+                         {"why", state.why.empty() ? OpLog::Value() : OpLog::Value(state.why)},
+                         {"rho", state.rho}, {"slope", state.slope}, {"predicted", state.predicted},
+                         {"observed", state.observed},
+                         {"size_bias", size.bonus}, {"size_held", size.held}});
     };
-    tickOne(tdControlSilent, silentEngine, "m1");
-    tickOne(tdControlWait, waitEngine, "m2");
+    if (split && DensitySplit::odCurve.load()) {
+        silentEngine.takeSensitivity();
+        waitEngine.takeSensitivity();
+        const auto &os = odControl.current();
+        if (OpLog::on()) // for the viewer / report: gamma and OD in the usual record
+            OpLog::emit(OpLog::Src::Rt, "TD_CTRL",
+                        {{"model", "m1"}, {"td", td}, {"measured", od.value_or(0.0)}, {"measured_by", "rt_onsets"},
+                         {"target", gammaTarget}, {"error", os.error}, {"gamma", os.gamma}, {"rho", os.rho},
+                         {"predicted", os.expected}, {"observed", os.observed},
+                         {"why", os.why.empty() ? OpLog::Value() : OpLog::Value(os.why)}});
+    } else if (split && DensitySplit::odV2.load() && ! DensitySplit::odKernelGamma.load()) {
+        // OD v2: gamma on its own cadence (tickOdV2), which takes the engines' sensitivity
+    } else {
+        tickOne(tdControlSilent, silentEngine, "m1");
+        tickOne(tdControlWait, waitEngine, "m2");
+    }
     const std::lock_guard<std::mutex> lock(tdViewMutex);
     tdViews = std::move(views);
+}
+
+auto HybridGroupReductionTransformer::drawnOnsets() const -> std::vector<int32_t> {
+    std::vector<int32_t> onsets;
+    onsets.reserve(itemRecords.size());
+    for (const auto &r: itemRecords)
+        onsets.push_back(r.onsetCs);
+    std::sort(onsets.begin(), onsets.end());
+    onsets.erase(std::unique(onsets.begin(), onsets.end()), onsets.end());
+    return onsets;
+}
+
+auto HybridGroupReductionTransformer::tickOdV2() -> void {
+    const int32_t td = tdValueProvider ? tdValueProvider() : TemporalDensity::kAuto;
+    const bool split = DensitySplit::enabled.load() && (td != TemporalDensity::kAuto || DensitySplit::odOverride.load() > 0);
+    if (! split || ! DensitySplit::odV2.load())
+        return;
+    const int32_t odT = DensitySplit::odFor(td, DensitySplit::presetOd.load());
+    odTargetValue.store(odT);
+    const int64_t nowMs = wallMs();
+    // Nov 27 2026 (Joel): gamma on the old measurement and cadence (the onsets in the 3 s window / 3 s, every 2 s);
+    // the rest of OD v2 as before (per second, the kernel on the real gap, bracketing, the guard). CD stays on the
+    // 5-onset cadence. odOldMeasure false: OD v2's own (the onsets since gamma last changed, every 5 onsets).
+    const bool oldMeasure = DensitySplit::odOldMeasure.load();
+    std::optional<DensitySplit::OdReading> reading;
+    bool guard = false;
+    int guardLeft = 0;
+    int freshCount = 0;
+    int32_t frontierCs = 0;
+    bool odDue = false;
+    bool cdDue = false;
+    {
+        const std::lock_guard<std::mutex> lock(itemMutex);
+        if (lastOdUpdateMs < 0)
+            lastOdUpdateMs = nowMs; // the fallback counts from the first call
+        if (lastOdGammaMs < 0)
+            lastOdGammaMs = nowMs;
+        cdDue = newOnsetsSinceOdUpdate >= DensitySplit::kOdUpdateOnsets
+                || static_cast<double>(nowMs - lastOdUpdateMs) >= DensitySplit::kOdUpdateFallbackMs;
+        odDue = DensitySplit::odKernelGamma.load() ? false // the kernel controller ticks in tickTdControl
+                : oldMeasure                       ? static_cast<double>(nowMs - lastOdGammaMs) >= TdController::kTickMs
+                                                   : cdDue;
+        if (cdDue) {
+            newOnsetsSinceOdUpdate = 0;
+            lastOdUpdateMs = nowMs;
+        }
+        if (odDue) {
+            lastOdGammaMs = nowMs;
+            guard = odGuard.active();
+            guardLeft = odGuard.onsetsLeft();
+            frontierCs = lastItemOnset == INT32_MIN ? 0 : lastItemOnset;
+            if (oldMeasure) {
+                // the old measurement: the distinct onsets in the 3 s ending at the newest drawn one, over 3 s
+                const auto onsets = drawnOnsets();
+                int count = 0;
+                for (const auto o: onsets)
+                    if (o > frontierCs - DensitySplit::kOdWindowCs && o <= frontierCs)
+                        ++count;
+                if (count > 0)
+                    reading = DensitySplit::OdReading{count * 100.0 / DensitySplit::kOdWindowCs, count, false};
+            } else {
+                if (guard)
+                    freshOnsets.clear(); // drawn under the guard's mask: not gamma's evidence
+                // the onsets drawn since gamma last changed (5 or more); with fewer, the 3 s window (n / 3 s if sparse)
+                std::vector<int32_t> fresh = freshOnsets;
+                std::sort(fresh.begin(), fresh.end());
+                fresh.erase(std::unique(fresh.begin(), fresh.end()), fresh.end());
+                freshCount = static_cast<int>(fresh.size());
+                reading = freshCount >= DensitySplit::kOdMinOnsets ? DensitySplit::measureOd(fresh)
+                                                                   : DensitySplit::measureOd(drawnOnsets());
+            }
+        }
+    }
+    if (odDue) {
+        const bool clockRunning = clock == nullptr || clock->isRunning();
+        const auto tickOne = [&](DensitySplit::OdGammaController &c, GroupTokenEngine &engine, const char *model) -> bool {
+            const auto [sensitivity, draws] = engine.takeSensitivity();
+            juce::ignoreUnused(draws);
+            const bool waiting = ! sensitivity.has_value() && engine.hasPendingWait();
+            const auto &st = c.tick({static_cast<double>(odT), reading, sensitivity, clockRunning, waiting, guard, frontierCs});
+            if (OpLog::on())
+                OpLog::emit(OpLog::Src::Rt, "OD_CTRL",
+                            {{"v", 2}, {"model", model}, {"od_target", odT}, {"od", reading.has_value() ? reading->od : -1.0},
+                             {"n", reading.has_value() ? reading->n : 0}, {"gamma", st.gamma}, {"error", st.error},
+                             {"step", st.step}, {"s_hat", st.sensitivity}, {"slope", st.slope}, {"rho", st.rho},
+                             {"predicted", st.predicted}, {"observed", st.observed}, {"guard_left", guardLeft},
+                             {"fresh", freshCount}, {"measure", oldMeasure ? "window" : "fresh"},
+                             {"why", st.why.empty() ? OpLog::Value() : OpLog::Value(st.why)}});
+            return std::abs(st.step) > 1e-9;
+        };
+        const bool moved1 = tickOne(odV2Silent, silentEngine, "m1");
+        const bool moved2 = tickOne(odV2Wait, waitEngine, "m2");
+        if (moved1 || moved2) {
+            const std::lock_guard<std::mutex> lock(itemMutex);
+            freshOnsets.clear(); // gamma changed: only onsets drawn from now on are its evidence
+        }
+    }
+    if (cdDue)
+        tickCd(); // CD v2 every 5 drawn onsets (or the 2 s fallback)
+}
+
+auto HybridGroupReductionTransformer::tickCd() -> void {
+    tickCd(silentEngine.takeSplitStats(), waitEngine.takeSplitStats());
+}
+
+auto HybridGroupReductionTransformer::tickCd(const GroupTokenEngine::SplitStats &st1,
+                                             const GroupTokenEngine::SplitStats &st2) -> void {
+    const int32_t td = tdValueProvider ? tdValueProvider() : TemporalDensity::kAuto;
+    const bool split = DensitySplit::enabled.load() && (td != TemporalDensity::kAuto || DensitySplit::odOverride.load() > 0);
+    if (! split)
+        return;
+    const int32_t odTarget = DensitySplit::odFor(td, DensitySplit::presetOd.load());
+    const bool clockRunning = clock == nullptr || clock->isRunning();
+    // the counted values, for the log: B, N (and OD) in the 3 s ending at the newest drawn item, where alpha and beta
+    // act; T from the OT's newest voiced notes, where theta acts; the orchestra's TD after the OT
+    std::optional<double> od, b, n;
+    {
+        const std::lock_guard<std::mutex> lock(itemMutex);
+        int32_t frontier = INT32_MIN;
+        for (const auto &r: itemRecords)
+            frontier = std::max(frontier, r.onsetCs);
+        if (frontier != INT32_MIN) {
+            std::set<int32_t> onsets;
+            int items = 0, notes = 0;
+            for (const auto &r: itemRecords)
+                if (r.onsetCs > frontier - TdController::kWindowCs && r.onsetCs <= frontier) {
+                    onsets.insert(r.onsetCs);
+                    ++items;
+                    notes += r.notes;
+                }
+            if (! onsets.empty()) {
+                od = TdController::measure(static_cast<int>(onsets.size()));
+                b = static_cast<double>(items) / static_cast<double>(onsets.size());
+                n = static_cast<double>(notes) / std::max(1, items);
+            }
+        }
+        if (DensitySplit::odV2.load()) { // OD v2's own reading (onsets per second), as OD_CTRL logs it
+            const auto r = DensitySplit::measureOd(drawnOnsets());
+            od = r.has_value() ? std::optional<double>(r->od) : std::nullopt;
+        }
+    }
+    std::optional<OrchestraTdMeter::Reading> otReading;
+    if (orchestraReadingProvider)
+        otReading = orchestraReadingProvider();
+    std::optional<double> measured;
+    if (measuredTdProvider)
+        measured = measuredTdProvider();
+    DensitySplit::CdController::Input in;
+    in.target = DensitySplit::cdFor(td, odTarget);
+    // the counted values (logged for scoring): B, N where alpha / beta act (the RT's window), T where theta acts
+    // (the OT's newest voiced notes)
+    in.b = b;
+    in.n = n;
+    if (otReading.has_value() && otReading->notes > 0)
+        in.t = otReading->events / otReading->notes;
+    else if (b.has_value())
+        in.t = 1.0; // no OT reading yet: no tremolo
+    const int od1 = st1.onsetDraws, od2 = st2.onsetDraws;
+    std::optional<double> pSame;
+    if (od1 + od2 > 0)
+        pSame = (st1.pSame.value_or(0.0) * od1 + st2.pSame.value_or(0.0) * od2) / (od1 + od2);
+    const int sd1 = st1.shapeDraws, sd2 = st2.shapeDraws;
+    const auto mix = mixCurves;
+    in.sizeCurve = mix(st1.sizeCurve, sd1, st2.sizeCurve, sd2);
+    in.shapeDraws = sd1 + sd2;
+    in.durCurve = mix(st1.durCurve, sd1, st2.durCurve, sd2);
+    in.tremoloCurve = DensitySplit::takeTremoloCurve();
+    in.sameCurve = mix(st1.sameCurve, st1.sameDraws, st2.sameCurve, st2.sameDraws);
+    in.onsetDraws = st1.sameDraws + st2.sameDraws;
+    in.tremoloAvailable = DensitySplit::tremoloAvailable.load();
+    in.drew = od1 + od2 + sd1 + sd2 > 0;
+    in.clockRunning = clockRunning;
+    const auto &cd = cdControl.tick(in);
+    using L = DensitySplit::CdController;
+    DensitySplit::commandTremolo(static_cast<float>(cd.x[L::Tremolo]), juce::Time::getMillisecondCounterHiRes());
+    splitSizeValue.store(static_cast<float>(cd.x[L::Size]));
+    splitLengthValue.store(static_cast<float>(cd.x[L::Length]));
+    betaValue.store(static_cast<float>(cd.x[L::Beta]));
+    if (OpLog::on())
+        OpLog::emit(OpLog::Src::Rt, "CD_CTRL",
+                    {{"td", td}, {"od_target", odTarget}, {"od", od.value_or(-1.0)},
+                     {"cd_target", cd.target}, {"cd", cd.measured}, {"cd_window", cd.windowCd}, {"error", cd.error},
+                     {"B", cd.factor[L::Beta]}, {"N", cd.factor[L::Size]}, {"T", cd.factor[L::Tremolo]},
+                     {"B_window", cd.measuredB}, {"N_window", cd.measuredN}, {"T_window", cd.measuredT},
+                     {"alpha", cd.x[L::Size]}, {"beta", cd.x[L::Beta]}, {"theta", cd.x[L::Tremolo]},
+                     {"delta", cd.x[L::Length]},
+                     {"d_alpha", cd.step[L::Size]}, {"d_beta", cd.step[L::Beta]}, {"d_theta", cd.step[L::Tremolo]},
+                     {"d_delta", cd.step[L::Length]},
+                     {"g_alpha", cd.grad[L::Size]}, {"g_beta", cd.grad[L::Beta]}, {"g_theta", cd.grad[L::Tremolo]},
+                     {"g_delta", cd.grad[L::Length]},
+                     {"active", L::leverName(cd.active)}, {"predicted_change", cd.predictedChange},
+                     {"p_same", pSame.value_or(-1.0)}, {"onset_draws", od1 + od2}, {"shape_draws", sd1 + sd2},
+                     {"tremolo_available", in.tremoloAvailable},
+                     {"trem_pred", in.tremoloCurve.has_value() ? (*in.tremoloCurve)[DensitySplit::kCurveZero] : -1.0},
+                     {"why", cd.why.empty() ? OpLog::Value() : OpLog::Value(cd.why)},
+                     {"ot_td", measured.value_or(-1.0)}});
 }
 
 auto HybridGroupReductionTransformer::updateHybrid(int32_t now) -> void {
@@ -468,6 +842,7 @@ auto HybridGroupReductionTransformer::generate(int32_t now) -> bool {
     const int32_t cancel = active.takeCancelFrom();
     if (cancel != INT32_MAX) {
         dropOutputHistoryFrom(cancel);
+        dropItemsFrom(cancel);
         pushOutputToken(Token{cancel, static_cast<int32_t>(DenseVocab::DurOffset), static_cast<int32_t>(Vocab::ClearQueue)});
         other.dropGeneratedFrom(cancel);
         eraseStridedFrom(inputData, kEventWidth, cancel);
@@ -491,6 +866,37 @@ auto HybridGroupReductionTransformer::generate(int32_t now) -> bool {
                     static_cast<int32_t>(DenseVocab::NoteOffset) + n.pitch, outVelocity};
         token.noteId = nextNoteId.fetch_add(1, std::memory_order_relaxed);
         token.chordShape = n.shape; // v1.4: a group is its bass + SHAPE x N
+        {
+            const std::lock_guard<std::mutex> lock(itemMutex);
+            // the notes that play: a group's notes within the register (GroupChord::expand caps them), not its N
+            itemRecords.push_back({n.onsetCs, n.shape >= 0 ? static_cast<int32_t>(GroupChord::expand(token).size()) : 1});
+            while (itemRecords.size() > 4096)
+                itemRecords.pop_front();
+            if (n.onsetCs != lastItemOnset) { // OD v2: a new onset (stacking onto the last one is not)
+                lastItemOnset = n.onsetCs;
+                ++newOnsetsSinceOdUpdate;
+                freshOnsets.push_back(n.onsetCs);
+                const int32_t odT = odTargetValue.load();
+                if (DensitySplit::odV2.load() && odT > 0) {
+                    const auto reading = DensitySplit::measureOd(drawnOnsets());
+                    const bool wasOn = odGuard.active();
+                    const bool trip = odGuard.onOnset(n.onsetCs, reading.has_value() ? std::optional<double>(reading->od) : std::nullopt, odT);
+                    const double g = DensitySplit::targetGapCs(odT);
+                    if (trip) {
+                        DensitySplit::guardGapLoCs.store(static_cast<int32_t>(std::lround(DensitySplit::OdGuard::kLoGaps * g)));
+                        DensitySplit::guardGapHiCs.store(static_cast<int32_t>(std::lround(DensitySplit::OdGuard::kHiGaps * g)));
+                    } else if (wasOn && ! odGuard.active()) {
+                        DensitySplit::guardGapLoCs.store(0);
+                        DensitySplit::guardGapHiCs.store(0);
+                    }
+                    if (OpLog::on() && (trip || (wasOn && ! odGuard.active())))
+                        OpLog::emit(OpLog::Src::Rt, "OD_GUARD",
+                                    {{"on", trip}, {"onset", n.onsetCs}, {"od", reading.has_value() ? reading->od : -1.0},
+                                     {"od_target", odT}, {"side", odGuard.lastSide()},
+                                     {"gap_lo", DensitySplit::guardGapLoCs.load()}, {"gap_hi", DensitySplit::guardGapHiCs.load()}});
+                }
+            }
+        }
         if (logging)
             logDraw(active, &active == &silentEngine ? "m1" : "m2", n, token.noteId, now);
         if (token.chordShape >= 0 && decodeGroupsAtRt.load()) {
@@ -539,6 +945,7 @@ auto HybridGroupReductionTransformer::rewindFrom(int32_t cut) -> void {
         e->dropGeneratedFrom(cut);
     }
     waitTracker.cancel();
+    dropItemsFrom(cut);
     eraseStridedFrom(inputData, kEventWidth, cut);
     resetGenerationClock(std::min(nowCs(), cut));
     notifyInputDataChanged();
@@ -565,6 +972,7 @@ auto HybridGroupReductionTransformer::stepOnce() -> bool {
     drainInput();
     updateHybrid(now);
     tickTdControl();
+    tickOdV2();
     if (isGenerationStopped()) {
         absorbWhileStopped(now);
         return false;
@@ -615,6 +1023,7 @@ void HybridGroupReductionTransformer::threadRun() {
         drainInput();
         updateHybrid(now);
         tickTdControl();
+        tickOdV2();
         if (isGenerationStopped()) {
             absorbWhileStopped(now);
             maybeEmitGenerationPauseSoftStopClear();

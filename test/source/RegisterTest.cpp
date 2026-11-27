@@ -147,19 +147,19 @@ TEST(RegisterGrid, aRegisterSwitchesTdToAuto) {
     pads.grid.td_callback = [&] { ++tdCalls; };
     pads.tdAutoOff();
     tdCalls = 0;
-    ASSERT_EQ(TemporalDensity::get(), 4);
+    ASSERT_EQ(TemporalDensity::get(), TemporalDensity::kDefault);
 
     pads.press(6, 0); // LOW
     EXPECT_TRUE(TemporalDensity::isAuto());
     EXPECT_EQ(tdCalls, 1) << "the app cuts the future for the TD change too";
     EXPECT_EQ(pads.colourOf(LaunchpadGrid::kTdRow, LaunchpadGrid::kSideCol), LaunchpadLighting::kGreen);
 
-    pads.press(LaunchpadGrid::kTdRow, 4); // a TD level can still be picked
+    pads.press(LaunchpadGrid::kTdRow, 1); // a TD level can still be picked
     EXPECT_EQ(TemporalDensity::get(), 16);
     pads.press(6, 2); // another register: AUTO again
     EXPECT_TRUE(TemporalDensity::isAuto());
 
-    pads.press(LaunchpadGrid::kTdRow, 4);
+    pads.press(LaunchpadGrid::kTdRow, 1);
     pads.press(6, LaunchpadGrid::kSideCol); // register AUTO on: TD is left alone
     EXPECT_EQ(TemporalDensity::get(), 16);
     pads.press(6, LaunchpadGrid::kSideCol); // register AUTO off (HIGH): TD AUTO

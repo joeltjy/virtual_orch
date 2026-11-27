@@ -20,7 +20,7 @@
  *
  *   f(k, c) = -(a_k / 4) * ln(1 + (c / g_k)^4),   g_k = kWindowCs / k,   a_k = s * log2(k) / 6
  *
- * for TD level k (1..64), s = strength() (the Logit Adjustments slider). g_k is the mean gap of k
+ * for TD level k (8..128), s = strength() (the Logit Adjustments slider). g_k is the mean gap of k
  * notes per 2 s TD window: below it f is nearly 0 (at c = g_k / 2 it is -0.016 a_k), around it f
  * bends smoothly, and beyond it the probability falls like (c / g_k)^-a_k. TD AUTO and level 1
  * leave the logits unchanged. Written by the Logit Adjustments widget, read by every reduction
@@ -101,6 +101,21 @@ public:
         return -0.25f * std::log1p(x2 * x2);
     }
 
+    /**
+     * OD v2 (Nov 27 2026): the same taper on the real gap c (cs since the last orchestra onset) over the target gap g*
+     * (100 / OD* cs, OD* in onsets per second): u = -(1/4) ln(1 + (c / g*)^4). With negative gamma it is held at
+     * c = kNegativeGammaMaxGaps g*.
+     */
+    [[nodiscard]] static auto kernelGap(float gamma, float targetGapCs, int32_t gapCs) -> float {
+        if (targetGapCs <= 0.0f || gapCs <= 0)
+            return 0.0f;
+        const float c = gamma < 0.0f ? std::min(static_cast<float>(gapCs), kNegativeGammaMaxGaps * targetGapCs)
+                                     : static_cast<float>(gapCs);
+        const float x = c / targetGapCs;
+        const float x2 = x * x;
+        return -0.25f * std::log1p(x2 * x2);
+    }
+
     /** With negative gamma the long-gap bonus stops growing at this many mean gaps g_k. */
     static constexpr float kNegativeGammaMaxGaps = 4.0f;
 
@@ -125,7 +140,8 @@ public:
      * forward.
      */
     [[nodiscard]] static auto sensitivity(const std::vector<float> &scores, int32_t lowerModel, int32_t gapOffsetCs,
-                                          int32_t tdLevel, float temperature, float gamma = 0.0f)
+                                          int32_t tdLevel, float temperature, float gamma = 0.0f,
+                                          float targetGapCs = 0.0f) // OD v2: kernelGap on the real gap
         -> std::optional<double> {
         const double temp = std::max(1e-4, static_cast<double>(temperature));
         const int32_t first = std::max(lowerModel + 1, 0);
@@ -142,7 +158,8 @@ public:
                 continue;
             const double p = std::exp((static_cast<double>(l) - peak) / temp);
             const double gap = static_cast<double>(t - lowerModel + std::max(gapOffsetCs, 0));
-            const double u = kernelFor(gamma, tdLevel, t - lowerModel); // the kernel gamma draws with
+            const double u = targetGapCs > 0.0f ? kernelGap(gamma, targetGapCs, static_cast<int32_t>(gap))
+                                                : kernelFor(gamma, tdLevel, t - lowerModel); // the kernel gamma draws with
             z += p;
             eg += p * gap;
             eu += p * u;

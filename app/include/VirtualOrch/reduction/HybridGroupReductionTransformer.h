@@ -1,5 +1,10 @@
 #pragma once
 
+#include "VirtualOrch/reduction/TdSizeBias.h"
+#include "VirtualOrch/DensitySplit.h"
+#include "VirtualOrch/OrchestraTdMeter.h"
+#include <deque>
+
 #include <JuceHeader.h>
 
 #include <atomic>
@@ -135,6 +140,8 @@ public:
      * onsets, as before. Set by AppSession (Nov 25 2026).
      */
     std::function<std::optional<double>()> measuredTdProvider;
+    /** DensitySplit: the OT meter's full reading (its T: events per orchestra note, the tremolo share). */
+    std::function<std::optional<OrchestraTdMeter::Reading>()> orchestraReadingProvider;
     /** Dynamic LogitTD, per model ("m1" silent side, "m2" playing side): what the TD widget shows. */
     struct TdControlView {
         std::string model;
@@ -183,6 +190,13 @@ private:
     /** Paused or stopped: both engines take in the input (nothing is drawn). */
     auto absorbWhileStopped(int32_t now) -> void;
     auto tickTdControl() -> void;
+    /** CD v2 (DensitySplit::CdController): on OD v2's cadence (from tickOdV2), else on tickTdControl's 2 s gate. */
+    auto tickCd() -> void;
+    auto tickCd(const GroupTokenEngine::SplitStats &st1, const GroupTokenEngine::SplitStats &st2) -> void;
+    /** OD v2: gamma every 5 new drawn onsets (or 2 s), and the runaway guard (DensitySplit.h). */
+    auto tickOdV2() -> void;
+    /** The distinct drawn onsets in ascending order (itemMutex held). */
+    [[nodiscard]] auto drawnOnsets() const -> std::vector<int32_t>;
     [[nodiscard]] auto wallMs() const -> int64_t;
 
     std::unique_ptr<StreamingKv::Backend> silentBackend;
@@ -212,6 +226,31 @@ private:
 
     WaitTracker waitTracker;
     TdController tdControlSilent, tdControlWait;
+    TdSizeBias sizeBiasControl;               // v1.4's second TD lever (bigger groups), between tremolo and gamma
+    std::atomic<float> sizeBiasValue{0.0f};   // its bonus, read by both engines (Settings::sizeBias)
+    // DensitySplit (Nov 27 2026): gamma steers OD, the CD controller alpha (size, tremolo) and beta
+    DensitySplit::CdController cdControl;
+    DensitySplit::OdController odControl;     // iteration 6: gamma for OD (log-gap tilt, response curve)
+    std::atomic<float> odGammaValue{0.0f};
+    // OD v2 (Nov 27 2026): one gamma per model, the guard, the cadence
+    DensitySplit::OdGammaController odV2Silent, odV2Wait;
+    DensitySplit::OdGuard odGuard;
+    int newOnsetsSinceOdUpdate = 0;  // itemMutex
+    std::vector<int32_t> freshOnsets; // itemMutex: the new onsets drawn since gamma last changed (OD v2's evidence)
+    int32_t lastItemOnset = INT32_MIN; // itemMutex
+    int64_t lastOdUpdateMs = -1; // the 5-onset cadence's fallback timer (CD; OD v2's own measurement)
+    int64_t lastOdGammaMs = -1;  // gamma's 2 s cadence (odOldMeasure)
+    std::atomic<float> betaValue{0.0f};
+    std::atomic<float> splitSizeValue{0.0f}; // alpha's size bias (read by the settings build)
+    std::atomic<float> splitLengthValue{0.0f}; // alpha's length tilt (iteration 7)
+    std::atomic<int32_t> odTargetValue{0}; // the OD gamma steers to (0: split off / AUTO)
+    struct ItemRecord {
+        int32_t onsetCs = 0;
+        int32_t notes = 1; // a plain note 1, a group its N
+    };
+    std::mutex itemMutex;
+    std::deque<ItemRecord> itemRecords; // the reduction's items, for OD / B / N
+    auto dropItemsFrom(int32_t cs) -> void;
     std::atomic<bool> tdResetRequested{false};
     std::atomic<bool> tdSoftResetRequested{false};
     int64_t lastTdTickMs = -1;

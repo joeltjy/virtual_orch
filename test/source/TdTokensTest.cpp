@@ -7,17 +7,21 @@
 namespace virtual_orch_test {
 
 TEST(TemporalDensityLevels, includesSixtyFourAndAuto) {
-    EXPECT_EQ(TemporalDensity::kLevels.size(), 7u);
-    EXPECT_EQ(TemporalDensity::kLevels.back(), 64);
+    EXPECT_EQ(TemporalDensity::kLevels.size(), 5u);
+    EXPECT_EQ(TemporalDensity::kLevels.front(), 8);
+    EXPECT_EQ(TemporalDensity::kLevels.back(), 128);
     for (const int32_t level: TemporalDensity::kLevels)
         EXPECT_TRUE(TemporalDensity::isValid(level));
     EXPECT_TRUE(TemporalDensity::isValid(TemporalDensity::kAuto));
     EXPECT_FALSE(TemporalDensity::isValid(3));
-    EXPECT_FALSE(TemporalDensity::isValid(128));
+    EXPECT_FALSE(TemporalDensity::isValid(1));
+    EXPECT_FALSE(TemporalDensity::isValid(2));
+    EXPECT_FALSE(TemporalDensity::isValid(4)); // pads 8..128
+    EXPECT_FALSE(TemporalDensity::isValid(256));
 }
 
-TEST(LaunchpadTd, sevenPadsOnRowOneAndEachHasAColour) {
-    EXPECT_EQ(LaunchpadGrid::kTdLevelCount, 7);
+TEST(LaunchpadTd, fivePadsOnRowOneAndEachHasAColour) {
+    EXPECT_EQ(LaunchpadGrid::kTdLevelCount, 5);
     for (int col = 0; col < LaunchpadGrid::kTdLevelCount; ++col) {
         const auto idx = LaunchpadGrid::tdLevelIndexForPad(LaunchpadGrid::kTdRow, col);
         ASSERT_TRUE(idx.has_value());
@@ -25,7 +29,7 @@ TEST(LaunchpadTd, sevenPadsOnRowOneAndEachHasAColour) {
         EXPECT_NE(LaunchpadLighting::colourForTdLevel(col, true), LaunchpadLighting::kOff);
         EXPECT_EQ(LaunchpadLighting::colourForTdLevel(col, false), LaunchpadLighting::kOff);
     }
-    EXPECT_FALSE(LaunchpadGrid::tdLevelIndexForPad(LaunchpadGrid::kTdRow, 7).has_value());
+    EXPECT_FALSE(LaunchpadGrid::tdLevelIndexForPad(LaunchpadGrid::kTdRow, 5).has_value());
     EXPECT_FALSE(LaunchpadGrid::tdLevelIndexForPad(0, 0).has_value());
 }
 

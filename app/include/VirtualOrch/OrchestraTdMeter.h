@@ -16,7 +16,8 @@
  * (after instruments are chosen), not on the reduction (Nov 25 2026, Joel). In TD units, like TdController:
  * events in the 3 s ending at the newest orchestrated onset, x 200 / 300 (events per 2 s).
  *
- *  - every distinct onset of a non-tremolo note is one event (a chord counts once, as before);
+ *  - every non-tremolo note is one event: a 3-note chord counts 3 (Nov 26 2026; until then a chord counted once,
+ *    as one onset);
  *  - every tremolo note held for x seconds (of the window) counts as kTremoloPerSecond x x events, each note on its
  *    own (a 3-note tremolo chord held 1 s = 24), so held tremolo keeps the density up (and can reach TD 64) without
  *    the reduction having to draw more notes. Its onset is not also counted as a plain onset.
@@ -43,6 +44,8 @@ public:
         double td = 0.0;            // events per 2 s
         double events = 0.0;        // in the window
         double tremoloEvents = 0.0; // of which from tremolo notes (8 per second held, per note)
+        int notes = 0;              // notes starting (plain) or sounding (tremolo) in the window (DensitySplit's T)
+        int tremoloNotes = 0;       // of which tremolo
         int32_t endCs = 0;          // the window's end: the newest onset, or now if later
     };
 
@@ -60,23 +63,28 @@ public:
         if (nowCs.has_value())
             end = std::max(end, *nowCs);
         const int32_t start = end - kWindowCs; // (start, end]
-        std::set<int32_t> plain;
+        int plain = 0;
+        int tremoloNotes = 0;
         double tremolo = 0.0;
         for (const auto &n: notes) {
             if (! n.tremolo) {
                 if (n.onsetCs > start && n.onsetCs <= end)
-                    plain.insert(n.onsetCs);
+                    ++plain; // every note is one event
                 continue;
             }
             // the part of the note inside the window, in seconds, x 8
             const int32_t from = std::max(n.onsetCs, start);
             const int32_t to = std::min(n.onsetCs + std::max(1, n.durationCs), end);
-            if (to > from)
+            if (to > from) {
                 tremolo += kTremoloPerSecond * static_cast<double>(to - from) / 100.0;
+                ++tremoloNotes;
+            }
         }
         Reading r;
+        r.notes = plain + tremoloNotes;
+        r.tremoloNotes = tremoloNotes;
         r.tremoloEvents = tremolo;
-        r.events = static_cast<double>(plain.size()) + tremolo;
+        r.events = static_cast<double>(plain) + tremolo;
         r.td = r.events * 200.0 / static_cast<double>(kWindowCs);
         r.endCs = end;
         return r;

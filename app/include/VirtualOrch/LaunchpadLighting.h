@@ -108,7 +108,7 @@ inline constexpr uint8_t kReset = kRed;
     return dimmed(colour, active ? 1 : 2);
 }
 
-/** TD levels 1..64, low → high: cyan, sky, blue, purple, magenta, pink, red. */
+/** TD levels 8..128 (the first 5 colours), low → high: cyan, sky, blue, purple, magenta, pink, red. */
 inline constexpr std::array<uint8_t, 7> kTdGradient{{kCyan, kSky, kBlue, kPurple, kMagenta, kPink, kRed}};
 
 /** TD level pad: lit in its gradient colour only when selected. */

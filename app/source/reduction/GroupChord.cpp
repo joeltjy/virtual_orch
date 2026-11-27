@@ -1,6 +1,7 @@
 #include "VirtualOrch/reduction/GroupChord.h"
 
 #include "VirtualOrch/MusicToken.h"
+#include "VirtualOrch/RegisterRange.h"
 
 #include <JuceHeader.h>
 
@@ -204,8 +205,11 @@ auto expand(const Token &token) -> std::vector<Token> {
     const int32_t bass = token.getPitch();
     static const VoicingBankV4 none;
     const auto bank = sharedBank();
+    // the register's top (Nov 27 2026): a group's notes above it are dropped, the bass stays (v1.4 capped only the
+    // bass, so a group on a high bass reached MIDI 127)
     const auto pitches = (bank ? *bank : none).decode(bass, token.chordShape,
-                                                      static_cast<uint64_t>(token.noteId < 0 ? 0 : token.noteId));
+                                                      static_cast<uint64_t>(token.noteId < 0 ? 0 : token.noteId),
+                                                      std::max(bass, RegisterRange::highPitch()));
     std::vector<Token> out;
     for (const int32_t p: pitches) {
         Token t = token;

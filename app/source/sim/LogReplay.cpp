@@ -527,7 +527,7 @@ auto replay(const std::vector<Line> &log, const Options &options) -> Report {
         g.register_callback = nullptr;
         g.action_callback = nullptr;
         if (TemporalDensity::get() != TemporalDensity::kDefault)
-            g.handleInput(LaunchpadGrid::kTdRow, 2 /* TD 4 */, true, 1u);
+            g.handleInput(LaunchpadGrid::kTdRow, 0 /* TD 8, the default */, true, 1u);
         if (! RegisterRange::isAuto())
             g.handleInput(LaunchpadGrid::kRegisterRow, LaunchpadGrid::kSideCol, true, 1u);
         g.td_callback = td;

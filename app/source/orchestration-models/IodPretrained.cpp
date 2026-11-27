@@ -8,8 +8,10 @@
 #include "VirtualOrch/OpLogDraw.h"
 #include "VirtualOrch/orchestration-models/VocsepEnsemble.h"
 #include "VirtualOrch/OrchestraTdMeter.h"
+#include "VirtualOrch/DensitySplit.h"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -87,6 +89,7 @@ auto sampleRange(const float *vocabLogits,
                 if (IodPretrainedTypes::isLegalFamilyMask(value, forbidBits, family, claimedDeltas))
                     return lo + value;
             }
+            return lo; // nothing legal: the family plays nothing (mask 0), never an illegal (out-of-range) mask
         }
         return start < hi ? start : lo;
     }
@@ -389,8 +392,9 @@ auto IodPretrained::sampleComboForNote(IodPretrainedTypes::EncoderWindow &window
     window.comboIn[static_cast<size_t>(noteIdx)].fill(bos);
 
     const float tremoloBonus = tremoloBias.load();
-    const bool tremoloOn = tremoloBonus > 0.0f
-                           && localIdIsActive(instruments, OrchestraTdMeter::kTremoloLocalId);
+    const bool tremoloPad = localIdIsActive(instruments, OrchestraTdMeter::kTremoloLocalId);
+    DensitySplit::tremoloAvailable.store(tremoloPad); // the CD controller's tremolo lever exists only with the pad on
+    const bool tremoloOn = tremoloBonus > 0.0f && tremoloPad;
 
     {
         auto logits = runNoteLogits(window, noteIdx);
@@ -412,6 +416,34 @@ auto IodPretrained::sampleComboForNote(IodPretrainedTypes::EncoderWindow &window
             for (int32_t id = groupsOffset; id < groupsHi; ++id)
                 if ((maskFromGroupsToken(id) & 1) != 0 && std::isfinite(row[id]))
                     row[id] += tremoloBonus;
+        // a GROUPS choice must leave every chosen family a legal voicing (range, outer-voice Δ, one per octave)
+        if (! forced.has_value()) {
+            bool anyFeasible = false;
+            for (int32_t id = groupsOffset; id < groupsHi; ++id) {
+                if (! familiesFeasible(id - groupsOffset + 1, forbid))
+                    row[id] = -std::numeric_limits<float>::infinity();
+                else if (std::isfinite(row[id]))
+                    anyFeasible = true;
+            }
+            if (! anyFeasible)
+                return combo; // no family can voice this note: silent, as when every family is banned
+        }
+        // DensitySplit iteration 8: the GROUPS mass on groups with strings, for the tremolo curve (as drawn)
+        if (tremoloPad && ! forced.has_value() && DensitySplit::tremoloCommand.load() >= 0.0f) {
+            float peak = -std::numeric_limits<float>::infinity();
+            for (int32_t id = groupsOffset; id < groupsHi; ++id)
+                if (std::isfinite(row[id]) && ((id - groupsOffset + 1) & forbid.fullyBannedFamilyBits) == 0)
+                    peak = std::max(peak, row[id]);
+            double with = 0.0, without = 0.0;
+            if (std::isfinite(peak))
+                for (int32_t id = groupsOffset; id < groupsHi; ++id) {
+                    if (! std::isfinite(row[id]) || ((id - groupsOffset + 1) & forbid.fullyBannedFamilyBits) != 0)
+                        continue;
+                    const double e = std::exp(static_cast<double>(row[id] - peak));
+                    ((maskFromGroupsToken(id) & 1) != 0 ? with : without) += e;
+                }
+            DensitySplit::addTremoloDraw(true, with, without);
+        }
         if (forced.has_value() && (*forced)[0] == endNote) {
             // The logged note had no orchestra notes: record the model's view of GROUPS, play nothing.
             sampleRange(row, groupsOffset, groupsHi, 0, forbid.fullyBannedFamilyBits, false, nullptr, 0,
@@ -456,6 +488,44 @@ auto IodPretrained::sampleComboForNote(IodPretrainedTypes::EncoderWindow &window
             for (int32_t mask = 1; mask < family.tokenSize; ++mask)
                 if ((mask & 0b111) != 0 && std::isfinite(strings[family.tokenOffset + mask]))
                     strings[family.tokenOffset + mask] += tremoloBonus;
+        }
+        if (familyIdx == 0 && tremoloPad && ! forced.has_value() && DensitySplit::tremoloCommand.load() >= 0.0f) {
+            // the strings mass on masks with a tremolo bit (DensitySplit iteration 8)
+            const float *strings = logits.data() + stepAt;
+            float peak = -std::numeric_limits<float>::infinity();
+            for (int32_t mask = 1; mask < family.tokenSize; ++mask)
+                if (std::isfinite(strings[family.tokenOffset + mask]))
+                    peak = std::max(peak, strings[family.tokenOffset + mask]);
+            double with = 0.0, without = 0.0, withCount = 0.0;
+            if (std::isfinite(peak))
+                for (int32_t mask = 1; mask < family.tokenSize; ++mask) {
+                    const float l = strings[family.tokenOffset + mask];
+                    if (! std::isfinite(l))
+                        continue;
+                    const double e = std::exp(static_cast<double>(l - peak));
+                    if ((mask & 0b111) != 0) {
+                        with += e;
+                        withCount += e * std::popcount(static_cast<unsigned>(mask & 0b111)); // iteration 12: notes
+                    } else
+                        without += e;
+                }
+            DensitySplit::addTremoloDraw(false, with, without, withCount);
+        }
+        // the families still to come must keep a legal voicing after this family's mask claims its Δs
+        if (! forced.has_value()) {
+            int32_t later = 0;
+            for (int32_t g = familyIdx + 1; g < numFamilies; ++g)
+                if ((groupsMask & (1 << g)) != 0)
+                    later |= (1 << g);
+            if (later != 0 && UserSettings::oneInstrumentPerOctave()) {
+                float *famRow = logits.data() + stepAt;
+                for (int32_t mask = 1; mask < family.tokenSize; ++mask) {
+                    const int32_t id = family.tokenOffset + mask;
+                    if (std::isfinite(famRow[id])
+                        && ! familiesFeasible(later, forbid, claimedDeltas | deltasUsedByFamilyMask(family, mask)))
+                        famRow[id] = -std::numeric_limits<float>::infinity();
+                }
+            }
         }
         const float *row = logits.data() + stepAt;
         static constexpr const char *kFamilyNames[] = {"strings", "woodwinds", "brass", "other"};

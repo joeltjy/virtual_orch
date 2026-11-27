@@ -17,6 +17,18 @@ Status: **done** = in the code; **chosen** = agreed, not built yet; **trial** = 
   values (duration τ 0.5, τ′ 0), whatever the τ fields said: those are model 2's.
 - Branch: `sample_viewer` (not committed yet).
 
+## Simultaneous playing: only two modes, auto and monophonic — chosen (2026-11-27)
+
+- Simultaneous runs have no density target: TD AUTO, so there is no γ and no OD/CD split, and the OD/CD fields
+  aren't used. **auto** has no polyphony cap; **monophonic** is auto plus the Mono cap (1).
+- Viewer: the "Simultaneous mode" selector, shown in simultaneous mode only. TD, OD and CD are greyed out
+  there. `SampleRender` setting: `"simultaneousMode": "auto" | "monophonic"`, applied after any mood preset.
+  Continuation ignores it and is unchanged.
+- Why: with TD 8 (the old viewer default) v1.4 split it into OD 1/s × CD 4. That gave γ down to −4.5,
+  chords of 5–11 notes, and TD after the OT up to 54.
+- Still open: model 2's ~3 s WAITs ignore the piano onsets inside them (silences of 2–3 s). The 2026-11-27
+  `test_simultaneous` / maestro_sample_07 runs show it.
+
 ## TD controller: γ drops faster when far over the target — trial (2026-11-26)
 
 - Problem: Solemn (TD 2) fell into a repeated 13 cs chord (measured 16); γ could only drop 0.25 per 2 s and
@@ -29,6 +41,82 @@ Status: **done** = in the code; **chosen** = agreed, not built yet; **trial** = 
   the first run sat at 2.3× the target (measured 4.7) with γ at the floor.
 - Mirror (same day): when measured ≤ half the target, γ rises by at least 0.5 × error. Both far-off minimum
   steps are scaled by the controller's damping m, so a very sensitive model still settles (TdControllerTest).
+
+## v1.4: TD split into onset density (γ) and chord density (α, β) — trial (2026-11-27)
+
+- Why: in the option B sweep, reaching TD 64–128 by onset rate alone collapsed the gaps to ~6 cs and killed the pulse.
+- TD = OD × CD. OD = distinct reduction onsets per 2 s; CD = B × N × T (items per onset × notes per item ×
+  events per orchestra note; tremolo counts 8/s, so it sits in α). Tremolo repeats are not onsets.
+- γ steers OD alone (option B, its kernel scaled to the OD target; no tremolo-first hold). CD target = TD / OD.
+- OD targets (`MoodPresets::Preset::odTarget`): Solemn 4, Mysterious 4, Tender 8, Playful 16, Passionate 8,
+  Heroic 6, Stormy 16, Grand 8; no preset: TD / 4 in [2, 16]; never above TD.
+- One CD controller (`DensitySplit::CdController`) moves one lever per 2 s update. Too thin: undo negative size,
+  then negative β; then tremolo (0..2) → size (−1..1) → β (−2..2). Too dense: undo β, size, tremolo; then β and
+  size go negative. A one-update hold when the lever changes. A lever is skipped when it cannot act (tremolo pad off).
+- Step: Δx = clamp(0.5 · e / max(ρS, 0.05), ±0.5), e = log2(CD* / CD). S from the model's probabilities:
+  β: P(same onset)/ln 2; size: Var(N)/(E[N] ln 2) at the SHAPE draws; tremolo: t(1−t)(m−1)/(T ln 2) from the OT
+  meter. ρ is learnt per lever from that lever's own factor (B, N or T), as option B.
+- β is a logit bonus on the "another item on this onset" token, replacing LogitTD's chord shift.
+- The tremolo lever is commanded by the RT (`DensitySplit::commandTremolo`); the OT obeys it only while fresh (5 s).
+- Where: `DensitySplit.h`, `HybridGroupReductionTransformer::tickTdControl`, `GroupTokenEngine` (chordBeta,
+  negative size bias, `takeSplitStats`). sample_render setting `"tdSplit"` (default on). Branch: `sample_viewer`.
+- Not yet: β and the S estimates in the precomputed WAIT branches; v1.4 still has no register mix (only the
+  C4 ± 2.5 octave bass range).
+
+## TD controller option B: learn how far the model's slope is off — trial (2026-11-26)
+
+- Joel: TD = f(γ) is an unknown, changing function; estimate its slope instead of fixed gains.
+- Rule: keep the model's predicted slope S; each update compares the observed change of log2(TD) with what the
+  last step predicted and learns ρ (smoothed, 0.1–10); step = 0.5 × error ÷ max(ρ·S, 0.2), at most ±1.5. Dead
+  zone, tremolo/size-first holds, warm start and γ limits stay; the fixed gain, overshoot rule and far-off rules
+  are off. `TdController::estimatedSlope` (the app: off; sample_render: on, setting "tdSlope").
+- 5 examples: only v1.4 Passionate (TD 64) settled; elsewhere γ ended at a limit: at −2 the orchestra stayed 2–7×
+  over TD 2 / 8 / 16, at +20 Stormy stayed 3× under TD 128. ρ came out 0.35–0.82 (TD moves less than S says).
+- Benchmark (Joel): reach the target within ~5–8 s. `tools/sample_viewer/td_sweep.py` runs 3 contrasting pieces
+  (maestro_sample_09 sparse/low, maestro_val_18 medium/high, maestro_val_02 dense/wide) × the 8 presets at their
+  own TD + the TD levels no preset has; `td_sweep_report.py` draws actual vs target with the time to reach it.
+
+- Full sweep (54 runs, `tools/sample_viewer/td_sweep_full.html`): 19 / 54 reach and stay within ½ TD step in ≤ 8 s
+  — all 19 at TD 64 (19 of its 24 runs). TD 8 (Solemn) and 16 (Tender) never do: 1.5–4.9× over, γ at −2. TD 32:
+  never in 8 s. TD 128: v1.2 never (0.3–0.5×), v1.4 at 11–21 s (0.5–0.7×). Rhythm (grid fit ≥ 80% of the
+  prompt's): 6 / 54, all at TD 8 / 16. At TD 64 / 128 the onsets come every ~6 cs (grid fit 2–11%): density by
+  onset rate leaves no pulse. 0 / 54 meet both.
+
+## TD levels 8..128 — done (2026-11-26)
+
+- TD 2 / 4 dropped: with every note one event they are under what one chord makes. The pads are 8, 16, 32, 64,
+  128 (the row's last 2 pads unused), default 8. Presets: Solemn 8, Tender 16, Mysterious / Playful / Passionate /
+  Heroic 64, Stormy / Grand 128.
+
+## v1.4: tremolo, then size, then γ; pitch bias on chords — trial (2026-11-26)
+
+- Defaults (both models): pitch bias on, τ / τ′ 0.2 / 0.2; duration bias on, τ / τ′ 0.1 / 0; onset gap off.
+- Statistics: the pitch bias counts every note of every group (decoded with the voicing bank, a fixed seed per
+  group); duration and onset count each group once (one draw each).
+- SHAPE draw: the pitch bias of the pitches the shape adds over the drawn bass (mean shift, less the mean over the
+  11 intervals, so groups as a whole are not favoured over single notes), plus the size bias.
+- Size bias (`TdSizeBias`): every SHAPE × N gets bonus × (N − 1); the bonus rises 0.25 × error per 2 s below the
+  target (TD > 4), halves at or above it, max 2, never negative. Above the target only γ acts.
+- Order far under the target (measured ≤ half): 0 s tremolo bonus (size and γ held), 2 s size bias (γ held),
+  4 s γ; earlier levers keep going; starts again after TD gets back above half the target. The viewer marks
+  "held: tremolo first" / "held: size first" on the γ lane and plots the size bias.
+- Effect (maestro_sample_07, continuation): Stormy (TD 128) measured 12 → 65 → 72–110 as the steps came in
+  (tremolo bonus 0.2–0.6, size 0.25 → 1.0, γ 5 → 6.5). Tender (TD 16, no tremolo) overshot to 44–57 at once,
+  so the size bias stayed 0 and γ came down from 2 to −1.9.
+- Not yet: the size and shape biases in the precomputed WAIT branches (only live draws).
+
+## TD counts every note — done, needs the TD levels revisited (2026-11-26)
+
+- Rule (Joel): a note is one event, so a chord counts its notes; a tremolo note is one event every 0.125 s while
+  it sounds (unchanged). Before, a chord counted once (one onset).
+- Where: `OrchestraTdMeter::measureNotes` (after the OT: every instrument's note counts) and the RT's own count in
+  the v1.1 / v1.2 / v1.4 hybrids and the legacy anticipated RT. All versions. Branch: `sample_viewer`.
+- Effect: the same playing now measures several times higher. Solemn (TD 2, maestro_sample_07): 3–4 onsets/s
+  but 10–37 notes/s after the OT, measured 35–118 against the target 2, γ pinned at −2. The presets' TD levels
+  were chosen for onsets and are now far below what any chordal texture measures.
+- Follow-up (same day): the Launchpad's 7 TD pads are now 2, 4, 8, 16, 32, 64, 128 (were 1..64), and every mood
+  preset's TD is about 4× (two steps, at most 128): Solemn 8, Tender 16, Mysterious / Playful / Passionate /
+  Heroic 64, Stormy / Grand 128. (Across 25 viewer runs the OT played ~2–9 notes per reduction onset, mostly 4–6.)
 
 ## Tremolo first when TD is far under the target — trial (2026-11-26)
 

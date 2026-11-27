@@ -142,6 +142,7 @@ AppSession::AppSession()
             return r->td;
         return std::nullopt;
     };
+    reductionTransformerHybridGroup.orchestraReadingProvider = [this] { return orchestrationTransformer.orchestraTd(); };
     reductionTransformerMelodyFirst.pianoSilentForMs = pianoSilent;
     midiInputProcess.activityLog = &activityLog;
     SessionLog::setClock(&clock);

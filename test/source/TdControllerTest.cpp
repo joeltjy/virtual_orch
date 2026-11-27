@@ -147,6 +147,35 @@ TEST(TdController, farUnderTheTargetTremoloGoesFirst) {
     EXPECT_NE(d.current().why, "tremolo first");
 }
 
+namespace {
+struct EstimatedSlope { // option B on for one test
+    EstimatedSlope() { TdController::estimatedSlope.store(true); }
+    ~EstimatedSlope() { TdController::estimatedSlope.store(false); }
+};
+} // namespace
+
+TEST(TdController, optionBLearnsThatTheModelsSlopeIsOff) {
+    EstimatedSlope on;
+    // the plant reacts 3x more than the model's S says: rho must head toward 3 and TD settle near the target
+    TdController c;
+    const Plant plant{4.0, 1.5};
+    for (int i = 0; i < 40; ++i)
+        c.tick({16, plant.density(c.current().gamma), 0.5, true, false});
+    // it learns only while it steps (in the dead zone near the target it stops), so rho need not reach 3
+    EXPECT_GT(c.current().rho, 1.2) << "learnt that the plant reacts more than S";
+    EXPECT_LT(c.current().rho, 4.5);
+    EXPECT_LT(std::abs(std::log2(16.0 / plant.density(c.current().gamma))), 0.3);
+}
+
+TEST(TdController, optionBTakesADampedNewtonStep) {
+    EstimatedSlope on;
+    TdController c;
+    c.tick({16, 10.0, 0.5, true, false}); // error log2(1.6) (under half: no tremolo-first hold), S 0.5, rho 1
+    const double e = std::log2(1.6);
+    EXPECT_NEAR(c.current().gamma - TdController::startGamma(16), 0.5 * e / 0.5, 1e-9) << "0.5 x error / slope";
+    EXPECT_NEAR(c.current().predicted, 0.5 * e, 1e-9) << "slope x step";
+}
+
 TEST(TdController, negativeGammaBonusStopsGrowingFarAhead) {
     const int32_t td = 4; // mean gap 50 cs, the bonus held from 200 cs on
     const float gamma = -2.0f;

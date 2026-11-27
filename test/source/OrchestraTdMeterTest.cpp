@@ -8,16 +8,16 @@ namespace virtual_orch_test {
 
 using Note = OrchestraTdMeter::Note;
 
-TEST(OrchestraTdMeter, plainOnsetsCountOnceEvenAsChords) {
-    // 6 onsets in the 3 s ending at the newest (300), 3 notes each: 6 x 200 / 300 = 4 (TD 4)
+TEST(OrchestraTdMeter, everyPlainNoteIsOneEventChordsIncluded) {
+    // 6 onsets in the 3 s ending at the newest (300), 3 notes each: 18 notes x 200 / 300 = 12 (TD 12)
     std::vector<Note> notes;
     for (int i = 0; i < 6; ++i)
         for (int k = 0; k < 3; ++k)
             notes.push_back({50 * (i + 1), 40, false});
     const auto r = OrchestraTdMeter::measureNotes(notes);
     ASSERT_TRUE(r.has_value());
-    EXPECT_DOUBLE_EQ(r->events, 6.0);
-    EXPECT_DOUBLE_EQ(r->td, 4.0);
+    EXPECT_DOUBLE_EQ(r->events, 18.0);
+    EXPECT_DOUBLE_EQ(r->td, 12.0);
     EXPECT_DOUBLE_EQ(r->tremoloEvents, 0.0);
     EXPECT_EQ(r->endCs, 300);
 }

@@ -8,9 +8,14 @@
 class TemporalDensity {
 public:
     static constexpr int32_t kAuto = 0;
-    static constexpr std::array<int32_t, 7> kLevels{{1, 2, 4, 8, 16, 32, 64}};
-    /** The app starts at TD 4 (AUTO off). */
-    static constexpr int32_t kDefault = 4;
+    /**
+     * The Launchpad's TD pads (Nov 26 2026: 8..128 on the first 5 of the row; was 1..64 on 7). With every note one
+     * event (after the OT) TD 2 / 4 are under what a single chord makes: at gamma's floor the orchestra stayed 2-7x
+     * over them.
+     */
+    static constexpr std::array<int32_t, 5> kLevels{{8, 16, 32, 64, 128}};
+    /** The app starts at TD 8 (AUTO off). */
+    static constexpr int32_t kDefault = 8;
 
     [[nodiscard]] static auto get() -> int32_t {
         return value.load(std::memory_order_relaxed);

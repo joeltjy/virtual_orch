@@ -15,7 +15,7 @@
  * actions, LEDs and logging are the same.
  *
  * Map, grouped by function (rows are LaunchpadGrid rows, side = LaunchpadGrid::kSideCol):
- *   1 2 3 4 5 6 7        TD 1 2 4 8 16 32 64          (row 1, cols 0-6)
+ *   1 2 3 4 5            TD 8 16 32 64 128            (row 1, cols 0-4; 6, 7 do nothing)
  *   8                    TD AUTO                       (row 1, side)
  *   9 0 -                register LOW / MEDIUM / HIGH (row 6, cols 0-2)
  *   =                    register AUTO                 (row 6, side)

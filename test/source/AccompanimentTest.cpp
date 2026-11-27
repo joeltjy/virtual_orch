@@ -169,7 +169,7 @@ TEST(TdPress, everyTdLevelAndAutoPressCutsTheFuture) {
         ++cuts;
         tdAtCut = TemporalDensity::get();
     };
-    f.press(LaunchpadGrid::kTdRow, 4);
+    f.press(LaunchpadGrid::kTdRow, 1); // TD 16 (pads 8..128)
     EXPECT_EQ(cuts, 1);
     EXPECT_EQ(tdAtCut, 16) << "called after the level is set";
     f.press(LaunchpadGrid::kTdRow, LaunchpadGrid::kSideCol); // AUTO on

@@ -5,6 +5,7 @@
 #include <VirtualOrch/UserSettings.h>
 
 #include <array>
+#include <vector>
 
 namespace virtual_orch_test {
 namespace {
@@ -235,6 +236,35 @@ TEST(IodPretrainedForbid, OuterVoicesOutwardCanBeSwitchedOff) {
     const auto inner = outerVoiceDeltaAllows(onset, durTok, pitch, 3, 1);
     EXPECT_TRUE(inner.allowMinus1);
     EXPECT_TRUE(inner.allowPlus1) << "an inner note may shift either way";
+}
+
+// Nov 27 2026: the low F#1 of the v1.4 run that played a trumpet at F#0 (MIDI 18)
+TEST(IodPretrainedForbid, GroupsWithNoLegalVoicingAreInfeasible) {
+    using namespace IodPretrainedTypes;
+    RulesGuard guard;
+    const std::vector<int32_t> pad{4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16};
+    auto forbid = forbidBitsForPitch(pad, 30);
+    applyOuterVoiceDeltaForbid(forbid, /*allowMinus1*/ true, /*allowPlus1*/ false); // higher notes sound over it
+    const int32_t strings = 1 << 0, brass = 1 << 2;
+    EXPECT_TRUE(familiesFeasible(strings, forbid));
+    EXPECT_TRUE(familiesFeasible(brass, forbid)) << "the tuba alone, at the unison";
+    EXPECT_FALSE(familiesFeasible(strings | brass, forbid)) << "both need the unison: one instrument per octave";
+    UserSettings::setOneInstrumentPerOctave(false);
+    EXPECT_TRUE(familiesFeasible(strings | brass, forbid)) << "the rule off: they may share it";
+}
+
+TEST(IodPretrainedForbid, DecodeNeverPlaysAnInstrumentOutOfRange) {
+    using namespace IodPretrainedTypes;
+    RulesGuard guard;
+    // the logged combo: string ensemble at the unison + trumpet an octave down, at base pitch 30
+    std::array<int32_t, comboLen> combo{};
+    combo.fill(endNote);
+    combo[0] = 5;
+    combo[1] = 144;
+    combo[2] = 4625;
+    const auto notes = decodeComboToNotes(100, encoderDurOffset + 40, 30, 112, combo);
+    ASSERT_EQ(notes.size(), 1u);
+    EXPECT_EQ(notes[0].token.getPitch(), 30);
 }
 
 } // namespace

@@ -362,7 +362,7 @@ auto HybridChordTokenReductionTransformer::tickTdControl() -> void {
         return;
     lastTdTickMs = nowMs;
 
-    // The orchestra's density: distinct onsets of the generated notes in the 3 s ending at the newest one.
+    // The orchestra's density: the generated notes in the 3 s ending at the newest one (every note one event).
     std::optional<double> measured;
     {
         const auto history = getOutputHistorySince(INT32_MIN);
@@ -374,11 +374,11 @@ auto HybridChordTokenReductionTransformer::tickTdControl() -> void {
             if (isNote(t))
                 frontier = std::max(frontier, t.time);
         if (frontier != INT32_MIN) {
-            std::set<int32_t> onsets;
+            int notes = 0; // every note is one event (a chord counts its notes), as OrchestraTdMeter
             for (const auto &t: history)
                 if (isNote(t) && t.time > frontier - TdController::kWindowCs && t.time <= frontier)
-                    onsets.insert(t.time);
-            measured = TdController::measure(static_cast<int>(onsets.size()));
+                    ++notes;
+            measured = TdController::measure(notes);
         }
     }
     // the orchestra after the OT, when it has a fresh reading (tremolo counts 8 a second there)
@@ -404,7 +404,9 @@ auto HybridChordTokenReductionTransformer::tickTdControl() -> void {
                          {"measured_by", measuredAfterOt ? "ot" : "rt"}, {"error", state.error},
                          {"gamma", state.gamma}, {"k", state.k}, {"s_hat", state.sensitivity}, {"m", state.m},
                          {"frozen", state.frozen},
-                         {"why", state.why.empty() ? OpLog::Value() : OpLog::Value(state.why)}});
+                         {"why", state.why.empty() ? OpLog::Value() : OpLog::Value(state.why)},
+                         {"rho", state.rho}, {"slope", state.slope}, {"predicted", state.predicted},
+                         {"observed", state.observed}});
     };
     tickOne(tdControlSilent, silentEngine, "m1");
     tickOne(tdControlWait, waitEngine, "m2");

@@ -193,8 +193,40 @@ def read_oplog(path):
     return rows
 
 
-def token_label(tok, field, base, clock0, model):
+def _v14_shapes():
+    """v1.4's SHAPE x N table (GroupChord.cpp / groups4.py order): (name, N) by offset 0..327."""
+    def inversions(templates):
+        inv, out = ["root", "1st", "2nd", "3rd"], []
+        for name, tpl in templates:
+            for i in range(len(tpl)):
+                sh = sorted((x - tpl[i]) % 12 for x in tpl)
+                if any(o[1] == sh for o in out):
+                    continue  # aug / dim7: one shape each
+                out.append((name if name in ("aug", "dim7") else f"{name} {inv[i]}", sh))
+        return out
+    rows = [("monad", "unison/octave")] + [("dyad", f"+{i}") for i in range(1, 12)]
+    rows += [("triad", n) for n, _ in inversions([("maj", [0, 4, 7]), ("min", [0, 3, 7]), ("dim", [0, 3, 6]), ("aug", [0, 4, 8])])]
+    rows += [("seventh", n) for n, _ in inversions([("maj7", [0, 4, 7, 11]), ("7", [0, 4, 7, 10]), ("m7", [0, 3, 7, 10]),
+                                                    ("m7b5", [0, 3, 6, 10]), ("mMaj7", [0, 3, 7, 11]), ("dim7", [0, 3, 6, 9])])]
+    ranges = {"monad": (2, 5), "dyad": (2, 6), "triad": (3, 10), "seventh": (4, 12)}
+    out = []
+    for kind, name in rows:
+        lo, hi = ranges[kind]
+        out += [(name, n) for n in range(lo, hi + 1)]
+    return out
+
+
+V14_SHAPES = _v14_shapes()
+assert len(V14_SHAPES) == 328, len(V14_SHAPES)
+
+
+def token_label(tok, field, base, clock0, model, system=None):
     """A readable label for an RT token (absolute ids; the dense layout + each model 2's extra tokens)."""
+    if system == "v1.4" and model in ("m1", "m2"):
+        shape0 = 11768 if model == "m1" else 11911  # m1_v4 / m2_v4: SHAPE x N
+        if shape0 <= tok < shape0 + len(V14_SHAPES):
+            name, n = V14_SHAPES[tok - shape0]
+            return f"{name} x{n}"
     if field == "onset" and tok < 10000:
         cs = base + tok
         return f"t {(cs - clock0) / 100:.2f}s" if clock0 is not None else f"{cs} cs"
@@ -243,7 +275,7 @@ def ot_label(field, tok):
     return f"{field} {tok:b}"
 
 
-def parse(rows, piano, prompt_s=None):
+def parse(rows, piano, prompt_s=None, system=None):
     """The viewer's result: tracks (piano, RT, one per OT instrument), notes with ids, every draw."""
     t0 = next((r["t"] for r in rows if r.get("op") == "SAMPLE_T0"), rows[0]["t"] if rows else 0.0)
     # clock (cs) at t0: from the records around it (clock = floor(ms / 10) - k while running)
@@ -264,10 +296,21 @@ def parse(rows, piano, prompt_s=None):
             fields = []
             for f in r.get("fields", []):
                 fields.append(dict(field=f["field"], chosen=f["chosen"], p=f.get("p"), p_model=f.get("p_model"),
-                                   label=token_label(f["chosen"], f["field"], r.get("base", 0), clock0, model),
+                                   label=token_label(f["chosen"], f["field"], r.get("base", 0), clock0, model, system),
                                    forced=f.get("forced", False),
-                                   top=[[tk, p, pm, token_label(tk, f["field"], r.get("base", 0), clock0, model)]
+                                   top=[[tk, p, pm, token_label(tk, f["field"], r.get("base", 0), clock0, model, system)]
                                         for tk, p, pm in f.get("top", [])]))
+            # v1.4: a SHAPE is relative to the BASS drawn just before it: name it from that bass ("D3 maj root x4")
+            bass = next((f["chosen"] for f in r.get("fields", []) if f["field"] == "pitch"), None)
+            if system == "v1.4" and bass is not None and 11128 <= bass < 11256:
+                b = pname(bass - 11128)
+                for f in fields:
+                    if f["field"] == "shape":
+                        if "x" in f["label"]:
+                            f["label"] = f"{b} {f['label']}"
+                        for row in f["top"]:
+                            if " x" in row[3]:
+                                row[3] = f"{b} {row[3]}"
             rt_draws[r["r"]] = dict(model=model, t=round((r["t"] - t0) / 1000, 3), source=r.get("source", ""),
                                     context_len=r.get("context_len"), fields=fields)
         elif op == "OT_DRAW":
@@ -337,6 +380,7 @@ def live_params(rows, t0):
         s.append(pt)
 
     names = {"m1": "model 1", "m2": "model 2", "m1e": "model 1", "m2e": "model 2"}
+    od_v2 = any(r.get("op") == "OD_CTRL" and r.get("v") == 2 for r in rows)  # OD v2: OD per second from OD_CTRL
     for r in rows:
         op = r.get("op")
         if op == "TD_CTRL":
@@ -348,6 +392,44 @@ def live_params(rows, t0):
             add("γ (logit TD)", m, r["t"], r.get("gamma"))
             if r.get("why") == "tremolo first":  # gamma held 2 s so the OT's tremolo bonus acts first
                 add("γ (logit TD)", f"{m} held: tremolo first", r["t"], r.get("gamma"))
+            if r.get("why") == "size first":  # v1.4: gamma held 2 s more so the size bias acts first
+                add("γ (logit TD)", f"{m} held: size first", r["t"], r.get("gamma"))
+            if "size_bias" in r and r.get("model") == "m1":  # v1.4: one size bias for both models
+                add("Size bias (v1.4)", "bonus x (N - 1)", r["t"], r["size_bias"])
+                if r.get("size_held"):
+                    add("Size bias (v1.4)", "held: tremolo first", r["t"], r["size_bias"])
+        elif op == "OD_CTRL" and r.get("v") == 2:
+            m = names.get(r.get("model"), r.get("model"))
+            if r.get("model") == "m1":
+                if r.get("od_target"):
+                    add("OD (onsets per s)", "target", r["t"], r["od_target"])
+                if (r.get("od") or -1) >= 0:
+                    add("OD (onsets per s)", "measured ((n - 1) / span, last 10 in 3 s)", r["t"], r["od"])
+                if r.get("guard_left"):
+                    add("OD (onsets per s)", "guard on", r["t"], r.get("od_target"))
+            add("γ (logit TD)", m, r["t"], r.get("gamma"))
+        elif op == "OD_GUARD":
+            add("OD guard", "on (1) / off (0)", r["t"], 1 if r.get("on") else 0)
+        elif op == "CD_CTRL":
+            # v1.4 DensitySplit (Nov 27 2026): TD = OD x CD; OD from this record (the OD controller's window), CD as
+            # realised (the window's B x N x T) and as the controller estimates it, and its four levers
+            if r.get("od_target") and not od_v2:
+                add("OD (onsets per 2 s)", "target", r["t"], r["od_target"])
+            if (r.get("od") or -1) >= 0 and not od_v2:
+                add("OD (onsets per 2 s)", "measured", r["t"], r["od"])
+            if r.get("cd_target"):
+                add("CD (events per onset)", "target", r["t"], r["cd_target"])
+                if "N_window" in r and r.get("why") not in ("not drawing", "off", "clock stopped", "no reading"):
+                    add("CD (events per onset)", "measured (window B x N x T)", r["t"],
+                        r.get("B_window", 1.0) * r["N_window"] * r.get("T_window", 1.0))
+                    add("CD (events per onset)", "controller's estimate", r["t"], r.get("cd"))
+                    add("CD factors (window)", "B items per onset", r["t"], r.get("B_window"))
+                    add("CD factors (window)", "N notes per item", r["t"], r.get("N_window"))
+                    add("CD factors (window)", "T events per note", r["t"], r.get("T_window"))
+            # CD v2 names (alpha size, beta stack, theta tremolo, delta length); older runs: tremolo / size / length
+            for k, old_k, label in (("alpha", "size", "α size"), ("beta", "beta", "β stack"), ("theta", "tremolo", "θ tremolo"),
+                                    ("delta", "length", "δ length")):
+                add("CD levers", label, r["t"], r.get(k, r.get(old_k)))
         elif op == "OT_TD":
             if r.get("td"):
                 add("TD", "target", r["t"], r.get("td"))
@@ -372,7 +454,7 @@ def live_params(rows, t0):
                         add(g, f"{m} current (last 16 notes)", r["t"], mix["measured"][b])
                     add("Register mix offsets", f"{m} {band}", r["t"], mix["offset"][b])
     # the target TD: one series (TD_CTRL and OT_TD both report it); keep it sorted
-    order = ["TD", "γ (logit TD)", "OT tremolo bonus", "Register mix: C5 and up", "Register mix: C3–C5",
+    order = ["TD", "OD (onsets per s)", "OD guard", "OD (onsets per 2 s)", "CD (events per onset)", "CD factors (window)", "CD levers", "γ (logit TD)", "OT tremolo bonus", "Size bias (v1.4)", "Register mix: C5 and up", "Register mix: C3–C5",
              "Register mix: below C3", "Register mix offsets", "Pitch τ, τ′", "Duration τ, τ′", "Onset-gap τ"]
     groups = []
     for g in order:
@@ -431,7 +513,7 @@ class Jobs:
                 notes, _ = read_midi(mid)
                 if mode == "continuation":
                     notes = [(s, min(e, prompt_s), pi, v) for s, e, pi, v in notes if s < prompt_s]
-                res = parse(rows, notes, prompt_s if mode == "continuation" else None)
+                res = parse(rows, notes, prompt_s if mode == "continuation" else None, req.get("system"))
                 res.update(id=job["id"], request=req)
                 json.dump(res, open(os.path.join(out, "result.json"), "w"))
                 job["result"], job["state"] = res, "done"
@@ -521,7 +603,7 @@ def main():
     if a.parse:
         req = json.load(open(os.path.join(a.parse, "request.json")))
         notes, _ = read_midi(os.path.join(SAMPLES, req["sample"], "input.mid"))
-        res = parse(read_oplog(os.path.join(a.parse, "oplog.jsonl.gz")), notes)
+        res = parse(read_oplog(os.path.join(a.parse, "oplog.jsonl.gz")), notes, None, req.get("system"))
         for t in res["tracks"]:
             print(f"{t['name']:24s} {len(t['notes'])} notes")
         print(len(res["rt_draws"]), "RT draws,", len(res["ot_draws"]), "OT draws")

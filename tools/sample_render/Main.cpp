@@ -14,19 +14,22 @@
 //   silent for --seconds: the hybrid's model 1 (piano-silent side) continues from the cut (it draws nothing before
 //   it: setSilentStartDelayMs). Model 2 is kept off (its start delay
 //   is set past the end), so everything the orchestra plays is model 1's.
-// --settings (JSON, all optional): {"logitAdjustments": {...preset format...}, "td": 1..64 | "auto",
+// --settings (JSON, all optional): {"logitAdjustments": {...preset format...}, "td": 8..128 | "auto",
 //   "outputTemperatures": [a, b, c], "startDelayMs": n, "orchestrationMode": "jam" | "accompaniment",
 //   "instruments": [OT instrument ids] (default: the Grand preset's), "moodPreset": "Solemn" ... (instruments, TD,
-//   register; overrides "td" and "instruments"), "presetRegisterMix": bool (the preset sets AUTO + its register mix), "outerVoicesOutward": bool, "oneInstrumentPerOctave": bool, "sustainPedal": bool (send the file's CC64:
+//   register; overrides "td" and "instruments"), "presetRegisterMix": bool (the preset sets AUTO + its register mix), "forceTd": bool (a preset with "td" over its
+//   own), "tdSlope": "estimated" (option B, default) | "legacy", "tdSplit": bool (v1.4 OD / CD, default true), "odTarget": n and "cdTarget": x (set OD / CD directly: over the TD and the preset; 0 = from the TD), "outerVoicesOutward": bool, "oneInstrumentPerOctave": bool, "sustainPedal": bool (send the file's CC64:
 //   the app reads the pianos' pedal as its pause pedal; default false)}
 //
 // Progress goes to stdout (unbuffered). Exit 0 when the oplog was written.
 
 #include <JuceHeader.h>
 
+#include "VirtualOrch/DensitySplit.h"
 #include "VirtualOrch/AppSession.h"
 #include "VirtualOrch/MoodPresets.h"
 #include "VirtualOrch/RegisterMix.h"
+#include "VirtualOrch/reduction/TdController.h"
 #include "VirtualOrch/OpLog.h"
 #include "VirtualOrch/SessionLog.h"
 #include "VirtualOrch/TemporalDensity.h"
@@ -313,8 +316,8 @@ int main(int argc, char **argv) {
             if (TemporalDensity::get() != TemporalDensity::kAuto)
                 g.handleInput(LaunchpadGrid::kTdRow, LaunchpadGrid::kSideCol, true, 1u);
         } else {
-            int col = 0;
-            for (int v = static_cast<int>(td); v > 1 && col < 6; v /= 2)
+            int col = 0; // the kLevels index of the requested TD (2..128)
+            for (int v = static_cast<int>(td); v > TemporalDensity::kLevels[0] && col < static_cast<int>(TemporalDensity::kLevels.size()) - 1; v /= 2)
                 ++col;
             g.handleInput(LaunchpadGrid::kTdRow, col, true, 1u);
         }
@@ -357,9 +360,79 @@ int main(int argc, char **argv) {
             fail("no mood preset " + name);
         s.midiInputProcess.getLaunchpadGrid().handleInput(LaunchpadGrid::kPresetRow, index, true, 1u);
         const auto mix = RegisterMix::Target::get();
-        std::printf("mood preset %s: TD %d, register %d, register mix %s\n", name.toRawUTF8(), TemporalDensity::get(),
-                    RegisterRange::get(),
+        std::printf("mood preset %s: TD %d, register %d, pitches %d..%d, register mix %s\n", name.toRawUTF8(),
+                    TemporalDensity::get(), RegisterRange::get(), RegisterRange::lowPitch(), RegisterRange::highPitch(),
                     mix ? juce::String::formatted("%.2f / %.2f / %.2f", (*mix)[0], (*mix)[1], (*mix)[2]).toRawUTF8() : "off");
+    }
+
+    // "forceTd": the preset keeps its instruments / register / mix but the TD is "td" (the TD sweeps)
+    if (static_cast<bool>(settings.getProperty("forceTd", false)) && settings.getProperty("moodPreset", "").toString().isNotEmpty()) {
+        const auto td = settings.getProperty("td", 4);
+        auto &g = s.midiInputProcess.getLaunchpadGrid();
+        if (td.toString().equalsIgnoreCase("auto")) {
+            if (TemporalDensity::get() != TemporalDensity::kAuto)
+                g.handleInput(LaunchpadGrid::kTdRow, LaunchpadGrid::kSideCol, true, 10000u);
+        } else {
+            int col = 0;
+            for (int v = static_cast<int>(td); v > TemporalDensity::kLevels[0] && col < static_cast<int>(TemporalDensity::kLevels.size()) - 1; v /= 2)
+                ++col;
+            g.handleInput(LaunchpadGrid::kTdRow, col, true, 10000u); // later than the preset press: not a double-press
+        }
+        std::printf("TD forced to %d\n", TemporalDensity::get());
+    }
+    // the TD controller's update: "estimated" (option B, the default here) or "legacy" (the gain rules)
+    TdController::estimatedSlope.store(! settings.getProperty("tdSlope", "estimated").toString().equalsIgnoreCase("legacy"));
+    std::printf("TD slope: %s\n", TdController::estimatedSlope.load() ? "estimated (option B)" : "legacy");
+    // v1.4: TD split into OD (gamma) and CD (alpha: size + tremolo, beta) (DensitySplit, default on); false = Nov 26's
+    DensitySplit::enabled.store(static_cast<bool>(settings.getProperty("tdSplit", true)));
+    {
+        // "kernel" (default, Nov 27 2026): the iteration-3 kernel controller in OD v2's frame (per second, guard, CD
+        // every 5 onsets); "v2": OD v2's gamma (the kernel on the real gap, bracketing) on the old measurement and 2 s
+        // cadence; "v2fresh": with OD v2's own measurement (onsets since gamma changed, every 5 onsets); "legacy": the
+        // kernel controller without the frame (per 2 s, no guard); "curve": the log-gap tilt (iterations 6-8)
+        const auto odc = settings.getProperty("odController", "kernel").toString();
+        DensitySplit::odV2.store(odc.equalsIgnoreCase("kernel") || odc.equalsIgnoreCase("v2") || odc.equalsIgnoreCase("v2fresh"));
+        DensitySplit::odKernelGamma.store(odc.equalsIgnoreCase("kernel"));
+        DensitySplit::odOldMeasure.store(! odc.equalsIgnoreCase("v2fresh"));
+        DensitySplit::odCurve.store(odc.equalsIgnoreCase("curve"));
+    }
+    DensitySplit::cdPoolUpdates.store(static_cast<int>(settings.getProperty("cdPool", 3)));
+    DensitySplit::tremoloMeterModel.store(! settings.getProperty("cdTremoloModel", "meter").toString().equalsIgnoreCase("note"));
+    // CD v2's lever weights W (theta, alpha, beta, delta): how much each lever should be used; default 1 each
+    if (const auto *w = settings.getProperty("cdWeights", juce::var()).getArray(); w != nullptr && w->size() == 4)
+        for (int k = 0; k < 4; ++k)
+            DensitySplit::CdController::weight[static_cast<size_t>(k)].store(static_cast<double>((*w)[k]));
+    std::printf("CD weights (theta, alpha, beta, delta): %.2f %.2f %.2f %.2f\n", DensitySplit::CdController::weight[0].load(),
+                DensitySplit::CdController::weight[1].load(), DensitySplit::CdController::weight[2].load(),
+                DensitySplit::CdController::weight[3].load());
+    // OD and CD set directly (the viewer's OD / CD fields): over the TD and the preset's OD
+    DensitySplit::odOverride.store(static_cast<int32_t>(settings.getProperty("odTarget", 0)));
+    DensitySplit::cdOverride.store(static_cast<double>(settings.getProperty("cdTarget", 0.0)));
+    // "simultaneousMode" (simultaneous runs only; continuation ignores it): "auto" = no density target (TD AUTO, no
+    // OD / CD, over the TD and the preset's TD), no polyphony cap; "monophonic" = the same with the Mono cap (1)
+    if (const auto sm = settings.getProperty("simultaneousMode", "").toString(); ! continuation && sm.isNotEmpty()) {
+        const bool mono = sm.equalsIgnoreCase("monophonic");
+        if (! mono && ! sm.equalsIgnoreCase("auto"))
+            fail("simultaneousMode must be auto or monophonic, not " + sm);
+        auto &g = s.midiInputProcess.getLaunchpadGrid();
+        if (TemporalDensity::get() != TemporalDensity::kAuto)
+            g.handleInput(LaunchpadGrid::kTdRow, LaunchpadGrid::kSideCol, true, 20000u); // after any preset press
+        DensitySplit::odOverride.store(0);
+        DensitySplit::cdOverride.store(0.0);
+        g.setMaxPolyphony(mono ? 1 : 0);
+        s.applyAccompanimentCap();
+        std::printf("simultaneous mode: %s (TD %s, polyphony cap %d)\n", mono ? "monophonic" : "auto",
+                    TemporalDensity::get() == TemporalDensity::kAuto ? "AUTO" : "not AUTO", g.effectivePolyphonyCap());
+    }
+    std::printf("OD controller: %s\n", DensitySplit::odV2.load()     ? (DensitySplit::odKernelGamma.load() ? "kernel (per second, guard)" : DensitySplit::odOldMeasure.load() ? "v2 on the 3 s window, every 2 s" : "v2 fresh onsets, every 5 onsets")
+                                        : DensitySplit::odCurve.load() ? "curve (log-gap tilt)"
+                                                                       : "kernel + option B (per 2 s)");
+    {
+        const int32_t td = DensitySplit::effectiveTd(TemporalDensity::get());
+        const int32_t od = DensitySplit::odFor(td, DensitySplit::presetOd.load());
+        std::printf("TD split: %s (TD %d, OD target %d, CD target %.2f%s)\n", DensitySplit::enabled.load() ? "on" : "off",
+                    td, od, DensitySplit::cdFor(td, od),
+                    DensitySplit::odOverride.load() > 0 || DensitySplit::cdOverride.load() > 0.0 ? ", set directly" : "");
     }
 
     const bool pedal = static_cast<bool>(settings.getProperty("sustainPedal", false));

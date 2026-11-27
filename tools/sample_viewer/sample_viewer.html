@@ -98,11 +98,15 @@ pre { white-space: pre-wrap; font-size: 11px; color: var(--ink2); max-height: 16
   <h2>Run</h2>
   <div class="row"><label>Prompt (continuation), s</label><input type="number" id="promptS" value="5" step="0.5" min="0.5"></div>
   <div class="row"><label>Continuation length, s</label><input type="number" id="seconds" value="15" step="1" min="1"></div>
+  <div class="row" id="simModeRow"><label>Simultaneous mode</label><select id="simMode"><option value="auto">auto (no TD / OD / CD target)</option><option value="monophonic">monophonic (auto + one note at a time)</option></select></div>
   <div class="row"><label>Tail after the input, s</label><input type="number" id="tailS" value="3" step="1" min="0"></div>
   <h2>Logit adjustments <button id="resetPreset" style="float:right;font-size:11px;padding:1px 6px">reset to preset</button></h2>
   <div id="logitBox"></div>
   <h2>Other settings</h2>
-  <div class="row"><label>TD</label><select id="td"><option>auto</option><option>1</option><option>2</option><option selected>4</option><option>8</option><option>16</option><option>32</option><option>64</option></select></div>
+  <div class="row"><label>OD (onsets / s)</label><input type="number" id="odTarget" min="1" max="16" step="1" placeholder="from TD" style="width:70px"></div>
+  <div class="row"><label>CD (events / onset)</label><input type="number" id="cdTarget" min="1" max="32" step="0.5" placeholder="from TD" style="width:70px"></div>
+  <div class="note" id="odcdNote" style="display:none"></div>
+  <div class="row"><label>TD</label><select id="td"><option>auto</option><option selected>8</option><option>16</option><option>32</option><option>64</option><option>128</option></select></div>
   <div class="row"><label>Model 2 start delay, ms</label><input type="number" id="startDelayMs" step="500" min="0"></div>
   <div class="row"><label>Mood preset</label><select id="moodPreset"><option value="">none</option></select></div>
   <div class="row"><label>Preset sets its register mix</label><input type="checkbox" id="presetRegisterMix" checked></div>
@@ -159,6 +163,7 @@ async function connect() {
   $("sample").value = store.get("sample", CFG.samples[0] && CFG.samples[0].id);
   $("system").value = store.get("system", "v1.2");
   $("mode").value = store.get("mode", "simultaneous");
+  $("simMode").value = store.get("simMode", "auto");
   if (!$("system").value && CFG.systems.length) $("system").value = CFG.systems[0].name;
   loadSettings();
   status("connected: " + CFG.samples.length + " samples, " + CFG.systems.length + " models");
@@ -185,10 +190,29 @@ function syncPresetUi() {
   $("presetNote").style.display = on ? "block" : "none";
 }
 $("moodPreset").addEventListener("change", syncPresetUi);
+// v1.4 OD / CD set directly: both set = they replace the TD and the preset's OD (TD = OD x CD)
+function syncOdCdUi() {
+  const od = parseFloat($("odTarget").value), cd = parseFloat($("cdTarget").value);
+  const both = od > 0 && cd > 0, one = (od > 0) !== (cd > 0);
+  const note = $("odcdNote");
+  note.style.display = both || one ? "" : "none";
+  note.textContent = both ? `v1.4: TD = 2 × OD × CD = ${Math.round(2 * od * cd)} per 2 s; the TD below and the preset's OD are not used.`
+                   : od > 0 ? "v1.4: OD set (per s); CD = TD / (2 OD); with TD auto, CD is off." : cd > 0 ? "v1.4: CD set; OD from the TD / preset." : "";
+  if (both) $("td").disabled = true; else syncPresetUi();
+  syncSimModeUi();
+}
+// simultaneous runs: auto / monophonic, no density target (TD, OD and CD are not used); continuation is unchanged
+function syncSimModeUi() {
+  const sim = $("mode").value === "simultaneous";
+  $("simModeRow").style.display = sim ? "" : "none";
+  if (sim) ["td", "odTarget", "cdTarget"].forEach(id => $(id).disabled = true);
+  else { $("odTarget").disabled = false; $("cdTarget").disabled = false; }
+}
+["odTarget", "cdTarget"].forEach(id => $(id).addEventListener("input", syncOdCdUi));
 function presetDefaults(s) {
   const la = s.logitAdjustments || {};
   return { biasesOn: la.biasesOn !== false, model: Object.assign({}, la.model || {}), hybridV1: Object.assign({}, la.hybridV1 || {}),
-           td: "4", startDelayMs: s.startDelayMs, orchestrationMode: s.orchestrationMode || "jam",
+           td: "8", startDelayMs: s.startDelayMs, orchestrationMode: s.orchestrationMode || "jam",
            temps: (s.outputTemperatures || [0.5, 0.5, 0.5]).slice(), instruments: "Grand", outerVoicesOutward: true, oneInstrumentPerOctave: true, sustainPedal: false };
 }
 function renderLogitBox(v) {
@@ -210,7 +234,8 @@ function applySettingsToForm(v) {
   $("sustainPedal").checked = v.sustainPedal;
   $("otInstruments").value = INSTRUMENT_SETS[v.instruments] ? v.instruments : "Grand";
   $("moodPreset").value = v.moodPreset || ""; $("presetRegisterMix").checked = v.presetRegisterMix !== false;
-  syncPresetUi();
+  $("odTarget").value = v.odTarget || ""; $("cdTarget").value = v.cdTarget || "";
+  syncPresetUi(); syncOdCdUi();
 }
 function formValues() {
   const v = { biasesOn: $("biasesOn").checked, model: {}, hybridV1: {} };
@@ -223,6 +248,7 @@ function formValues() {
   v.sustainPedal = $("sustainPedal").checked;
   v.instruments = $("otInstruments").value;
   v.moodPreset = $("moodPreset").value; v.presetRegisterMix = $("presetRegisterMix").checked;
+  v.odTarget = $("odTarget").value; v.cdTarget = $("cdTarget").value;
   return v;
 }
 function loadSettings() { applySettingsToForm(store.get("settings_" + $("system").value, null) || presetDefaults(sys())); }
@@ -231,7 +257,8 @@ $("settings").addEventListener("change", e => { if (e.target.id !== "history") s
 $("resetPreset").addEventListener("click", () => { applySettingsToForm(presetDefaults(sys())); saveSettings(); });
 $("system").addEventListener("change", () => { store.set("system", $("system").value); loadSettings(); });
 $("sample").addEventListener("change", () => store.set("sample", $("sample").value));
-$("mode").addEventListener("change", () => store.set("mode", $("mode").value));
+$("mode").addEventListener("change", () => { store.set("mode", $("mode").value); syncOdCdUi(); });
+$("simMode").addEventListener("change", () => store.set("simMode", $("simMode").value));
 
 // ------------------------------------------------------------------ generate
 $("generate").addEventListener("click", async () => {
@@ -241,7 +268,9 @@ $("generate").addEventListener("click", async () => {
                      td: v.td === "auto" ? "auto" : parseInt(v.td), startDelayMs: v.startDelayMs, orchestrationMode: v.orchestrationMode,
                      outputTemperatures: v.temps, outerVoicesOutward: v.outerVoicesOutward, oneInstrumentPerOctave: v.oneInstrumentPerOctave,
                      sustainPedal: v.sustainPedal, instruments: INSTRUMENT_SETS[v.instruments] || INSTRUMENT_SETS.Grand,
-                     moodPreset: v.moodPreset || "", presetRegisterMix: v.presetRegisterMix };
+                     moodPreset: v.moodPreset || "", presetRegisterMix: v.presetRegisterMix,
+                     odTarget: parseInt(v.odTarget) || 0, cdTarget: parseFloat(v.cdTarget) || 0 };
+  if ($("mode").value === "simultaneous") Object.assign(settings, { simultaneousMode: $("simMode").value, td: "auto", odTarget: 0, cdTarget: 0 });
   const req = { sample: $("sample").value, system: $("system").value, mode: $("mode").value, settings,
                 prompt_s: parseFloat($("promptS").value), seconds: parseFloat($("seconds").value), tail_s: parseFloat($("tailS").value) };
   $("generate").disabled = true;

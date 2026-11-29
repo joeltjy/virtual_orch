@@ -20,6 +20,11 @@ struct UserSettings {
     /** v1.4 simultaneous model "hybrid" (Nov 27 2026, viewer trial): its free notes one monophonic line (single notes,
      *  no overlap, C#4 and up), its WAIT-fired notes unrestricted. */
     static constexpr bool kSimultaneousHybridDefault = false;
+    /** Hybrid v1.4: model 1 (the piano-silent model) draws only while the piano is silent (Joel, Nov 29 2026): while the
+     *  pianist plays it draws nothing, and its drawn-ahead notes are cut when the piano starts, so model 2 alone plays with
+     *  the pianist. Model 1's groups, drawn seconds ahead without knowing the piano, clashed with it (a C major on the
+     *  piano's F major) and with model 2's fires. The switching itself is v1.2's (HybridChordTokenReductionTransformer). */
+    static constexpr bool kSilentModelOnlyInSilenceDefault = true;
 
     [[nodiscard]] static auto outerVoicesOutward() -> bool { return outerVoicesOutwardFlag.load(std::memory_order_relaxed); }
     static auto setOuterVoicesOutward(bool on) -> void { outerVoicesOutwardFlag.store(on, std::memory_order_relaxed); }
@@ -32,6 +37,11 @@ struct UserSettings {
     [[nodiscard]] static auto simultaneousHybrid() -> bool { return simultaneousHybridFlag.load(std::memory_order_relaxed); }
     static auto setSimultaneousHybrid(bool on) -> void { simultaneousHybridFlag.store(on, std::memory_order_relaxed); }
 
+    [[nodiscard]] static auto silentModelOnlyInSilence() -> bool {
+        return silentModelOnlyInSilenceFlag.load(std::memory_order_relaxed);
+    }
+    static auto setSilentModelOnlyInSilence(bool on) -> void { silentModelOnlyInSilenceFlag.store(on, std::memory_order_relaxed); }
+
     [[nodiscard]] static auto showKeySignature() -> bool { return showKeySignatureFlag.load(std::memory_order_relaxed); }
     static auto setShowKeySignature(bool on) -> void { showKeySignatureFlag.store(on, std::memory_order_relaxed); }
 
@@ -41,6 +51,7 @@ struct UserSettings {
         setOneInstrumentPerOctave(kOneInstrumentPerOctaveDefault);
         setShowKeySignature(kShowKeySignatureDefault);
         setSimultaneousHybrid(kSimultaneousHybridDefault);
+        setSilentModelOnlyInSilence(kSilentModelOnlyInSilenceDefault);
     }
 
 private:
@@ -48,4 +59,5 @@ private:
     static inline std::atomic<bool> oneInstrumentPerOctaveFlag{kOneInstrumentPerOctaveDefault};
     static inline std::atomic<bool> showKeySignatureFlag{kShowKeySignatureDefault};
     static inline std::atomic<bool> simultaneousHybridFlag{kSimultaneousHybridDefault};
+    static inline std::atomic<bool> silentModelOnlyInSilenceFlag{kSilentModelOnlyInSilenceDefault};
 };

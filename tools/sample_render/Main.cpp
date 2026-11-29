@@ -308,6 +308,10 @@ int main(int argc, char **argv) {
         UserSettings::setOneInstrumentPerOctave(static_cast<bool>(settings["oneInstrumentPerOctave"]));
     // v1.4 simultaneous "hybrid" (fork 2's trial setting; "simultaneousMode": "hybrid" below sets it too)
     UserSettings::setSimultaneousHybrid(static_cast<bool>(settings.getProperty("simultaneousHybrid", false)));
+    // model 1 (piano-silent) only in the piano's silences (Joel, Nov 29 2026; the app's default too); "silentModelOnlyInSilence"
+    // overrides
+    UserSettings::setSilentModelOnlyInSilence(static_cast<bool>(settings.getProperty("silentModelOnlyInSilence", true)));
+    std::printf("model 1 only in piano silences: %s\n", UserSettings::silentModelOnlyInSilence() ? "on" : "off");
     s.outputProcessor = std::make_unique<NullOutput>();
 
     // TD: the Launchpad's TD row (cols 0..6 = 1, 2, 4, ..., 64; the side button = AUTO), callbacks on as live

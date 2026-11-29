@@ -835,6 +835,12 @@ auto HybridGroupReductionTransformer::updateHybrid(int32_t now) -> void {
         playingForValue.store(-1);
         return;
     }
+    // model 1 only in the piano's silences (UserSettings::silentModelOnlyInSilence, Nov 29 2026): while the pianist plays
+    // it draws nothing, and what it drew ahead (without knowing the piano) is cut when the piano starts
+    const bool holdSilent = UserSettings::silentModelOnlyInSilence() && silentActive.load() && playing;
+    if (holdSilent && ! silentHeldForPiano)
+        cutGeneratedFrom(now);
+    silentHeldForPiano = holdSilent;
     if (silentActive.load()) {
         if (! generationPause.get() && playingSinceMs >= 0 && wallMs - playingSinceMs >= kPlayToWaitMs)
             setSilent(false, Reason::Playing, now);
@@ -854,8 +860,8 @@ auto HybridGroupReductionTransformer::generate(int32_t now) -> bool {
     // params right before drawing. With the one from the top of the loop, model 1 drew past the notes
     // just cut, seconds ahead, and model 2 was switched out at once (Nov 24 2026).
     applySettings();
-    if (silentActive.load() && now < startedAtCs + silentStartDelayMs.load() / 10) {
-        silentEngine.absorb(now); // model 1's start delay: it listens, draws nothing
+    if (silentActive.load() && (now < startedAtCs + silentStartDelayMs.load() / 10 || silentHeldForPiano)) {
+        silentEngine.absorb(now); // model 1's start delay, or the piano is playing (silentModelOnlyInSilence): it listens
         waitEngine.absorb(now);
         return false;
     }

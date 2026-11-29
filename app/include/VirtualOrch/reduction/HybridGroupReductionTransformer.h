@@ -232,6 +232,7 @@ private:
     std::atomic<bool> chordModel{true}; // v1.2: always the chord-token model 2 (tests may switch it off)
     std::shared_ptr<const GroupChord::VoicingBankV4> voicings;
     int64_t playingSinceMs = -1;
+    bool silentHeldForPiano = false; // UserSettings::silentModelOnlyInSilence: model 1 holds while the piano plays
     std::atomic<int64_t> playingForValue{-1};
     uint64_t silentSeed = 0; // random per run (threadRun); fixed in tests
     uint64_t waitSeed = 1;

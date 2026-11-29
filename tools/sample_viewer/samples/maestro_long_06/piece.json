@@ -1,0 +1,11 @@
+{
+ "sample": "maestro_long_06",
+ "midi_filename": "2015/MIDI-Unprocessed_R1_D1-1-8_mid--AUDIO-from_mp3_04_R1_2015_wav--3.midi",
+ "composer": "Fr\u00e9d\u00e9ric Chopin",
+ "title": "Nocturne Op. 55 No. 2 in E-flat Major",
+ "clip_start_s": 102.566,
+ "total_s": 20.0,
+ "source": "maestro_validation",
+ "seed": 20261129,
+ "n_notes": 93
+}

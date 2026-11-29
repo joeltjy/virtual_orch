@@ -13,12 +13,24 @@ import json
 import os
 import random
 
-import mido
+import struct
+import sys
+
+try:
+    import mido
+except ImportError:  # no mido: the sample viewer's own stdlib MIDI reader and a small writer (2026-11-29)
+    mido = None
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
 def notes_of(path):
+    if mido is None:
+        sys.path.insert(0, HERE)
+        import server  # noqa: E402  (stdlib only: read_midi)
+        notes, pedal = server.read_midi(path)
+        total = max([e for _, e, _, _ in notes] + [t for t, _ in pedal] + [0.0])
+        return notes, pedal, total
     mid = mido.MidiFile(path)
     t, out, pedal, open_ = 0.0, [], [], {}
     for m in mid:  # merged tracks, time in seconds
@@ -33,10 +45,30 @@ def notes_of(path):
     return out, pedal, t
 
 
+def vlq(n):
+    out = [n & 0x7F]
+    n >>= 7
+    while n:
+        out.append((n & 0x7F) | 0x80)
+        n >>= 7
+    return bytes(reversed(out))
+
+
 def write(path, notes, pedal, length):
     ev = [(s, "on", p, v) for s, e, p, v in notes] + [(min(e, length), "off", p, 0) for s, e, p, v in notes]
     ev += [(t, "cc", 64, v) for t, v in pedal]
     ev.sort(key=lambda x: (x[0], {"off": 0, "cc": 1, "on": 2}[x[1]]))
+    if mido is None:  # the same file by hand: format 0, 480 ticks a beat, 120 bpm (960 ticks a second)
+        body, last = bytearray(b"\x00\xff\x51\x03" + (500000).to_bytes(3, "big")), 0
+        for t, k, a, b in ev:
+            tick = int(round(t * 960))
+            body += vlq(tick - last)
+            last = tick
+            body += bytes([0x90, a, b]) if k == "on" else bytes([0x80, a, 0]) if k == "off" else bytes([0xB0, 64, b])
+        body += b"\x00\xff\x2f\x00"
+        with open(path, "wb") as f:
+            f.write(b"MThd" + struct.pack(">IHHH", 6, 0, 1, 480) + b"MTrk" + struct.pack(">I", len(body)) + bytes(body))
+        return
     mf = mido.MidiFile(ticks_per_beat=480)
     tr = mido.MidiTrack()
     tr.append(mido.MetaMessage("set_tempo", tempo=500000, time=0))

@@ -136,3 +136,30 @@ These are tried in `sample_v4.py` and tracked in `orchestration/SIMULTANEOUS_SAM
 - the forced first WAIT;
 - onset top-p 0.8;
 - the WAIT floor.
+
+## Model 2 timing and WAIT rules (Nov 30 2026)
+
+The default preset is now `version1.4_small` (model 2 = `rt_simultaneous_chordal_small_fp16.onnx`). Measured on 10 MAESTRO
+clips (20 s, sample_render): a completed precompute takes ~32 ms (fp32 full model ~111 ms, fp16 full ~71 ms), 98% finish
+before the key, and the precompute hit rate is ~85% with the settings below (fp32, 50 ms close, 3 s WAITs: ~34%).
+
+All in the model JSON (`hybrid_v14*.json`), read by the app (`MainComponent`) and by `sample_render` (the viewer's
+settings first, then the model JSON):
+
+| key | v1.4 presets | what it does |
+|---|---|---|
+| `model2MaxWaitMs` | 1000 | model 2's longest WAIT. With 3 s, model 2 sat silent on long WAITs the piano played through. |
+| `model2DropWaitOnsets` / `model2DropWaitMs` | 5 / 500 | a pending WAIT is dropped (WAIT + K removed, model 2 draws again) once the piano played max(500 ms, 5 distinct onsets) before its window. |
+| `firedGroupCloseMs` | 30 | after a fire, the piano group closes at 30 ms (not 50), so the next WAIT is drawn sooner. Plain groups still close at 50 ms (`pianoGroupCloseMs`). |
+| `pianoLateMerge` | true | a note within 50 ms of a closed group's first note still joins that onset (the training merge): what was drawn since is rolled back, the group is rewritten with the onset snapped, and model 2 draws again. |
+| `waitMinBaseMs` / `waitMinPerNoteMs` | 50 / 50 | WAIT minimum = base + per note x the chord's notes (was 40 + 40). |
+
+Model 1 always keeps the 50 ms close and no late merge.
+
+**CC17 on model switches.** Whenever a hybrid switches between model 1 and model 2, the playback sends CC17 on the
+orchestra channels 1-15: 127 when model 2 (the piano playing) takes over, 0 for model 1, and once at the start. Map it in
+the DAW if wanted, e.g. to BBC SO's Tightness, so WAIT-fired chords speak faster (`OutputPlayback::kModelSwitchCc`).
+
+**Traces (operation log).** `RT_WAIT_LAG` (where the time from a WAIT's reference onset to its draw went: key, engine
+steps by kind, the RT loop's parts, the draw's model calls), `RT_PRECOMPUTE` (each precompute's calls and phase 0),
+`RT_WAIT` decisions `merge` and `dropwait`, `MIDI_OUT` kind `cc`.

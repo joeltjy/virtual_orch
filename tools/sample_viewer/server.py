@@ -40,6 +40,8 @@ SYSTEMS = {  # name -> preset file (app/presets/version<name>.json); kind of mod
     "v1.2_r4": "chord tokens, round 4 (model 1 rt_continuation_latest / model 2 v1.2_r4_simultaneous)",
     "v1.3": "event models (model 1 v1.3_continuation / model 2 v1.3_simultaneous)",
     "v1.4": "group tokens (model 1 rt_continuation_chordal / model 2 rt_simultaneous_chordal; groups decoded at the RT)",
+    "v1.4_fast": "v1.4 with model 2 in fp16 (rt_simultaneous_chordal_fp16_reexport)",
+    "v1.4_small": "v1.4 with the small model 2 in fp16 (rt_simultaneous_chordal_small_fp16)",
 }
 INSTRUMENTS = {0: "Violin", 1: "Viola", 2: "Cello", 3: "Contrabass", 4: "Tremolo Strings", 5: "Pizzicato Strings",
                6: "String Ensemble", 7: "Flute", 8: "Oboe", 9: "Clarinet", 10: "Bassoon", 11: "Trumpet",
@@ -222,7 +224,7 @@ assert len(V14_SHAPES) == 328, len(V14_SHAPES)
 
 def token_label(tok, field, base, clock0, model, system=None):
     """A readable label for an RT token (absolute ids; the dense layout + each model 2's extra tokens)."""
-    if system == "v1.4" and model in ("m1", "m2"):
+    if str(system).startswith("v1.4") and model in ("m1", "m2"):
         shape0 = 11768 if model == "m1" else 11911  # m1_v4 / m2_v4: SHAPE x N
         if shape0 <= tok < shape0 + len(V14_SHAPES):
             name, n = V14_SHAPES[tok - shape0]
@@ -306,7 +308,7 @@ def parse(rows, piano, prompt_s=None, system=None):
                                         for tk, p, pm in f.get("top", [])]))
             # v1.4: a SHAPE is relative to the BASS drawn just before it: name it from that bass ("D3 maj root x4")
             bass = next((f["chosen"] for f in r.get("fields", []) if f["field"] == "pitch"), None)
-            if system == "v1.4" and bass is not None and 11128 <= bass < 11256:
+            if str(system).startswith("v1.4") and bass is not None and 11128 <= bass < 11256:
                 b = pname(bass - 11128)
                 for f in fields:
                     if f["field"] == "shape":

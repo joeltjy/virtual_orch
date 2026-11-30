@@ -207,6 +207,9 @@ auto HybridGroupReductionTransformer::applySettings() -> void {
     s.durationTemperature = durT >= 0 ? std::optional<float>(durT) : std::nullopt;
     s.durationMinP = durP >= 0 ? std::optional<float>(durP) : std::nullopt;
     s.otherTemperature = silentOtherTemperature.load(); // model 1: pitch / velocity / SHAPE
+    // model 1 (continuation): the 5 cs close and no speculative WAIT / late-note rollback, whatever model 2 uses
+    s.groupCloseCs = GroupTokenEngine::kMergeCs;
+    s.mergeLateNotes = false;
     silentEngine.setSettings(s);
     auto w = waitEngine.settings();
     w.continuation = false;
@@ -234,6 +237,13 @@ auto HybridGroupReductionTransformer::applySettings() -> void {
     w.startDelayCs = startDelayMs.load() / 10; // ... and "startDelayMs" (v1.2 default 3000)
     w.shortWaitRedraw = shortWaitRedraw.load(); // ... and "shortWaitRedraw"
     w.expiryGraceCs = 20;       // live input arrives ~12 cs late (p90 ~15): wait for it before expiring
+    w.groupCloseCs = pianoGroupCloseCs.load(); // the checkpoint JSON's "pianoGroupCloseMs" (default 50)
+    w.mergeLateNotes = pianoLateMerge.load();  // ... and "pianoLateMerge" (the speculative WAIT)
+    w.firedGroupCloseCs = firedGroupCloseCs.load(); // ... and "firedGroupCloseMs" (-1 = the group close)
+    w.waitMinBaseCs = waitMinBaseCs.load();         // ... and "waitMinBaseMs" / "waitMinPerNoteMs" (40 + 40 x notes)
+    w.waitMinPerNoteCs = waitMinPerNoteCs.load();
+    w.dropWaitOnsets = dropWaitOnsets.load();       // ... and "model2DropWaitOnsets" / "model2DropWaitMs" (0 = off)
+    w.dropWaitAfterCs = dropWaitAfterCs.load();
     // a pitch outside the anticipated top 5 is decoded for the note played (not the rank-1 branch's):
     // with the substitution, half the fires in a B-flat/D passage played chords made for other pitches
     w.outsideTopFiveAsRankOne = false;
@@ -1073,6 +1083,9 @@ void HybridGroupReductionTransformer::threadRun() {
     resetLoopTiming();
     while (! threadShouldExit()) {
         const double loopStartMs = juce::Time::getMillisecondCounterHiRes();
+        const auto loopT0 = std::chrono::steady_clock::now();
+        thisLoop = {};
+        thisLoop.startUs = std::chrono::duration_cast<std::chrono::microseconds>(loopT0.time_since_epoch()).count();
         finishAheadThrottleIfDue();
         applySettings();
         if (const auto cut = consumeModeCut()) {
@@ -1104,6 +1117,10 @@ void HybridGroupReductionTransformer::threadRun() {
         tickTdControl();
         tickOdV2();
         const auto t3 = Clock::now();
+        thisLoop.pre = ms(loopT0, t0);
+        thisLoop.drain = ms(t0, t1);
+        thisLoop.hybrid = ms(t1, t2);
+        thisLoop.ticks = ms(t2, t3);
         if (precomputing) {
             precomputeSplit.drain += ms(t0, t1);
             precomputeSplit.hybrid += ms(t1, t2);
@@ -1124,6 +1141,13 @@ void HybridGroupReductionTransformer::threadRun() {
         const auto t4 = Clock::now();
         const bool drew = generate(now);
         const auto t5 = Clock::now();
+        {
+            const bool m1Active = silentActive.load();
+            thisLoop.m1 = m1Active ? genStepMs : genAbsorbMs;
+            thisLoop.m2 = m1Active ? genAbsorbMs : genStepMs;
+            thisLoop.outputs = genOutputMs;
+            thisLoop.gen = std::max(0.0, ms(t3, t5) - genStepMs - genAbsorbMs - genOutputMs);
+        }
         if (precomputing) {
             precomputeSplit.activeStep += genStepMs;
             precomputeSplit.otherAbsorb += genAbsorbMs;
@@ -1136,8 +1160,19 @@ void HybridGroupReductionTransformer::threadRun() {
             precomputeTraceSeen = waitEngine.precomputeTraceCount();
             emitPrecomputeTrace();
         }
+        if (waitEngine.waitLagTraceCount() != waitLagTraceSeen) {
+            waitLagTraceSeen = waitEngine.waitLagTraceCount();
+            emitWaitLagTrace();
+        }
+        const auto tNap = Clock::now();
         if (! drew && ! (! silentActive.load() && waitEngine.precomputing()))
             wait(2);
+        const auto tEnd = Clock::now();
+        thisLoop.nap = ms(tNap, tEnd);
+        thisLoop.total = ms(loopT0, tEnd);
+        loopRing.push_back(thisLoop);
+        if (loopRing.size() > 4096)
+            loopRing.erase(loopRing.begin(), loopRing.begin() + 1024);
         recordThreadLoopMs(loopStartMs);
     }
 }
@@ -1185,12 +1220,77 @@ auto HybridGroupReductionTransformer::emitPrecomputeTrace() -> void {
                  {"p0_post_ms", t.phase0.postMs}});
 }
 
+auto HybridGroupReductionTransformer::emitWaitLagTrace() -> void {
+    if (! OpLog::on())
+        return;
+    const auto &t = waitEngine.lastWaitLagTrace();
+    const auto r2 = [](double x) { return std::round(x * 100.0) / 100.0; };
+    std::vector<OpLog::Field> f{{"model", "m2"}, {"ref", t.ref}, {"ref_cs", t.refCs}, {"now", t.nowCs},
+                                {"lag_cs", t.nowCs - t.refCs}, {"d", t.d}, {"k", t.k}, {"chain", t.chain},
+                                {"piano_notes", t.pianoNotes}, {"key_ms", r2(t.keyMs)}, {"seen_ms", r2(t.seenMs)},
+                                {"set_ms", r2(t.setMs)}, {"set_same_step", t.setInSameStep}, {"steps", t.steps},
+                                {"outside_ms", r2(t.outsideMs)}, {"same_step_ms", r2(t.sameStepMs)},
+                                {"wait_draw_ms", r2(t.drawMs)}, {"onset_logits_ms", r2(t.onsetLogitsMs)},
+                                {"count_logits_ms", r2(t.countLogitsMs)}, {"cache_calls", t.cacheCalls},
+                                {"cache_rollbacks", t.cacheRollbacks}, {"cache_rebuilds", t.cacheRebuilds},
+                                {"fed_before", t.fedBefore}, {"tokens", t.tokens}, {"committed", t.committed}};
+    static const auto keys = [] { // OpLog keys are const char *: kept alive here
+        std::array<std::pair<std::string, std::string>, GroupTokenEngine::kStepKinds> k;
+        for (size_t i = 0; i < k.size(); ++i)
+            k[i] = {std::string(GroupTokenEngine::kStepKindNames[i]) + "_ms", std::string(GroupTokenEngine::kStepKindNames[i]) + "_steps"};
+        return k;
+    }();
+    for (size_t i = 0; i < keys.size(); ++i) {
+        f.push_back({keys[i].first.c_str(), r2(t.kindMs[i])});
+        f.push_back({keys[i].second.c_str(), t.kindSteps[i]});
+    }
+    // the RT loops in the interval (key -> the draw's start): where the time outside model 2's steps went. The
+    // loop of the draw is not in the ring yet: its part before generate() is added from thisLoop.
+    LoopRecord sum;
+    int loops = 0;
+    for (const auto &l: loopRing)
+        if (l.startUs >= t.fromUs && l.startUs < t.drawStartUs) {
+            ++loops;
+            sum.pre += l.pre;
+            sum.drain += l.drain;
+            sum.hybrid += l.hybrid;
+            sum.ticks += l.ticks;
+            sum.m1 += l.m1;
+            sum.m2 += l.m2;
+            sum.outputs += l.outputs;
+            sum.gen += l.gen;
+            sum.nap += l.nap;
+            sum.total += l.total;
+        }
+    // the first loop in the interval began before the key: the part of it after the key is in no record
+    f.push_back({"loops", loops});
+    f.push_back({"loop_pre_ms", r2(sum.pre + thisLoop.pre)});
+    f.push_back({"loop_drain_ms", r2(sum.drain + thisLoop.drain)});
+    f.push_back({"loop_hybrid_ms", r2(sum.hybrid + thisLoop.hybrid)});
+    f.push_back({"loop_ticks_ms", r2(sum.ticks + thisLoop.ticks)});
+    f.push_back({"loop_m1_ms", r2(sum.m1)});
+    f.push_back({"loop_m2_ms", r2(sum.m2)});
+    f.push_back({"loop_outputs_ms", r2(sum.outputs)});
+    f.push_back({"loop_gen_other_ms", r2(sum.gen)});
+    f.push_back({"loop_nap_ms", r2(sum.nap)});
+    f.push_back({"loop_total_ms", r2(sum.total)});
+    {
+        // the loop running when the key landed: from the key to its end
+        int64_t partial = 0;
+        for (const auto &l: loopRing)
+            if (l.startUs < t.fromUs && l.startUs + static_cast<int64_t>(l.total * 1000.0) > t.fromUs)
+                partial = l.startUs + static_cast<int64_t>(l.total * 1000.0) - t.fromUs;
+        f.push_back({"key_loop_rest_ms", r2(static_cast<double>(partial) / 1000.0)});
+    }
+    OpLog::emit(OpLog::Src::Rt, "RT_WAIT_LAG", f);
+}
+
 auto HybridGroupReductionTransformer::logWaitEvent(const GroupTokenEngine::Event &e) -> void {
     // Model 2's WAITs, as RT_WAIT records: "wait" (drawn: d, COUNT k, the onset-step and COUNT draws),
     // then what became of it: "fire", "snap" (a top-3 length), "early" (a piano onset before / between
     // the windows: ordinary input), "expired", "hit" / "miss" (the precomputed branch or not), "short".
     static const std::set<std::string> kinds{"wait", "fire", "snap", "early", "expired", "hit", "miss", "short", "late", "chord",
-                                             "branches"}; // branches: the precomputed guesses at a fire (Nov 29 2026)
+                                             "branches", "merge", "dropwait"}; // branches: the precomputed guesses at a fire (Nov 29 2026)
     if (! OpLog::on() || kinds.count(e.what) == 0)
         return;
     std::vector<OpLog::Field> f{{"model", "m2"}, {"decision", e.what}, {"at", e.atCs}, {"a", e.a}, {"b", e.b}};

@@ -165,7 +165,7 @@ async function connect() {
   $("sample").innerHTML = CFG.samples.map(s => `<option value="${s.id}">${s.label} · ${s.notes} notes, ${s.seconds} s</option>`).join("");
   $("system").innerHTML = CFG.systems.map(s => `<option value="${s.name}" title="${s.what}">${s.name}: ${s.what}</option>`).join("");
   $("sample").value = store.get("sample", CFG.samples[0] && CFG.samples[0].id);
-  $("system").value = store.get("system", "v1.2");
+  $("system").value = store.get("system", "v1.4_small");
   $("mode").value = store.get("mode", "simultaneous");
   $("simMode").value = store.get("simMode", "auto");
   if (!$("system").value && CFG.systems.length) $("system").value = CFG.systems[0].name;

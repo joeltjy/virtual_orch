@@ -351,3 +351,181 @@ TEST(GroupTokenEngine, ACutNoteAlreadySentByTheTimeTheCutIsTakenStillBoundsTheFr
     ASSERT_FALSE(notSent.empty());
     EXPECT_LT(notSent.front(), 0);
 }
+
+// The speculative WAIT (Nov 30 2026): the group closes after 1 cs and the WAIT is drawn at once; a note of the same
+// onset that arrives within the 5 cs training merge rolls the WAIT back and joins the group, so the context is exactly
+// the one a 5 cs close gives (onsets snapped, pitch order), and the WAIT is drawn again from it.
+TEST(GroupTokenEngine, ALateNoteOfTheOnsetRollsTheSpeculativeWaitBackAndJoinsTheGroup) {
+    GroupRig merged;
+    {
+        auto s = Engine::Settings{};
+        s.chordTokens = true;
+        s.precompute = true;
+        s.seed = 3;
+        s.groupCloseCs = 1;
+        s.mergeLateNotes = true;
+        merged.engine.setSettings(s);
+        merged.engine.reset(0);
+    }
+    merged.engine.noteOn(0, 64, 80);
+    merged.run(0, 2); // closed at 1: [WAIT 30][K 3] already drawn
+    ASSERT_TRUE(merged.engine.hasPendingWait());
+    const auto speculative = merged.engine.tokens();
+    ASSERT_EQ(speculative.size(), 4u + 2u);
+    merged.engine.noteOn(3, 60, 80); // 3 cs after the head: the same onset in training
+    merged.run(3, 8);
+    EXPECT_EQ(merged.engine.stats().lateMerges, 1);
+    ASSERT_TRUE(merged.engine.hasPendingWait());
+
+    GroupRig closed50; // the 5 cs close, the same notes
+    closed50.engine.noteOn(0, 64, 80);
+    closed50.engine.noteOn(3, 60, 80);
+    closed50.run(0, 8);
+    const auto want = closed50.engine.tokens();
+    ASSERT_EQ(want.size(), 4u + 4u + 2u);
+    EXPECT_EQ(merged.engine.tokens(), want);
+    EXPECT_EQ(want[0], 0); // both quads at onset 0, in pitch order
+    EXPECT_EQ(want[4], 0);
+    EXPECT_EQ(want[2], Engine::kPiano0 + 60);
+    EXPECT_EQ(want[6], Engine::kPiano0 + 64);
+    EXPECT_TRUE(merged.played.empty());
+}
+
+TEST(GroupTokenEngine, ALateNoteAfterTheMergeWindowIsItsOwnOnset) {
+    GroupRig rig;
+    auto s = Engine::Settings{};
+    s.chordTokens = true;
+    s.seed = 3;
+    s.groupCloseCs = 1;
+    s.mergeLateNotes = true;
+    rig.engine.setSettings(s);
+    rig.engine.reset(0);
+    rig.engine.noteOn(0, 64, 80);
+    rig.run(0, 2);
+    rig.engine.noteOn(6, 60, 80); // 6 cs: past the 5 cs merge
+    rig.run(6, 9);
+    EXPECT_EQ(rig.engine.stats().lateMerges, 0);
+    const auto toks = rig.engine.tokens();
+    ASSERT_GE(toks.size(), 4u + 2u + 4u);
+    EXPECT_EQ(toks[6], 6); // its own onset, after the WAIT
+}
+
+TEST(GroupTokenEngine, ALateNoteOfAFiredOnsetRollsTheNextWaitBackAsTheFiveCsCloseWrites) {
+    const auto play = [](int32_t closeCs) {
+        auto rig = std::make_unique<GroupRig>();
+        auto s = Engine::Settings{};
+        s.chordTokens = true;
+        s.precompute = true;
+        s.seed = 3;
+        s.groupCloseCs = closeCs;
+        s.mergeLateNotes = closeCs < Engine::kMergeCs;
+        rig->engine.setSettings(s);
+        rig->engine.reset(0);
+        rig->engine.noteOn(0, 60, 80);
+        rig->run(0, 29); // [WAIT 30][K 3], precomputed
+        rig->engine.noteOn(30, 60, 80); // fires
+        rig->run(30, 32);               // 1 cs close: the next WAIT is drawn already
+        rig->engine.noteOn(33, 64, 80); // the chord's late note
+        rig->run(33, 40);
+        return rig;
+    };
+    const auto fast = play(1);
+    const auto slow = play(Engine::kMergeCs);
+    EXPECT_EQ(fast->engine.stats().lateMerges, 1);
+    EXPECT_EQ(fast->engine.tokens(), slow->engine.tokens());
+    EXPECT_EQ(fast->engine.stats().precomputeHits, 1);
+}
+
+TEST(GroupTokenEngine, ANoteOfAFiredOnsetThatArrivesWhileItsBlockIsDecodedJoinsTheGroup) {
+    // no precompute: the block is decoded over the next steps and the group stays open meanwhile; a note 2 cs after
+    // the head must join it (the training merge), as with the 5 cs close, not start an onset of its own
+    const auto play = [](int32_t closeCs) {
+        auto rig = std::make_unique<GroupRig>(false);
+        auto s = Engine::Settings{};
+        s.chordTokens = true;
+        s.precompute = false;
+        s.seed = 3;
+        s.groupCloseCs = closeCs;
+        s.mergeLateNotes = closeCs < Engine::kMergeCs;
+        rig->engine.setSettings(s);
+        rig->engine.reset(0);
+        rig->engine.noteOn(0, 60, 80);
+        rig->run(0, 29);
+        rig->engine.noteOn(30, 60, 80); // fires; the block is decoded from here
+        rig->run(30, 31);
+        rig->engine.noteOn(32, 64, 80);
+        rig->run(32, 40);
+        return rig;
+    };
+    const auto fast = play(1);
+    const auto slow = play(Engine::kMergeCs);
+    EXPECT_EQ(fast->engine.tokens(), slow->engine.tokens());
+    EXPECT_EQ(fast->engine.stats().earlyPiano, 0);
+}
+
+TEST(GroupTokenEngine, OnlyAFiredGroupClosesEarlyAndItsLateNotesStillJoinTheOnset) {
+    const auto play = [](int32_t firedCloseCs) {
+        auto rig = std::make_unique<GroupRig>();
+        auto s = Engine::Settings{};
+        s.chordTokens = true;
+        s.precompute = true;
+        s.seed = 3;
+        s.firedGroupCloseCs = firedCloseCs;
+        s.mergeLateNotes = true;
+        rig->engine.setSettings(s);
+        rig->engine.reset(0);
+        rig->engine.noteOn(0, 60, 80);
+        rig->engine.noteOn(3, 64, 80); // a plain group: still open at 3 cs (the 5 cs close), no merge needed
+        rig->run(0, 29);
+        rig->engine.noteOn(30, 60, 80); // fires
+        rig->run(30, 33);               // 3 cs close: the next WAIT is drawn already
+        rig->engine.noteOn(34, 67, 80); // the chord's late note, 4 cs after the head
+        rig->run(34, 40);
+        return rig;
+    };
+    const auto fast = play(3);
+    const auto slow = play(-1);
+    EXPECT_EQ(fast->engine.stats().lateMerges, 1); // the fired group's note only
+    EXPECT_EQ(slow->engine.stats().lateMerges, 0);
+    EXPECT_EQ(fast->engine.tokens(), slow->engine.tokens());
+}
+
+TEST(GroupTokenEngine, AWaitThePianoPlaysThroughIsDroppedAfterFiveOnsetsAndHalfASecond) {
+    GroupRig rig;
+    rig.model.waitD = 200; // a 2 s WAIT
+    auto s = Engine::Settings{};
+    s.chordTokens = true;
+    s.precompute = false;
+    s.seed = 3;
+    s.dropWaitOnsets = 5;
+    s.dropWaitAfterCs = 50;
+    rig.engine.setSettings(s);
+    rig.engine.reset(0);
+    rig.engine.noteOn(0, 60, 80);
+    rig.run(0, 6);
+    ASSERT_TRUE(rig.engine.hasPendingWait());
+    const auto waitTokens = [&] {
+        const auto t = rig.engine.tokens();
+        return std::count_if(t.begin(), t.end(), [](int32_t x) { return x >= Engine::kWait0 && x < Engine::kK0; });
+    };
+    ASSERT_EQ(waitTokens(), 1);
+    // onsets 10, 12 (one onset with 10), 20, 30, 40: 4 distinct, < 50 cs: kept
+    for (const int32_t t: {10, 12, 20, 30, 40}) {
+        rig.engine.noteOn(t, 62, 80);
+        rig.run(t, t + 1);
+    }
+    EXPECT_EQ(rig.engine.stats().waitsDropped, 0);
+    EXPECT_TRUE(rig.engine.hasPendingWait());
+    // the 5th distinct onset, but at 45 cs (< 50): still kept
+    rig.engine.noteOn(45, 64, 80);
+    rig.run(45, 46);
+    EXPECT_EQ(rig.engine.stats().waitsDropped, 0);
+    // 55 cs: 6 onsets and >= 50 cs: dropped; the WAIT and its K leave the context, the piano notes stay
+    const auto pianoBefore = rig.engine.tokens().size();
+    rig.engine.noteOn(55, 65, 80);
+    rig.engine.step(55);
+    EXPECT_EQ(rig.engine.stats().waitsDropped, 1);
+    EXPECT_FALSE(rig.engine.hasPendingWait());
+    EXPECT_EQ(waitTokens(), 0);
+    EXPECT_EQ(rig.engine.tokens().size(), pianoBefore - 2); // WAIT + K gone (the new group is not written yet)
+}

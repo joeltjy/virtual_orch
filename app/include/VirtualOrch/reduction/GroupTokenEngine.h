@@ -211,6 +211,32 @@ public:
          * at once (it shows the window closed empty).
          */
         int32_t expiryGraceCs = 0;
+        /**
+         * How long a piano group stays open for more notes of its onset (cs from its first note; kMergeCs = the
+         * training merge). Nothing is drawn while it is open. Shorter: the WAIT after a piano onset is drawn sooner,
+         * but a note arriving after the close starts its own onset (a rolled chord splits). Nov 30 2026.
+         */
+        int32_t groupCloseCs = kMergeCs;
+        /**
+         * With groupCloseCs < kMergeCs (the speculative WAIT, Nov 30 2026): a piano note within kMergeCs of a closed
+         * group's first note still belongs to that onset, as the training merge has it. What was drawn since the
+         * close (a WAIT, its K, notes that have not started) is rolled back, the note joins the group with its onset
+         * snapped to the group's, and the group is written again, so the context is the one a kMergeCs close gives
+         * and the model draws again from it. When something drawn since has already started, only what follows it
+         * is rolled back and the note is written after it, still at the group's onset.
+         */
+        bool mergeLateNotes = false;
+        /** A fired group's close (cs from its first note; -1 = groupCloseCs): after a fire, the next WAIT can be drawn
+         * this soon. With mergeLateNotes, a note of the onset after it still joins (up to kMergeCs). Nov 30 2026. */
+        int32_t firedGroupCloseCs = -1;
+        /**
+         * A pending WAIT the piano plays through is dropped (Nov 30 2026): once the piano has played dropWaitOnsets
+         * distinct onsets before its window (keys within kMergeCs are one onset) AND dropWaitAfterCs have passed since
+         * its reference, the WAIT and its K are removed (as if never drawn; the piano notes stay) and model 2 draws
+         * again. 0 = off.
+         */
+        int32_t dropWaitOnsets = 0;
+        int32_t dropWaitAfterCs = 50;
         float otherTemperature = 0.5f; // duration / pitch / velocity
         float minP = 0.25f;            // duration / pitch / velocity (0 = off)
         float topP = 0.98f;
@@ -422,6 +448,8 @@ public:
         int earlyPiano = 0;
         int waitSnaps = 0; // fired on another of the top-K WAIT lengths (the WAIT rewritten)
         int cutNotes = 0;         // generated notes cut by an earlier piano onset
+        int lateMerges = 0;       // mergeLateNotes: late notes merged into a closed group's onset
+        int waitsDropped = 0;     // dropWaitOnsets: WAITs the piano played through, dropped
         int anticipated = 0;      // fires scored against an anticipation
         int antTop1 = 0;
         int antTop5 = 0;
@@ -568,6 +596,39 @@ public:
     [[nodiscard]] auto lastPrecomputeTrace() const -> const PrecomputeTrace & { return precomputeTrace; }
     /** Incremented whenever lastPrecomputeTrace() changes. */
     [[nodiscard]] auto precomputeTraceCount() const -> int { return precomputeTraceSeq; }
+    /** What one engine step did (the RT_WAIT_LAG breakdown). */
+    enum class StepKind : uint8_t { Idle, GroupOpen, Input, Fire, Close, Precompute, Draw, Absorb };
+    static constexpr int kStepKinds = 8;
+    static constexpr std::array<const char *, kStepKinds> kStepKindNames{"idle", "group_open", "input", "fire",
+                                                                          "close", "precompute", "draw", "absorb"};
+    /**
+     * Where the time between a WAIT's reference onset and its draw went (Nov 30 2026, the RT_WAIT_LAG record): set at
+     * every WAIT drawn. Wall times end at the WAIT draw's start (drawEvent); the interval starts at the reference
+     * onset's first key landing (a piano onset), else at the step that moved the clock to it.
+     */
+    struct WaitLagTrace {
+        int32_t refCs = 0, nowCs = 0, d = 0, k = 1;
+        bool chain = false;
+        std::string ref;            // "fire" (a fired WAIT's piano onset), "piano" (a piano group closed), "orch" (other)
+        int pianoNotes = 0;         // piano keys that arrived at the reference onset (within the merge window)
+        double keyMs = -1;          // the first key's landing -> the draw's start (-1: no key / unknown)
+        double seenMs = -1;         // this engine first took that key (applyInput) -> the draw's start
+        double setMs = -1;          // the step that moved the clock to the reference -> the draw's start
+        bool setInSameStep = false; // the clock moved in the draw's own step
+        int steps = 0;              // this engine's earlier steps in the interval
+        std::array<double, kStepKinds> kindMs{};
+        std::array<int, kStepKinds> kindSteps{};
+        double outsideMs = 0;       // the interval outside this engine's steps (the RT loop, model 1, outputs, naps)
+        double sameStepMs = 0;      // the draw's own step before drawEvent (input, a group closed)
+        double drawMs = 0;          // drawEvent until the WAIT and its COUNT are drawn
+        double onsetLogitsMs = 0, countLogitsMs = 0;
+        int cacheCalls = 0, cacheRollbacks = 0, cacheRebuilds = 0;
+        int64_t fedBefore = 0, tokens = 0, committed = 0;
+        int64_t fromUs = 0, drawStartUs = 0; // the interval (steady-clock us), for the RT loop's own split
+    };
+    [[nodiscard]] auto lastWaitLagTrace() const -> const WaitLagTrace & { return waitLagTrace; }
+    /** Incremented at every WAIT drawn (lastWaitLagTrace()). */
+    [[nodiscard]] auto waitLagTraceCount() const -> int { return waitLagTraceSeq; }
     std::string lastError;
     /** Record every draw (p, p_model, top 10) for the operation log: OutNote::draws, lastWaitDraws(). */
     bool logDraws = false;
@@ -628,6 +689,8 @@ private:
         bool anyOnset = false; // lateAnyOnset (Nov 29 2026): after a LATE, the next piano onset fires, whatever d ...
         int32_t anyOnsetHi = INT32_MAX / 4; // ... up to this (the close + maxLateCs)
         int32_t floorLo = INT32_MIN; // the window starts no earlier than this
+        int earlyOnsets = 0;                 // dropWaitOnsets: distinct piano onsets before the window so far
+        int32_t lastEarlyCs = INT32_MIN / 4; // ... the last one counted
         [[nodiscard]] auto lowest() const -> int32_t {
             int32_t m = d;
             for (const int32_t a: alts)
@@ -711,6 +774,32 @@ private:
     };
     PrecomputeTrace precomputeTrace;
     int precomputeTraceSeq = 0;
+    // RT_WAIT_LAG
+    struct StepRecord {
+        int64_t startUs = 0;
+        double ms = 0;
+        int32_t nowCs = 0;
+        StepKind kind = StepKind::Idle;
+    };
+    struct PianoArrival {
+        int32_t onsetCs = 0;
+        int64_t landedUs = -1; // the earliest key landing at this onset (-1: unknown)
+        int64_t seenUs = 0;    // when this engine first took one of its keys
+        int notes = 0;
+    };
+    std::vector<StepRecord> stepRing; // the recent steps, oldest first (capped)
+    std::vector<PianoArrival> pianoArrivals; // recent onsets, oldest first (capped)
+    int64_t stepStartUs = 0;   // the current step's start
+    int32_t stepClockBefore = INT32_MIN;
+    int64_t clockSetUs = 0;    // the step that last moved cur.clockCs (its end; its start when it is the current step)
+    int32_t lastFireOnsetCs = INT32_MIN, lastGroupOnsetCs = INT32_MIN;
+    WaitLagTrace waitLagTrace;
+    int waitLagTraceSeq = 0;
+    auto endStep(StepKind kind) -> void;
+    auto stepBody(int32_t stepNowCs, StepKind &kind) -> std::vector<OutNote>;
+    auto notePianoArrival(const PianoNote &n) -> void;
+    auto recordWaitLag(int64_t drawStartUs, int callsBefore, int rollbacksBefore, int rebuildsBefore, int64_t fedBefore,
+                       double onsetLogitsMs, double countLogitsMs, int32_t d, int32_t k, bool chain) -> void;
     /** pre.reset(), recording an unfinished precompute's trace first (abandoned). */
     auto dropPrecompute() -> void;
 
@@ -848,6 +937,20 @@ private:
     bool started = false;
     std::optional<Pending> pending;
     std::optional<OpenGroup> group;
+    /** The last group closed (mergeLateNotes): the group as it was, and where its piano notes start / end in items. */
+    struct ClosedGroup {
+        OpenGroup g;
+        size_t startIdx = 0;
+        size_t endIdx = 0;
+        bool partial = false; // a late note was written after a playing note: no rewrite of the group any more
+    };
+    std::optional<ClosedGroup> closedGroup;
+    /** When an open group closes (cs after its first note): firedGroupCloseCs for a fired group, else groupCloseCs. */
+    [[nodiscard]] auto closeAfterCs(const OpenGroup &g) const -> int32_t {
+        return g.fired && cfg.firedGroupCloseCs >= 0 ? cfg.firedGroupCloseCs : cfg.groupCloseCs;
+    }
+    /** A late note of closedGroup's onset (mergeLateNotes). */
+    auto mergeLateNote(const PianoNote &n) -> std::vector<OutNote>;
     std::vector<PianoNote> inbox;                       // arrived, not yet applied
     std::vector<std::array<int32_t, 3>> offs;           // (onset, pitch, duration)
     std::vector<std::pair<int32_t, int32_t>> keysDown;  // (onset, pitch) of the piano keys down now (kSplitChordCs)

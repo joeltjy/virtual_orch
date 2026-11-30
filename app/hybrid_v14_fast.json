@@ -15,5 +15,13 @@
   "durationTemperature": 1.0,
   "durationMinP": 0.0,
   "waitCeiling": 0.8,
+  "model2MaxWaitMs": 1000,
+  "model2DropWaitOnsets": 5,
+  "model2DropWaitMs": 500,
+  "firedGroupCloseMs": 30,
+  "pianoLateMerge": true,
+  "waitMinBaseMs": 50,
+  "waitMinPerNoteMs": 50,
+  "settingsNov30": "Model 2 (Nov 30 2026): longest WAIT 1 s (model2MaxWaitMs); a WAIT the piano plays through is dropped after max(500 ms, 5 distinct onsets) (model2DropWait*); after a fire the piano group closes at 30 ms so the next WAIT is drawn sooner, and a later note of that onset (up to 50 ms) rolls back what was drawn and joins it (firedGroupCloseMs, pianoLateMerge); WAIT minimum 50 ms + 50 ms x the chord's notes (waitMin*). Plain piano groups still close at 50 ms. On every switch between model 1 and model 2 the app sends CC17 (127: model 2, 0: model 1) on the orchestra channels.",
   "notes": "Hybrid v1.4 fast: as hybrid_v14, but model 2 is the fp16 re-export of rt_simultaneous_chordal (rt_simultaneous_chordal_fp16_reexport.onnx: the same weights in fp16, rebuilt in torch by rt_simultaneous_latest_fp16_reexport.py with a leaner graph, fp32 softmax and q scaled before q.k; logits within 0.22 of the original; see rt_simultaneous_chordal_fp16_reexport.md). Model 1 unchanged. Otherwise: Hybrid v1.4 (2026-11-26): the v1.4 group-token models (orchestration docs/model_specs/v14_group_tokens.txt). Model 1 = m1_v4 (rt_continuation_chordal.onnx = ovn_m1v4_d3 best step 500 on data v3, 2026-11-27; vocab 12096) while the piano is silent; model 2 = m2_v4 (rt_simultaneous_chordal.onnx = ovn_m2v4_d3 best step 500 on data v3; vocab 12239) while it plays; v1.2's switching rules. A group of orchestra notes is [onset][dur][BASS][SHAPE x N][vel]; the WAIT block is [SDUR][BASS][SHAPE x N][SVEL] (or [SDUR][PITCH][SVEL] when k = 1). Groups go to the OT / playback as one chord token, decoded there with voicing_bank_v4.json (in virtual_orch_models). Model 2 draws nothing for the first startDelayMs. Durations of both models at durationTemperature 1.0 / durationMinP 0 (not otherTemperature 0.5 / minP 0.25: those collapse the durations to 10 cs); model 2's WAIT share capped at waitCeiling 0.8 at the onset step (m2v4_d3 WAITs ~90% on dense piano; orchestration decisions_112726.txt)."
 }

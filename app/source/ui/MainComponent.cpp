@@ -118,13 +118,13 @@ MainComponent::MainComponent(AppSession &sessionIn) : session(sessionIn) {
         savePresetButton.setEnabled(false);
     };
     presetList.setSelectedId(1, juce::dontSendNotification);
-    // Default preset: version1.1_fast (Hybrid v1.1 with the fp16 simultaneous model + IodPretrained with
-    // ot_robust), loaded once the window exists, through the same path as picking it in the list.
+    // Default preset: version1.4_small (Hybrid v1.4 with the small fp16 model 2, Nov 30 2026), loaded once the
+    // window exists, through the same path as picking it in the list.
     juce::MessageManager::callAsync([safe = juce::Component::SafePointer<MainComponent>(this)] {
         if (safe == nullptr)
             return;
         for (int i = 0; i < safe->presetList.getNumItems(); ++i)
-            if (safe->presetList.getItemText(i) == "version1.1_fast") {
+            if (safe->presetList.getItemText(i) == "version1.4_small") {
                 safe->presetList.setSelectedId(safe->presetList.getItemId(i), juce::sendNotification);
                 break;
             }
@@ -1505,6 +1505,19 @@ void MainComponent::updateModel(const bool loadDefaultPreset) {
                 hy.setPrecompute(static_cast<bool>(parsedJson.getProperty("precompute", true)));
                 hy.setMinWaitCs(static_cast<int32_t>(parsedJson.getProperty("minWaitCs", 0)));
                 hy.setShortWaitRedraw(static_cast<bool>(parsedJson.getProperty("shortWaitRedraw", false)));
+                // how long model 2 keeps a piano group open (default 50 ms = the training merge), Nov 30 2026
+                // model 2's longest WAIT (0 = the vocabulary's 3 s; v1.4 presets: 1000 ms), Nov 30 2026
+                hy.setMaxWaitCs(static_cast<int32_t>(parsedJson.getProperty("model2MaxWaitMs", 0)) / 10);
+                hy.setPianoGroupCloseCs(static_cast<int32_t>(parsedJson.getProperty("pianoGroupCloseMs", 50)) / 10);
+                hy.setPianoLateMerge(static_cast<bool>(parsedJson.getProperty("pianoLateMerge", false)));
+                {
+                    const int firedMs = static_cast<int>(parsedJson.getProperty("firedGroupCloseMs", -1));
+                    hy.setFiredGroupCloseCs(firedMs < 0 ? -1 : firedMs / 10);
+                    hy.setDropWait(static_cast<int>(parsedJson.getProperty("model2DropWaitOnsets", 0)),
+                                   static_cast<int>(parsedJson.getProperty("model2DropWaitMs", 500)) / 10);
+                    hy.setWaitMinimum(static_cast<int>(parsedJson.getProperty("waitMinBaseMs", 40)) / 10,
+                                      static_cast<int>(parsedJson.getProperty("waitMinPerNoteMs", 40)) / 10);
+                }
                 // model 2's start delay (default 3000 ms)
                 hy.setStartDelayMs(static_cast<int32_t>(parsedJson.getProperty("startDelayMs", 3000)));
                 // duration sampling of both models (-1 = the engine's otherTemperature / minP) and model 2's WAIT cap

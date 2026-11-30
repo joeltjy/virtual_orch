@@ -127,6 +127,22 @@ public:
     auto setWaitCeiling(float c) -> void { waitCeiling.store(c); }
     /** Model 2's longest WAIT (cs; 0 = the vocabulary's 3 s): Settings::maxWaitCs. */
     auto setMaxWaitCs(int32_t cs) -> void { maxWaitCs.store(cs); }
+    /** How long model 2 keeps a piano group open (cs; Settings::groupCloseCs, default the 5 cs training merge). */
+    auto setPianoGroupCloseCs(int32_t cs) -> void { pianoGroupCloseCs.store(std::clamp(cs, 0, GroupTokenEngine::kMergeCs)); }
+    /** The speculative WAIT: with an early close, a late note of the onset rolls back and joins it (Settings::mergeLateNotes). */
+    auto setPianoLateMerge(bool on) -> void { pianoLateMerge.store(on); }
+    /** Model 2: a fired group's close (cs; -1 = the group close), Settings::firedGroupCloseCs. */
+    auto setFiredGroupCloseCs(int32_t cs) -> void { firedGroupCloseCs.store(cs < 0 ? -1 : std::min(cs, GroupTokenEngine::kMergeCs)); }
+    /** Model 2's WAIT minimum: base + perNote x the chord's notes (cs; default 4 + 4), Settings::waitMinBaseCs / waitMinPerNoteCs. */
+    /** Model 2 drops a WAIT the piano plays through: after `onsets` distinct onsets and `afterCs` (0 = off). */
+    auto setDropWait(int32_t onsets, int32_t afterCs) -> void {
+        dropWaitOnsets.store(std::max(0, onsets));
+        dropWaitAfterCs.store(std::max(0, afterCs));
+    }
+    auto setWaitMinimum(int32_t baseCs, int32_t perNoteCs) -> void {
+        waitMinBaseCs.store(std::max(0, baseCs));
+        waitMinPerNoteCs.store(std::max(0, perNoteCs));
+    }
     /** Model 2's start delay (ms; 0 = none): GroupTokenEngine::Settings::startDelayCs. */
     auto setStartDelayMs(int32_t ms) -> void { startDelayMs.store(ms); }
     /** Model 1 draws nothing for the first ms of a performance (0 = none); the piano still goes into its context.
@@ -235,6 +251,13 @@ private:
     std::atomic<float> durationMinP{-1.0f};
     std::atomic<float> waitCeiling{0.0f};
     std::atomic<int32_t> maxWaitCs{0};
+    std::atomic<int32_t> pianoGroupCloseCs{GroupTokenEngine::kMergeCs};
+    std::atomic<bool> pianoLateMerge{false};
+    std::atomic<int32_t> firedGroupCloseCs{-1};
+    std::atomic<int32_t> dropWaitOnsets{0};
+    std::atomic<int32_t> dropWaitAfterCs{50};
+    std::atomic<int32_t> waitMinBaseCs{4};
+    std::atomic<int32_t> waitMinPerNoteCs{4};
     std::atomic<int32_t> startDelayMs{0};
     std::atomic<int32_t> silentStartDelayMs{0};
     std::atomic<bool> decodeGroupsAtRt{true};
@@ -244,11 +267,20 @@ private:
         int loops = 0, outputNotes = 0;
     };
     PrecomputeLoopSplit precomputeSplit;
+    /** One RT loop's parts (RT_WAIT_LAG: the time outside model 2's steps). */
+    struct LoopRecord {
+        int64_t startUs = 0;
+        double pre = 0, drain = 0, hybrid = 0, ticks = 0, m1 = 0, m2 = 0, outputs = 0, gen = 0, nap = 0, total = 0;
+    };
+    std::vector<LoopRecord> loopRing; // the recent loops, oldest first (capped)
+    LoopRecord thisLoop;              // the current loop, so far
     double genStepMs = 0, genAbsorbMs = 0, genOutputMs = 0; // the last generate()'s parts
     int genOutputNotes = 0;
     int precomputeTraceSeen = 0;
+    int waitLagTraceSeen = 0;
     bool wasPrecomputing = false;
     auto emitPrecomputeTrace() -> void;
+    auto emitWaitLagTrace() -> void; // RT_WAIT_LAG: where the time from a WAIT's reference onset to its draw went
     int32_t startedAtCs = 0;
     std::atomic<bool> shortWaitRedraw{false};
     std::atomic<bool> chordModel{true}; // v1.2: always the chord-token model 2 (tests may switch it off)

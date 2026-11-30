@@ -534,6 +534,17 @@ auto AppSession::bindActiveMusicBackend() -> void {
     reduction.voiceSeparation = voiceSeparation.isLoaded() ? &voiceSeparation : nullptr;
 
     outputPlayback.reductionOutputQueue = &reduction.outputTokenQueue;
+    // CC17 on every model switch of a hybrid (OutputPlayback::kModelSwitchCc)
+    if (&reduction == &reductionTransformerHybridGroup)
+        outputPlayback.setSimultaneousModelActive([this] { return ! reductionTransformerHybridGroup.usesSilentModel(); });
+    else if (&reduction == &reductionTransformerHybridChord)
+        outputPlayback.setSimultaneousModelActive([this] { return ! reductionTransformerHybridChord.usesSilentModel(); });
+    else if (&reduction == &reductionTransformerHybridEvent)
+        outputPlayback.setSimultaneousModelActive([this] { return ! reductionTransformerHybridEvent.usesSilentModel(); });
+    else if (&reduction == &reductionTransformerHybridIW)
+        outputPlayback.setSimultaneousModelActive([this] { return ! reductionTransformerHybridIW.usesSilentModel(); });
+    else
+        outputPlayback.setSimultaneousModelActive(nullptr);
 
     rebuildInputFilter();
 }

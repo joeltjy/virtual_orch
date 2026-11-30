@@ -48,6 +48,12 @@ auto argmaxIn(const float *logits, int32_t lo, int32_t hi, int32_t step) -> int3
 
 } // namespace
 
+namespace {
+auto steadyUs() -> int64_t {
+    return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+} // namespace
+
 auto GroupTokenEngine::q5(int32_t d) -> int32_t {
     const int32_t q = 5 * static_cast<int32_t>(std::lround(static_cast<double>(d) / 5.0));
     return std::clamp(q, 5, 995);
@@ -100,6 +106,11 @@ auto GroupTokenEngine::reset(int32_t startCs) -> void {
     rng.seed(cfg.seed);
     if (cache != nullptr)
         cache->reset();
+    stepRing.clear();
+    pianoArrivals.clear();
+    closedGroup.reset();
+    lastFireOnsetCs = lastGroupOnsetCs = INT32_MIN;
+    clockSetUs = 0;
 }
 
 auto GroupTokenEngine::noteOn(int32_t onsetCs, int32_t pitch, int32_t velocity, int64_t landedUs) -> void {
@@ -989,9 +1000,19 @@ auto GroupTokenEngine::applyInput() -> std::vector<OutNote> {
     inbox.clear();
     // (notes of a new group that arrive while a fire's stack is decoded are kept in the inbox)
     std::stable_sort(arrived.begin(), arrived.end(), [](const auto &a, const auto &b) { return a.onsetCs < b.onsetCs; });
+    for (const auto &n: arrived)
+        notePianoArrival(n); // RT_WAIT_LAG (a note kept in the inbox below counts once)
     for (const auto &n: arrived) {
-        if (group.has_value() && n.onsetCs - group->headCs <= kMergeCs) {
+        // an open group takes the onset's notes: within the close time, or (mergeLateNotes) the training merge, e.g. while
+        // a fired block is still decoded and the group cannot close yet
+        if (group.has_value() && n.onsetCs - group->headCs <= (cfg.mergeLateNotes && ! cfg.continuation ? kMergeCs : closeAfterCs(*group))) {
             group->notes.push_back(n);
+            continue;
+        }
+        if (! group.has_value() && ! fireLeft.has_value() && closedGroup.has_value() && n.onsetCs >= closedGroup->g.headCs
+            && n.onsetCs - closedGroup->g.headCs <= kMergeCs) {
+            auto m = mergeLateNote(n); // the training merge: still the closed group's onset
+            out.insert(out.end(), m.begin(), m.end());
             continue;
         }
         if (group.has_value() && group->firePending) {
@@ -1018,6 +1039,7 @@ auto GroupTokenEngine::applyInput() -> std::vector<OutNote> {
 
 auto GroupTokenEngine::onGroupHead(const PianoNote &head) -> std::vector<OutNote> {
     std::vector<OutNote> out;
+    closedGroup.reset(); // a new onset: the last group takes no more notes
     cutFuture(head.onsetCs);
     if (pending.has_value() && head.onsetCs > pending->hi(pending->provisional)) {
         auto e = expire(head.onsetCs); // its window closed before this onset
@@ -1032,6 +1054,30 @@ auto GroupTokenEngine::onGroupHead(const PianoNote &head) -> std::vector<OutNote
             event("early", head.onsetCs, head.pitch, pending->lo(),
                   head.onsetCs < pending->lo() ? "piano before the WAIT window: ordinary input"
                                                : "piano between the likely WAIT lengths: ordinary input");
+            if (cfg.dropWaitOnsets > 0 && head.onsetCs < pending->lo()) {
+                if (head.onsetCs - pending->lastEarlyCs > kMergeCs) { // keys within 5 cs: one onset
+                    ++pending->earlyOnsets;
+                    pending->lastEarlyCs = head.onsetCs;
+                }
+                if (pending->earlyOnsets >= cfg.dropWaitOnsets && head.onsetCs - pending->refCs >= cfg.dropWaitAfterCs) {
+                    // the piano played through it: the WAIT and its K go (the piano notes written since stay), and
+                    // model 2 draws again once this onset's group closes
+                    const size_t from = pending->waitItem;
+                    size_t to = from;
+                    while (to < items.size() && (items[to].kind == Kind::Wait || items[to].kind == Kind::Count))
+                        ++to;
+                    event("dropwait", head.onsetCs, pending->d, pending->earlyOnsets,
+                          "WAIT " + std::to_string(pending->d) + " from " + std::to_string(pending->refCs) + " dropped after "
+                              + std::to_string(pending->earlyOnsets) + " piano onsets / "
+                              + std::to_string(head.onsetCs - pending->refCs) + " cs");
+                    items.erase(items.begin() + static_cast<std::ptrdiff_t>(from), items.begin() + static_cast<std::ptrdiff_t>(to));
+                    before.erase(before.begin() + static_cast<std::ptrdiff_t>(from), before.begin() + static_cast<std::ptrdiff_t>(to));
+                    pending.reset();
+                    dropPrecompute();
+                    ++st.waitsDropped;
+                    return out;
+                }
+            }
         } else {
             if (*length != pending->d) {
                 // one of the model's most likely lengths: the WAIT is rewritten to it, then fires
@@ -1057,10 +1103,18 @@ auto GroupTokenEngine::closeGroup() -> std::vector<OutNote> {
     std::vector<OutNote> out;
     if (! group.has_value())
         return out;
+    const int32_t closedAfter = closeAfterCs(*group);
     auto g = std::move(*group);
     group.reset();
     ++st.pianoGroups;
+    const bool keep = cfg.mergeLateNotes && ! cfg.continuation && closedAfter < kMergeCs; // simultaneous only
+    closedGroup.reset();
+    const auto remember = [&](size_t start) {
+        if (keep)
+            closedGroup = ClosedGroup{g, start, items.size()};
+    };
     if (g.fired) {
+        const size_t start = items.size();
         // the fired piano notes and the stack are written; the rest of the chord follows them
         std::vector<PianoNote> rest(g.notes.begin() + static_cast<std::ptrdiff_t>(std::min(g.written, g.notes.size())),
                                     g.notes.end());
@@ -1078,6 +1132,7 @@ auto GroupTokenEngine::closeGroup() -> std::vector<OutNote> {
                 }
         }
         event("piano", g.headCs, static_cast<int32_t>(g.notes.size()), 1, "rest of the fired chord");
+        remember(start);
         return out;
     }
     std::vector<PianoNote> notes = g.notes;
@@ -1088,9 +1143,13 @@ auto GroupTokenEngine::closeGroup() -> std::vector<OutNote> {
     }
     // Notes kept after this onset (Edit / Accompaniment, or the other model's) are written after it.
     const auto later = takeAfter(g.headCs);
+    const size_t start = items.size();
     writePianoNotes(notes);
+    if (later.empty())
+        remember(start); // (notes kept after the onset: no late merge)
     cur.clockCs = std::max(cur.clockCs, g.headCs);
     cur.floorCs = std::max(cur.floorCs, g.headCs);
+    lastGroupOnsetCs = g.headCs;
     // model 2: nothing within 5 cs after a piano onset; model 1 and the chord-token model 2 (B3f 1g: joint onsets
     // without a WAIT are in its training data): the orchestra may share it
     // chord mode: a single piano note's onset may be shared (training: orchestra quads after the FIRST piano quad of a
@@ -1108,6 +1167,69 @@ auto GroupTokenEngine::closeGroup() -> std::vector<OutNote> {
     event("piano", g.headCs, static_cast<int32_t>(notes.size()));
     // A pending WAIT's anticipation is NOT restarted by this (early) piano group: live, restarting on every
     // group of a dense passage never lets it finish; branches from a slightly older context still serve.
+    return out;
+}
+
+auto GroupTokenEngine::mergeLateNote(const PianoNote &n) -> std::vector<OutNote> {
+    std::vector<OutNote> out;
+    auto c = std::move(*closedGroup);
+    closedGroup.reset();
+    // the oldest item from which everything can go: the WAIT family and generated notes that have not started
+    size_t r = items.size();
+    while (r > c.endIdx) {
+        const auto &it = items[r - 1];
+        const bool generated = it.kind == Kind::Orch || it.kind == Kind::Chord;
+        if (isEvent(it.kind) && ! (generated && it.onsetCs > nowCs))
+            break;
+        --r;
+    }
+    const bool full = ! c.partial && r <= c.endIdx;
+    const size_t cutAt = full ? c.startIdx : r;
+    // generated notes that go: cancelled downstream (as cutFuture)
+    int cut = 0;
+    int32_t cutFrom = INT32_MAX;
+    for (size_t i = cutAt; i < items.size(); ++i)
+        if (items[i].kind == Kind::Orch || items[i].kind == Kind::Chord) {
+            ++cut;
+            cutFrom = std::min(cutFrom, items[i].onsetCs);
+        }
+    if (cut > 0) {
+        cancelFrom = std::min(cancelFrom, cutFrom);
+        for (auto &f: freeLine)
+            f.cut = f.cut || f.onsetCs >= cutFrom;
+        st.cutNotes += cut;
+        st.orchestraNotes -= cut;
+        cfg.minOnsetCs = std::min(cfg.minOnsetCs, nowCs);
+    }
+    const bool hadWait = pending.has_value() && pending->waitItem >= cutAt;
+    truncateTo(cutAt);
+    ++st.lateMerges;
+    const std::string what = std::string(full ? "group rewritten" : "written after a note already playing")
+                             + (hadWait ? ", WAIT rolled back" : "") + (cut > 0 ? ", " + std::to_string(cut) + " notes cut" : "");
+    event("merge", c.g.headCs, n.pitch, n.onsetCs - c.g.headCs, what);
+    if (full) {
+        // the group again, with the note: written as a kMergeCs close writes it (onsets snapped, pitch order)
+        c.g.notes.push_back(n);
+        group = std::move(c.g);
+        auto closed = closeGroup(); // remembers it again: a later note of the onset may still come
+        out.insert(out.end(), closed.begin(), closed.end());
+        return out;
+    }
+    PianoNote m = n;
+    if (m.durationCs >= 0)
+        m.durationCs = m.onsetCs + m.durationCs - c.g.headCs; // end time kept
+    m.onsetCs = c.g.headCs;                                    // snapped to the group's onset
+    writePianoNotes({m});
+    const int32_t head = c.g.headCs;
+    cur.clockCs = std::max(cur.clockCs, head);
+    cur.floorCs = std::max(cur.floorCs, head);
+    if (chordMode())
+        cur.exclHiCs = std::max(cur.exclHiCs, head); // 2+ notes at the onset: the next plain onset is later
+    cur.lastPianoCs = std::max(cur.lastPianoCs, head);
+    c.g.notes.push_back(n);
+    c.endIdx = items.size();
+    c.partial = true; // a further late note goes after this one
+    closedGroup = std::move(c);
     return out;
 }
 
@@ -1154,6 +1276,7 @@ auto GroupTokenEngine::fire(const PianoNote &head) -> std::vector<OutNote> {
                 ++ready;
 
     cur.clockCs = cur.floorCs = head.onsetCs;
+    lastFireOnsetCs = head.onsetCs;
     int32_t minPitch = isLine() ? cfg.bandLow : kPianoLow;
     for (int32_t j = 0; j < ready; ++j) {
         const auto &[dur, pitch, vel] = branch->notes[static_cast<size_t>(j)];
@@ -1485,6 +1608,13 @@ auto GroupTokenEngine::noteAt(int32_t onsetCs) -> std::vector<OutNote> {
 auto GroupTokenEngine::drawEvent() -> std::vector<OutNote> {
     std::vector<OutNote> out;
     drawLog.clear();
+    // RT_WAIT_LAG: the draw's start and the cache's counters
+    const int64_t drawStartUs = steadyUs();
+    const int lagCalls = cache != nullptr ? cache->backendCalls() : 0;
+    const int lagRollbacks = cache != nullptr ? cache->rollbacks() : 0;
+    const int lagRebuilds = cache != nullptr ? cache->rebuilds() : 0;
+    const int64_t lagFed = cache != nullptr ? static_cast<int64_t>(cache->committedFed()) : 0;
+    double countLogitsMs = 0;
     const bool line = isLine();
     int32_t lo = 0;
     if (line)
@@ -1534,6 +1664,7 @@ auto GroupTokenEngine::drawEvent() -> std::vector<OutNote> {
     }
     const auto toks = tokens();
     const auto *logits = logitsFor(toks);
+    const double onsetLogitsMs = static_cast<double>(steadyUs() - drawStartUs) / 1000.0;
     if (logits == nullptr)
         return out;
     const auto *ownLogits = logits; // the model's own, before any bias (the CD levers' floor)
@@ -1718,7 +1849,9 @@ auto GroupTokenEngine::drawEvent() -> std::vector<OutNote> {
             // [K k,+1]: the chain repeats its K; otherwise drawn, with the leftover (+1) masked under its 12 cs floor
             int32_t c = cur.chainK;
             if (c == 0) {
+                const int64_t kT0 = steadyUs();
                 const auto *lc = logitsFor(tokens());
+                countLogitsMs = static_cast<double>(steadyUs() - kT0) / 1000.0;
                 if (lc == nullptr)
                     return out;
                 // the K tokens this WAIT allows: the leftover under its 12 cs floor, and the per-note minimum
@@ -1747,7 +1880,9 @@ auto GroupTokenEngine::drawEvent() -> std::vector<OutNote> {
             alts.erase(std::remove_if(alts.begin(), alts.end(), [floor](int32_t a) { return a < floor; }), alts.end());
         } else {
             auto desired = tokens();
+            const int64_t kT0 = steadyUs();
             const auto *lc = logitsFor(desired);
+            countLogitsMs = static_cast<double>(steadyUs() - kT0) / 1000.0;
             if (lc == nullptr)
                 return out;
             const int32_t c = pick(*lc, {{kCount0, kExpired}}, cfg.onsetTemperature, 0.0f);
@@ -1770,6 +1905,8 @@ auto GroupTokenEngine::drawEvent() -> std::vector<OutNote> {
             ++st.waitsGe10;
         waitDraws = std::move(drawLog);
         drawLog.clear();
+        recordWaitLag(drawStartUs, lagCalls, lagRollbacks, lagRebuilds, lagFed, onsetLogitsMs, countLogitsMs, d, k,
+                      chain);
         event("wait", cur.clockCs, d, k, topText);
         startPrecompute();
         return out;
@@ -2140,6 +2277,7 @@ auto GroupTokenEngine::fireChord() -> std::vector<OutNote> {
         event("branches", head.onsetCs, head.pitch, static_cast<int32_t>(pre->branches.size()), text);
     }
     cur.clockCs = cur.floorCs = head.onsetCs;
+    lastFireOnsetCs = head.onsetCs;
     fireNotesOut = 0;
     firePlaced = 0;
     std::string names;
@@ -2904,10 +3042,16 @@ auto GroupTokenEngine::absorb(int32_t stepNowCs) -> void {
     nowCs = stepNowCs;
     if (! started)
         return;
+    stepStartUs = steadyUs();
+    stepClockBefore = cur.clockCs;
+    struct End {
+        GroupTokenEngine &e;
+        ~End() { e.endStep(StepKind::Absorb); }
+    } const end{*this};
     applyInput();
     applyMirrored();
     commitLongHolds();
-    if (group.has_value() && nowCs >= group->headCs + kMergeCs)
+    if (group.has_value() && nowCs >= group->headCs + closeAfterCs(*group))
         closeGroup();
     maybeShrinkContext();
     if (cancelFrom != INT32_MAX)
@@ -2917,7 +3061,90 @@ auto GroupTokenEngine::absorb(int32_t stepNowCs) -> void {
 
 // ---------------------------------------------------------------- main step
 
+auto GroupTokenEngine::endStep(StepKind kind) -> void {
+    const int64_t end = steadyUs();
+    if (cur.clockCs != stepClockBefore)
+        clockSetUs = end;
+    stepRing.push_back({stepStartUs, static_cast<double>(end - stepStartUs) / 1000.0, nowCs, kind});
+    if (stepRing.size() > 1024)
+        stepRing.erase(stepRing.begin(), stepRing.begin() + 256);
+}
+
+auto GroupTokenEngine::notePianoArrival(const PianoNote &n) -> void {
+    for (auto it = pianoArrivals.rbegin(); it != pianoArrivals.rend(); ++it)
+        if (n.onsetCs >= it->onsetCs && n.onsetCs - it->onsetCs <= (cfg.mergeLateNotes ? kMergeCs : cfg.groupCloseCs)) {
+            ++it->notes;
+            if (n.landedUs >= 0 && (it->landedUs < 0 || n.landedUs < it->landedUs))
+                it->landedUs = n.landedUs;
+            return;
+        }
+    pianoArrivals.push_back({n.onsetCs, n.landedUs, steadyUs(), 1});
+    if (pianoArrivals.size() > 64)
+        pianoArrivals.erase(pianoArrivals.begin(), pianoArrivals.begin() + 16);
+}
+
+auto GroupTokenEngine::recordWaitLag(int64_t drawStartUs, int callsBefore, int rollbacksBefore, int rebuildsBefore,
+                                     int64_t fedBefore, double onsetLogitsMs, double countLogitsMs, int32_t d, int32_t k,
+                                     bool chain) -> void {
+    WaitLagTrace t;
+    t.refCs = cur.clockCs;
+    t.nowCs = nowCs;
+    t.d = d;
+    t.k = k;
+    t.chain = chain;
+    t.ref = t.refCs == lastFireOnsetCs ? "fire" : t.refCs == lastGroupOnsetCs ? "piano" : "orch";
+    const auto ms = [&](int64_t from) { return static_cast<double>(drawStartUs - from) / 1000.0; };
+    const PianoArrival *arrival = nullptr;
+    for (const auto &a: pianoArrivals)
+        if (a.onsetCs == t.refCs)
+            arrival = &a;
+    if (arrival != nullptr) {
+        t.pianoNotes = arrival->notes;
+        if (arrival->landedUs >= 0)
+            t.keyMs = ms(arrival->landedUs);
+        t.seenMs = ms(arrival->seenUs);
+    }
+    t.setInSameStep = cur.clockCs != stepClockBefore;
+    t.setMs = ms(t.setInSameStep ? stepStartUs : clockSetUs);
+    const int64_t from = arrival != nullptr ? (arrival->landedUs >= 0 ? arrival->landedUs : arrival->seenUs)
+                                            : (t.setInSameStep ? stepStartUs : clockSetUs);
+    double inSteps = 0;
+    for (const auto &r: stepRing)
+        if (r.startUs >= from) {
+            ++t.steps;
+            t.kindMs[static_cast<size_t>(r.kind)] += r.ms;
+            ++t.kindSteps[static_cast<size_t>(r.kind)];
+            inSteps += r.ms;
+        }
+    t.sameStepMs = ms(stepStartUs);
+    t.outsideMs = std::max(0.0, ms(from) - inSteps - t.sameStepMs);
+    t.drawMs = static_cast<double>(steadyUs() - drawStartUs) / 1000.0;
+    t.onsetLogitsMs = onsetLogitsMs;
+    t.countLogitsMs = countLogitsMs;
+    if (cache != nullptr) {
+        t.cacheCalls = cache->backendCalls() - callsBefore;
+        t.cacheRollbacks = cache->rollbacks() - rollbacksBefore;
+        t.cacheRebuilds = cache->rebuilds() - rebuildsBefore;
+    }
+    t.fedBefore = fedBefore;
+    t.fromUs = from;
+    t.drawStartUs = drawStartUs;
+    t.tokens = static_cast<int64_t>(tokens().size());
+    t.committed = static_cast<int64_t>(committedLen());
+    waitLagTrace = std::move(t);
+    ++waitLagTraceSeq;
+}
+
 auto GroupTokenEngine::step(int32_t stepNowCs) -> std::vector<OutNote> {
+    stepStartUs = steadyUs();
+    stepClockBefore = cur.clockCs;
+    StepKind kind = StepKind::Idle;
+    auto out = stepBody(stepNowCs, kind);
+    endStep(kind);
+    return out;
+}
+
+auto GroupTokenEngine::stepBody(int32_t stepNowCs, StepKind &kind) -> std::vector<OutNote> {
     const auto stepT0 = std::chrono::steady_clock::now();
     nowCs = stepNowCs;
     std::vector<OutNote> out;
@@ -2926,9 +3153,14 @@ auto GroupTokenEngine::step(int32_t stepNowCs) -> std::vector<OutNote> {
     out = applyInput();
     applyMirrored();
     commitLongHolds();
-    if (fireLeft.has_value() && fireLeft->chord && out.empty())
+    if (! out.empty())
+        kind = StepKind::Input;
+    if (fireLeft.has_value() && fireLeft->chord && out.empty()) {
+        kind = StepKind::Fire;
         return markChord(fireChordStep()); // the chord block, then the leftover, of a fire or a give-up
+    }
     if (fireLeft.has_value() && out.empty()) {
+        kind = StepKind::Fire;
         // the next stacked note of a fire
         const auto t0 = std::chrono::steady_clock::now();
         drawLog.clear();
@@ -2957,12 +3189,15 @@ auto GroupTokenEngine::step(int32_t stepNowCs) -> std::vector<OutNote> {
         }
         return out;
     }
-    if (group.has_value() && ! fireLeft.has_value() && nowCs >= group->headCs + kMergeCs) {
+    if (group.has_value() && ! fireLeft.has_value() && nowCs >= group->headCs + closeAfterCs(*group)) {
         auto c = closeGroup();
         out.insert(out.end(), c.begin(), c.end());
+        if (kind == StepKind::Idle)
+            kind = StepKind::Close;
     }
     if (pending.has_value() && ! group.has_value()
         && nowCs > pending->hi(pending->provisional) + (pending->provisional ? 0 : cfg.expiryGraceCs)) {
+        kind = StepKind::Close;
         auto e = expire();
         out.insert(out.end(), e.begin(), e.end());
         if (fireLeft.has_value() && fireLeft->chord) {
@@ -2980,16 +3215,21 @@ auto GroupTokenEngine::step(int32_t stepNowCs) -> std::vector<OutNote> {
     if (pending.has_value()) {
         if (pre.has_value() && ! pre->complete && ! pre->failed) {
             pre->inputMs += msSince(stepT0); // this step's work before the call (the input, the mirrored notes)
+            kind = StepKind::Precompute;
             precomputeStep();
         }
         return out;
     }
-    if (group.has_value() || items.empty())
+    if (group.has_value() || items.empty()) {
+        if (group.has_value() && kind == StepKind::Idle)
+            kind = StepKind::GroupOpen;
         return out; // a piano group is still being collected / no context yet
+    }
     if (! isLine() && cur.clockCs > nowCs + cfg.drawAheadCs)
         return out; // far enough ahead
     if (cfg.startDelayCs > 0 && nowCs < startedAtCs + cfg.startDelayCs)
         return out; // the start delay: the piano only, nothing drawn yet
+    kind = StepKind::Draw;
     out = drawEvent();
     maybeShrinkContext();
     return out;

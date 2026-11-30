@@ -252,9 +252,28 @@ int main(int argc, char **argv) {
         hy.setShortWaitRedraw(static_cast<bool>(config.getProperty("shortWaitRedraw", false)));
         hy.setStartDelayMs(startDelay);
         hy.setSilentStartDelayMs(silentDelay);
-        // model 2's longest WAIT ("model2MaxWaitMs"; 0 = the vocabulary's 3 s), Nov 29 2026
-        hy.setMaxWaitCs(static_cast<int32_t>(settings.getProperty("model2MaxWaitMs", 0)) / 10);
-        std::printf("v1.4 model 2 longest WAIT: %d ms\n", static_cast<int>(settings.getProperty("model2MaxWaitMs", 0)));
+        // model 2's longest WAIT ("model2MaxWaitMs"; 0 = the vocabulary's 3 s), Nov 29 2026. Here and below: the viewer's
+        // settings, else the model JSON's (hybrid_v14*.json, as the app reads them), else the built-in default
+        hy.setMaxWaitCs(static_cast<int32_t>(settings.getProperty("model2MaxWaitMs", config.getProperty("model2MaxWaitMs", 0))) / 10);
+        std::printf("v1.4 model 2 longest WAIT: %d ms\n", static_cast<int>(settings.getProperty("model2MaxWaitMs", config.getProperty("model2MaxWaitMs", 0))));
+        // how long model 2 keeps a piano group open ("pianoGroupCloseMs", default 50 = the training merge), Nov 30 2026
+        hy.setPianoGroupCloseCs(static_cast<int32_t>(settings.getProperty("pianoGroupCloseMs", config.getProperty("pianoGroupCloseMs", 50))) / 10);
+        std::printf("v1.4 model 2 piano group close: %d ms\n", static_cast<int>(settings.getProperty("pianoGroupCloseMs", config.getProperty("pianoGroupCloseMs", 50))));
+        hy.setPianoLateMerge(static_cast<bool>(settings.getProperty("pianoLateMerge", config.getProperty("pianoLateMerge", false))));
+        {
+            const int firedMs = static_cast<int>(settings.getProperty("firedGroupCloseMs", config.getProperty("firedGroupCloseMs", -1)));
+            hy.setFiredGroupCloseCs(firedMs < 0 ? -1 : firedMs / 10);
+            const int baseMs = static_cast<int>(settings.getProperty("waitMinBaseMs", config.getProperty("waitMinBaseMs", 40)));
+            const int perNoteMs = static_cast<int>(settings.getProperty("waitMinPerNoteMs", config.getProperty("waitMinPerNoteMs", 40)));
+            hy.setWaitMinimum(baseMs / 10, perNoteMs / 10);
+            const int dropOnsets = static_cast<int>(settings.getProperty("model2DropWaitOnsets", config.getProperty("model2DropWaitOnsets", 0)));
+            const int dropMs = static_cast<int>(settings.getProperty("model2DropWaitMs", config.getProperty("model2DropWaitMs", 500)));
+            hy.setDropWait(dropOnsets, dropMs / 10);
+            std::printf("v1.4 model 2 drops a WAIT after %d onsets and %d ms (0 onsets = off)\n", dropOnsets, dropMs);
+            std::printf("v1.4 model 2 fired group close: %d ms; WAIT minimum %d + %d ms x notes\n", firedMs, baseMs, perNoteMs);
+        }
+        std::printf("v1.4 model 2 late notes merged into the closed group: %s\n",
+                    static_cast<bool>(settings.getProperty("pianoLateMerge", config.getProperty("pianoLateMerge", false))) ? "yes" : "no");
         hy.setDecodeGroupsAtRt(true); // for now: groups decoded at the RT, the OT gets their notes
         hy.setVoicingBank(nullptr);
         if (bank != juce::File())

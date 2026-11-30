@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <memory>
 #include <vector>
 
@@ -95,6 +96,18 @@ public:
      */
     std::function<std::vector<Token>()> getReductionOutputHistory;
 
+    /**
+     * The hybrids (Nov 30 2026): true while model 2 (the piano playing) draws, false while model 1 (the piano
+     * silent) does; empty for a non-hybrid backend. On every change (and the first time it is known) the playback
+     * sends CC kModelSwitchCc = 127 (model 2) / 0 (model 1) on every orchestra channel (1-15), so the DAW can map it,
+     * e.g. to BBC SO's Tightness. Set by AppSession::bindActiveMusicBackend (setSimultaneousModelActive).
+     */
+    static constexpr int32_t kModelSwitchCc = 17;
+    auto setSimultaneousModelActive(std::function<bool()> provider) -> void {
+        const juce::SpinLock::ScopedLockType lock(modelSwitchLock);
+        simultaneousModelActive = std::move(provider);
+    }
+
     /** Every routed note-on is reported here (seating plan / group bars); set by AppSession. */
     PerformanceActivity::ActivityLog *activityLog = nullptr;
 
@@ -128,6 +141,9 @@ private:
 
     struct StepState;
     std::unique_ptr<StepState> state;
+    juce::SpinLock modelSwitchLock;
+    std::function<bool()> simultaneousModelActive;
+    std::optional<bool> lastModel2Active; // what the last CC17 said
 
     mutable juce::CriticalSection noteOnHistoryLock;
     std::vector<PlaybackNoteOnRecord> noteOnHistory;

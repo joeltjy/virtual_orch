@@ -65,3 +65,9 @@ void MidiOutputProcessor::clear() {
         }
     }
 }
+
+void MidiOutputProcessor::sendControl(const int32_t channel, const int32_t controller, const int32_t value) {
+    if (midiOutput == nullptr || channel < 1 || channel > 16)
+        return;
+    midiOutput->sendMessageNow(juce::MidiMessage::controllerEvent(channel, controller, juce::jlimit(0, 127, value)));
+}

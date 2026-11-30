@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <limits>
 #include <numeric>
+#include <string_view>
 
 namespace {
 
@@ -88,11 +89,13 @@ auto GroupTokenEngine::reset(int32_t startCs) -> void {
     group.reset();
     inbox.clear();
     offs.clear();
-    pre.reset();
+    keysDown.clear();
+    dropPrecompute();
     cancelFrom = INT32_MAX;
     releasedDurations.clear();
     fireLeft.reset();
     mirrored.clear();
+    freeLine.clear();
     st = {};
     rng.seed(cfg.seed);
     if (cache != nullptr)
@@ -102,15 +105,21 @@ auto GroupTokenEngine::reset(int32_t startCs) -> void {
 auto GroupTokenEngine::noteOn(int32_t onsetCs, int32_t pitch, int32_t velocity, int64_t landedUs) -> void {
     lastPianoVelocity = std::clamp(velocity, 1, 127);
     inbox.push_back({onsetCs, std::clamp(pitch, kPianoLow, kPianoHigh), std::clamp(velocity, 1, 127), -1, landedUs});
+    keysDown.push_back({onsetCs, std::clamp(pitch, kPianoLow, kPianoHigh)});
 }
 
 auto GroupTokenEngine::noteOff(int32_t onsetCs, int32_t pitch, int32_t durationCs) -> void {
     offs.push_back({onsetCs, std::clamp(pitch, kPianoLow, kPianoHigh), std::max(durationCs, 1)});
+    const auto key = std::make_pair(onsetCs, std::clamp(pitch, kPianoLow, kPianoHigh));
+    if (const auto it = std::find(keysDown.begin(), keysDown.end(), key); it != keysDown.end())
+        keysDown.erase(it);
 }
 
-auto GroupTokenEngine::takeCancelFrom() -> int32_t {
+auto GroupTokenEngine::takeCancelFrom(int32_t soundingCs) -> int32_t {
     const int32_t c = cancelFrom;
     cancelFrom = INT32_MAX;
+    if (c != INT32_MAX)
+        settleCutFreeNotes(std::max(soundingCs, nowCs));
     return c;
 }
 
@@ -306,6 +315,15 @@ auto GroupTokenEngine::pick(const std::vector<float> &logits,
                       [&](int32_t a, int32_t b) { return ps[static_cast<size_t>(a)] > ps[static_cast<size_t>(b)]; });
     for (size_t j = 0; j < k; ++j)
         d.top.push_back({idx[j], ps[static_cast<size_t>(idx[j])], pm[static_cast<size_t>(idx[j])]});
+    if (std::string_view(name) == "onset") { // the model's own top 10 over the whole vocabulary, masked or not
+        std::vector<int32_t> all(pm.size());
+        std::iota(all.begin(), all.end(), 0);
+        const size_t n = std::min<size_t>(10, all.size());
+        std::partial_sort(all.begin(), all.begin() + static_cast<std::ptrdiff_t>(n), all.end(),
+                          [&](int32_t a, int32_t b) { return pm[static_cast<size_t>(a)] > pm[static_cast<size_t>(b)]; });
+        for (size_t j = 0; j < n; ++j)
+            d.fullTop.push_back({all[j], ps[static_cast<size_t>(all[j])], pm[static_cast<size_t>(all[j])]});
+    }
     drawLog.push_back(std::move(d));
     return token;
 }
@@ -463,13 +481,25 @@ auto GroupTokenEngine::orchestraHistoryDecoded() const -> std::vector<int32_t> {
 
 auto GroupTokenEngine::applyShapeBias(std::vector<float> &logits, int32_t bassPitch, int32_t onsetCs) const -> void {
     const int32_t s0 = shape0();
-    if (cfg.sizeBias != 0.0f)
+    if (cfg.sizeBias != 0.0f) {
+        // the floor (leverMinShare): a positive size bias only on the shapes the model itself gives that share of the step
+        // (its own probabilities over every shape and the single-note velocities, before the bias and the veto's masks)
+        std::vector<float> own;
+        if (cfg.sizeBias > 0.0f && cfg.sizeMinShare > 0.0f) {
+            auto ranges = velocityRanges();
+            ranges.push_back(allShapes());
+            own = rangeProbs(logits, ranges, 1.0f, 0.0f);
+        }
         for (int32_t off = 0; off < GroupChord::kShapes; ++off) {
             const auto id = static_cast<size_t>(s0 + off);
-            if (id < logits.size() && std::isfinite(logits[id]))
-                logits[id] += cfg.sizeBias * (cfg.sizeBiasLog ? std::log2(static_cast<float>(GroupChord::shape(off).n))
-                                                              : static_cast<float>(GroupChord::shape(off).n - 1));
+            if (id >= logits.size() || ! std::isfinite(logits[id]))
+                continue;
+            if (! own.empty() && (id >= own.size() || own[id] < cfg.sizeMinShare))
+                continue; // the model does not want this group enough to be pushed into it
+            logits[id] += cfg.sizeBias * (cfg.sizeBiasLog ? std::log2(static_cast<float>(GroupChord::shape(off).n))
+                                                          : static_cast<float>(GroupChord::shape(off).n - 1));
         }
+    }
     if (! cfg.pitchBias)
         return;
     // the pitch bias's shift of every orchestra pitch here (a copy of the scheduler: nothing is counted)
@@ -768,7 +798,7 @@ auto GroupTokenEngine::truncateTo(size_t index) -> void {
     before.resize(index);
     if (pending.has_value() && pending->waitItem >= index) {
         pending.reset();
-        pre.reset();
+        dropPrecompute();
     }
 }
 
@@ -842,6 +872,8 @@ auto GroupTokenEngine::cutFuture(int32_t pianoOnsetCs) -> void {
             for (size_t j = i; j < items.size(); ++j)
                 cut += items[j].kind == Kind::Orch ? 1 : 0;
             cancelFrom = std::min(cancelFrom, it.onsetCs);
+            for (auto &n: freeLine) // settled at takeCancelFrom (with the playback clock) or absorb
+                n.cut = n.cut || n.onsetCs >= it.onsetCs;
             st.cutNotes += cut;
             st.orchestraNotes -= cut;
             event("cut", nowCs, it.onsetCs, cut, "piano at " + std::to_string(pianoOnsetCs) + " came first");
@@ -1165,7 +1197,7 @@ auto GroupTokenEngine::fire(const PianoNote &head) -> std::vector<OutNote> {
     cur.afterExpired = false;
     cur.chainK = 0; // a piano onset ends a re-wait chain
     pending.reset();
-    pre.reset();
+    dropPrecompute();
     return out;
 }
 
@@ -1185,7 +1217,7 @@ auto GroupTokenEngine::expire(std::optional<int32_t> arrivalCs) -> std::vector<O
         return closeChordWindow(arrivalCs);
     const auto p = *pending;
     pending.reset();
-    pre.reset();
+    dropPrecompute();
     if (p.provisional) {
         // line modes: the provisional WAIT / COUNT leave the context (no EXPIRED)
         const int32_t end = p.refCs + p.d;
@@ -1351,6 +1383,7 @@ auto GroupTokenEngine::drawBody(int32_t onsetCs, int32_t minPitch, bool pianoAll
     std::vector<std::pair<int32_t, int32_t>> pitchRanges{{kOrch0 + lo, kOrch0 + hi + 1}};
     if (pianoAllowed)
         pitchRanges.push_back({kPiano0 + kPianoLow, kPiano0 + kPianoHigh + 1}); // the model may want a piano note
+    pitchRanges = withoutPcs(pitchRanges, avoidPcs); // a fire / give-up: the veto
     // the forced-chord-note rule (v1.1 / v1.2, Nov 27 2026 for v1.4): an item stacked on the chord's onset whose
     // allowed pitches hold less than minChordNoteShare of the model's own pitch distribution (raw logits, before the
     // register mask and the pitch bias) is not drawn: the model does not want another item here, the mask would force it
@@ -1375,8 +1408,10 @@ auto GroupTokenEngine::drawBody(int32_t onsetCs, int32_t minPitch, bool pianoAll
     // bass), then the group's velocity. No groups in the line modes or under a one-note chord cap.
     auto ranges3 = velocityRanges();
     const bool groupsOk = ! isLine() && cfg.maxChordNotes > 1 && ! (cfg.freeMonophonic && freeNote); // a mono line: no group
-    if (groupsOk)
-        ranges3.insert(ranges3.begin(), allShapes());
+    if (groupsOk) {
+        const auto shapes = withoutShapes({allShapes()}, note - kOrch0, avoidPcs);
+        ranges3.insert(ranges3.begin(), shapes.begin(), shapes.end());
+    }
     std::vector<float> shaped;
     if (cfg.sizeBias != 0.0f || cfg.pitchBias) { // the size and pitch bias on the SHAPE x N tokens
         shaped = *l3;
@@ -1457,8 +1492,8 @@ auto GroupTokenEngine::drawEvent() -> std::vector<OutNote> {
     else
         lo = std::max({cur.floorCs, cur.exclHiCs == INT32_MIN ? INT32_MIN : cur.exclHiCs + 1, nowCs});
     lo = std::max(lo, cfg.minOnsetCs); // the polyphony cap
-    if (cfg.freeMonophonic && ! line && cur.freeLineEndCs != INT32_MIN)
-        lo = std::max(lo, cur.freeLineEndCs); // the free line: no overlap with the previous free note
+    if (cfg.freeMonophonic && ! line)
+        lo = std::max(lo, freeLineEndCs()); // the free line: no overlap with a free note still sounding
     if (lo - baseCs > kOnsetMax)
         return out; // past the end of the onset window: wait until the base moves on (maybeShrinkContext);
                     // clamped, every further note was stacked on onset 9999
@@ -1482,12 +1517,15 @@ auto GroupTokenEngine::drawEvent() -> std::vector<OutNote> {
     if (waitOk) {
         // only WAITs whose window has not already passed: ref + d + 6 > now (chord mode: and >= the 6 cs floor)
         int32_t dMin = std::max(kGrid, nowCs + 1 - cur.clockCs - cfg.fireWindowCs);
-        if (chordMode())
+        if (chordMode()) {
             dMin = std::max(dMin, chain && plusOf(cur.chainK) ? kWaitFloorPlus : kWaitFloor);
-        if (dMin <= kMaxWait) {
+            // the per-note minimum: the chain's own K, else the smallest chord (one note)
+            dMin = std::max(dMin, cfg.waitMinBaseCs + cfg.waitMinPerNoteCs * (chain ? notesOf(cur.chainK) : 1));
+        }
+        if (dMin <= maxWait()) {
             if (chain)
                 ranges.clear(); // the chain: a WAIT only
-            ranges.push_back({waitToken(((dMin + kGrid - 1) / kGrid) * kGrid), kCount0});
+            ranges.push_back({waitToken(((dMin + kGrid - 1) / kGrid) * kGrid), waitToken(maxWait()) + 1});
             waitInRanges = true;
         } else if (chain) {
             cur.chainK = 0; // the engine is too far behind for any chained WAIT: the model draws freely
@@ -1498,6 +1536,7 @@ auto GroupTokenEngine::drawEvent() -> std::vector<OutNote> {
     const auto *logits = logitsFor(toks);
     if (logits == nullptr)
         return out;
+    const auto *ownLogits = logits; // the model's own, before any bias (the CD levers' floor)
     std::vector<float> shifted;
     const bool gammaOn = cfg.tdGamma.has_value() && cfg.tdLevel >= 1;
     const bool betaOn = cfg.chordBeta.has_value() && chordOk; // DensitySplit: beta in place of the chord shift
@@ -1521,7 +1560,14 @@ auto GroupTokenEngine::drawEvent() -> std::vector<OutNote> {
         }
         if (betaOn) {
             auto &chord = shifted[static_cast<size_t>(rel(cur.chordOnCs))];
-            if (std::isfinite(chord))
+            // the floor (leverMinShare): a positive beta only when the model itself gives stacking that share
+            bool wanted = true;
+            if (*cfg.chordBeta > 0.0f && cfg.leverMinShare > 0.0f) {
+                const auto own = rangeProbs(*ownLogits, ranges, 1.0f, 0.0f);
+                const auto at = static_cast<size_t>(rel(cur.chordOnCs));
+                wanted = at < own.size() && own[at] >= cfg.leverMinShare;
+            }
+            if (std::isfinite(chord) && wanted)
                 chord += *cfg.chordBeta;
         }
         logits = &shifted;
@@ -1675,8 +1721,15 @@ auto GroupTokenEngine::drawEvent() -> std::vector<OutNote> {
                 const auto *lc = logitsFor(tokens());
                 if (lc == nullptr)
                     return out;
-                c = d < kWaitFloorPlus ? pick(*lc, {{kK0, kK0 + 8}}, cfg.onsetTemperature, 0.0f, 2)
-                                       : pick(*lc, {{kK0, kK0 + 8}}, cfg.onsetTemperature, 0.0f);
+                // the K tokens this WAIT allows: the leftover under its 12 cs floor, and the per-note minimum
+                // (waitMinBaseCs + waitMinPerNoteCs x the chord's notes <= d)
+                std::vector<std::pair<int32_t, int32_t>> kRanges;
+                for (int32_t tok = kK0; tok < kK0 + 8; ++tok)
+                    if (! (plusOf(tok) && d < kWaitFloorPlus) && cfg.waitMinBaseCs + cfg.waitMinPerNoteCs * notesOf(tok) <= d)
+                        kRanges.push_back({tok, tok + 1});
+                if (kRanges.empty())
+                    kRanges.push_back({kK0, kK0 + 1}); // nothing fits: one note (the WAIT floor keeps this rare)
+                c = pick(*lc, kRanges, cfg.onsetTemperature, 0.0f);
                 if (c < 0)
                     return out;
             } else {
@@ -1689,7 +1742,8 @@ auto GroupTokenEngine::drawEvent() -> std::vector<OutNote> {
             ci.onsetCs = cur.clockCs;
             ci.token = c;
             append(ci);
-            const int32_t floor = plusOf(c) ? kWaitFloorPlus : kWaitFloor;
+            const int32_t floor = std::max(plusOf(c) ? kWaitFloorPlus : kWaitFloor,
+                                           cfg.waitMinBaseCs + cfg.waitMinPerNoteCs * notesOf(c)); // + the per-note minimum
             alts.erase(std::remove_if(alts.begin(), alts.end(), [floor](int32_t a) { return a < floor; }), alts.end());
         } else {
             auto desired = tokens();
@@ -1767,8 +1821,10 @@ auto GroupTokenEngine::drawEvent() -> std::vector<OutNote> {
     cur.chordCount = same ? cur.chordCount + 1 : 1;
     cur.lastOrchPitch = note->pitch;
     cur.clockCs = cur.floorCs = cur.chordOnCs = onset;
-    if (cfg.freeMonophonic)
-        cur.freeLineEndCs = onset + std::max(1, note->durationCs);
+    if (cfg.freeMonophonic) {
+        std::erase_if(freeLine, [this](const auto &n) { return n.endCs <= nowCs; }); // over: no bound
+        freeLine.push_back({onset, onset + std::max(1, note->durationCs)});
+    }
     cur.exclHiCs = onset + gap();
     event("orch", onset, note->pitch, note->durationCs);
     out.push_back(*note);
@@ -1794,6 +1850,50 @@ auto GroupTokenEngine::blockMask(const std::vector<int32_t> &block) const -> uin
     if (block.size() >= 4 && block[2] >= shape0() && block[2] < shape0() + GroupChord::kShapes)
         return GroupChord::pitchClassMask(bass, block[2] - shape0());
     return static_cast<uint16_t>(1u << (((bass % 12) + 12) % 12));
+}
+
+auto GroupTokenEngine::clashMask() const -> uint16_t {
+    uint32_t down = 0;
+    for (const auto &[on, pitch]: keysDown)
+        down |= 1u << (((pitch % 12) + 12) % 12);
+    const uint32_t near = ((down << 1) | (down >> 11) | (down >> 1) | (down << 11)) & 0xFFFu;
+    return static_cast<uint16_t>(near & ~down);
+}
+
+auto GroupTokenEngine::withoutPcs(const std::vector<std::pair<int32_t, int32_t>> &ranges, uint16_t avoid)
+    -> std::vector<std::pair<int32_t, int32_t>> {
+    if (avoid == 0)
+        return ranges;
+    std::vector<std::pair<int32_t, int32_t>> out;
+    for (const auto &[lo, hi]: ranges)
+        for (int32_t t = lo; t < hi; ++t) {
+            const bool orch = t >= kOrch0 && t < kOrch0 + 128;
+            if (orch && ((avoid >> ((t - kOrch0) % 12)) & 1u))
+                continue;
+            if (! out.empty() && out.back().second == t)
+                out.back().second = t + 1;
+            else
+                out.push_back({t, t + 1});
+        }
+    return out;
+}
+
+auto GroupTokenEngine::withoutShapes(const std::vector<std::pair<int32_t, int32_t>> &ranges, int32_t bassPitch,
+                                     uint16_t avoid) const -> std::vector<std::pair<int32_t, int32_t>> {
+    if (avoid == 0)
+        return ranges;
+    std::vector<std::pair<int32_t, int32_t>> out;
+    for (const auto &[lo, hi]: ranges)
+        for (int32_t t = lo; t < hi; ++t) {
+            const bool shape = t >= shape0() && t < shape0() + GroupChord::kShapes;
+            if (shape && (GroupChord::pitchClassMask(bassPitch, t - shape0()) & avoid) != 0)
+                continue;
+            if (! out.empty() && out.back().second == t)
+                out.back().second = t + 1;
+            else
+                out.push_back({t, t + 1});
+        }
+    return out;
 }
 
 auto GroupTokenEngine::decodeBlock(std::vector<int32_t> desired, int32_t k, int32_t onsetCs, int32_t firstDur,
@@ -1852,7 +1952,7 @@ auto GroupTokenEngine::decodeBlock(std::vector<int32_t> desired, int32_t k, int3
         return {};
     // BASS: any pitch in the register (training: the main item's lowest note); inferred: the chord's pitch classes
     const auto bassR = inferMask != 0 ? bassRanges(inferMask, lo, hi) : std::vector<std::pair<int32_t, int32_t>>{{kOrch0 + lo, kOrch0 + hi + 1}};
-    const int32_t bass = next(bassR, 1, 2);
+    const int32_t bass = next(withoutPcs(bassR, avoidPcs), 1, 2); // the veto: no bass against a key down
     if (bass < 0)
         return {};
     // SHAPE x N with k pitch classes (or a single note when k = 1), or the inferred chord's shape over this bass
@@ -1876,6 +1976,9 @@ auto GroupTokenEngine::decodeBlock(std::vector<int32_t> desired, int32_t k, int3
     }
     if (shapeR.empty() && ! (inferMask != 0 && single))
         shapeR = shapeRanges(k);
+    shapeR = withoutShapes(shapeR, bass - kOrch0, avoidPcs); // the veto: no group with a pitch class against a key down
+    if (shapeR.empty())
+        single = true; // nothing left: the bass alone
     auto ranges = shapeR;
     if (single)
         for (const auto &v: velocityRanges())
@@ -1930,6 +2033,14 @@ auto GroupTokenEngine::writeBlock(const std::vector<int32_t> &block, int32_t ons
     return out;
 }
 
+auto GroupTokenEngine::estimatedKey(int32_t atCs) const -> int32_t {
+    const auto w = keyWeights(atCs);
+    if (std::all_of(w.begin(), w.end(), [](double x) { return x <= 0.0; }))
+        return -1;
+    const auto key = ChordTheory::estimateKey(w);
+    return key.tonic + (key.minor ? 12 : 0);
+}
+
 auto GroupTokenEngine::keyWeights(int32_t atCs) const -> std::array<double, 12> {
     std::array<double, 12> w{};
     constexpr int32_t kKeyWindowCs = 800; // the last ~8 s
@@ -1981,24 +2092,61 @@ auto GroupTokenEngine::fireChord() -> std::vector<OutNote> {
     writePianoNotes(notes);
     for (size_t i = from; i < items.size(); ++i)
         items[i].held = false;
-    const auto piano = ChordTheory::maskOf(pitches);
+    // the chord also has the keys still down from just before the onset (kSplitChordCs): a chord the 5 cs merge split.
+    // Only for the match / inference; they were written at their own onset.
+    std::vector<int32_t> chordPitches = pitches;
+    std::string split;
+    for (const auto &[on, pitch]: keysDown)
+        if (on < g.headCs && g.headCs - on <= kSplitChordCs) {
+            chordPitches.push_back(pitch);
+            lowest = std::min(lowest, pitch);
+            split += " " + std::to_string(pitch);
+        }
+    const auto piano = ChordTheory::maskOf(chordPitches);
+    // THE VETO (Nov 29 2026): nothing of the fire a semitone from any piano key down, however long it has been down
+    // (a carry-over is not part of the chord, but it still sounds), unless the piano plays that pitch class too
+    const uint16_t avoid = clashMask();
+    const auto clashes = [&](const Branch &b) {
+        if ((blockMask(b.block) & avoid) != 0)
+            return true;
+        return p.plus && ! b.notes.empty() && ((avoid >> ((std::get<1>(b.notes.front()) % 12 + 12) % 12)) & 1u) != 0;
+    };
 
     // MATCH RULE: the piano pitch classes with a candidate's (its bass + shape) form a triad, a seventh or < 3
     const Branch *branch = nullptr;
     if (pre.has_value() && pre->complete)
         for (const auto &b: pre->branches) {
-            if (b.block.size() < 3)
+            if (b.block.size() < 3 || clashes(b))
                 continue;
             if (ChordTheory::recognized(static_cast<ChordTheory::Pcs>(piano | blockMask(b.block)))
                 && (branch == nullptr || b.score > branch->score))
                 branch = &b;
         }
+    // every precomputed guess, for the oplog / sample viewer (Nov 29 2026): the anticipated piano pitch, the block decoded
+    // after it, its score, whether the match rule accepts it with the piano played, and which one plays
+    if (pre.has_value() && pre->complete) {
+        std::string text;
+        for (const auto &b: pre->branches) {
+            const bool clash = b.block.size() >= 3 && clashes(b);
+            const bool ok = ! clash && b.block.size() >= 3 && ChordTheory::recognized(static_cast<ChordTheory::Pcs>(piano | blockMask(b.block)));
+            const std::string label = b.block.size() >= 4   ? GroupChord::label(b.block[1] - kOrch0, b.block[2] - shape0())
+                                      : b.block.size() >= 2 ? "single " + std::to_string(b.block[1] - kOrch0)
+                                                            : std::string("(no block)");
+            char score[32];
+            std::snprintf(score, sizeof score, "%.4g", b.score);
+            text += (text.empty() ? "" : "; ") + std::string("guess ") + std::to_string(b.pitch) + " -> " + label + " (score "
+                    + score + (clash ? ", clashes with a key down" : ok ? ", matches" : ", no match") + (&b == branch ? ", PLAYED" : "") + ")";
+        }
+        event("branches", head.onsetCs, head.pitch, static_cast<int32_t>(pre->branches.size()), text);
+    }
     cur.clockCs = cur.floorCs = head.onsetCs;
     fireNotesOut = 0;
     firePlaced = 0;
     std::string names;
     for (const int32_t x: pitches)
         names += " " + std::to_string(x);
+    if (! split.empty())
+        names += " (+ still down from just before:" + split + ")";
     if (branch != nullptr) {
         auto block = writeBlock(branch->block, head.onsetCs, head.onsetCs, 0, true);
         fireNotesOut += static_cast<int32_t>(block.size());
@@ -2031,7 +2179,7 @@ auto GroupTokenEngine::fireChord() -> std::vector<OutNote> {
                   + " matches");
     } else {
         // INFERENCE RULE: the chord from the piano notes; BASS and SHAPE are masked to it, the model picks the rest
-        const auto inf = ChordTheory::infer(piano, lowest, p.k, keyWeights(head.onsetCs));
+        const auto inf = ChordTheory::infer(piano, lowest, p.k, keyWeights(head.onsetCs), avoid);
         ++st.inferSteps[static_cast<size_t>(std::clamp(inf.step, 0, 4))];
         FireLeft f{head.onsetCs, 0, kPianoLow, true, true, p.plus, p.k, false, -1};
         f.inferMask = ChordTheory::chordMask(inf.chord.type, inf.chord.root);
@@ -2040,7 +2188,8 @@ auto GroupTokenEngine::fireChord() -> std::vector<OutNote> {
         event("miss", head.onsetCs, head.pitch, p.k,
               std::string(pre.has_value() && pre->complete ? "no candidate matches" : "precompute not finished")
                   + "; piano" + names + ": inferred pitch-class mask " + std::to_string(f.inferMask) + " (step "
-                  + std::to_string(inf.step) + ")");
+                  + std::to_string(inf.step) + ")"
+                  + (avoid != 0 ? ", avoiding pitch-class mask " + std::to_string(avoid) : std::string()));
     }
     event("fire", head.onsetCs, p.k, static_cast<int32_t>(out.size()));
     firePlaced = static_cast<int32_t>(out.size());
@@ -2053,7 +2202,7 @@ auto GroupTokenEngine::fireChord() -> std::vector<OutNote> {
     cur.afterExpired = false;
     cur.chainK = 0;
     pending.reset();
-    pre.reset();
+    dropPrecompute();
     return out;
 }
 
@@ -2064,6 +2213,11 @@ auto GroupTokenEngine::fireChordStep() -> std::vector<OutNote> {
     drawLog.clear();
     const int32_t playCs = f.noPiano ? std::max(nowCs, f.onsetCs) : f.onsetCs;
     bool failed = false;
+    avoidPcs = clashMask(); // the veto, against the keys down now
+    struct Off {
+        uint16_t &m;
+        ~Off() { m = 0; }
+    } off{avoidPcs};
     if (f.needBlock) {
         const auto block = decodeBlock(tokens(), f.k, f.onsetCs, f.firstDur, f.inferMask);
         if (block.empty()) {
@@ -2128,18 +2282,19 @@ auto GroupTokenEngine::closeChordWindow(std::optional<int32_t> arrivalCs) -> std
     // 1. [LATE d] or [EXPIRED], drawn by the model (no LATE after maxLates). LATE d = the time from the close to the
     // piano's arrival: a piano onset already known to be past the close sets it (as training's true remaining
     // delay); otherwise the LATEs whose window has not passed yet (close + d + win > now) are allowed.
+    const int32_t lateMax = std::clamp(cfg.maxLateCs, kGrid, kLateMax); // Nov 29 2026: the longest a LATE waits
     int32_t tok = kChordExpired;
     bool forced = false;
     bool chose = false;
     if (p.lates < cfg.maxLates) {
-        if (arrivalCs.has_value() && *arrivalCs - close <= kLateMax + p.win) {
-            tok = lateToken(std::max(kGrid, *arrivalCs - close));
+        if (arrivalCs.has_value() && *arrivalCs - close <= lateMax + p.win) {
+            tok = lateToken(std::clamp(*arrivalCs - close, kGrid, lateMax));
             forced = true;
         } else {
             std::vector<std::pair<int32_t, int32_t>> ranges{{kChordExpired, kChordExpired + 1}};
             const int32_t dMin = std::max(kGrid, nowCs + 1 - close - p.win);
-            if (dMin <= kLateMax)
-                ranges.push_back({lateToken(((dMin + kGrid - 1) / kGrid) * kGrid), kLate0 + kLateMax / kGrid});
+            if (dMin <= lateMax)
+                ranges.push_back({lateToken(((dMin + kGrid - 1) / kGrid) * kGrid), kLate0 + lateMax / kGrid});
             const auto *l = logitsFor(tokens());
             if (l == nullptr)
                 return out;
@@ -2150,7 +2305,11 @@ auto GroupTokenEngine::closeChordWindow(std::optional<int32_t> arrivalCs) -> std
         }
     }
     if (tok != kChordExpired) {
-        pre.reset();
+        // a forced LATE (the piano onset is already known): the precomputed candidates are kept and matched against it
+        // (Nov 29 2026: restarting the precompute here turned every forced LATE into a miss decoded live); they match
+        // by pitch classes, so the LATE token in the context does not change them
+        if (! forced)
+            dropPrecompute();
         Item it;
         it.kind = Kind::Late;
         it.onsetCs = close;
@@ -2164,13 +2323,18 @@ auto GroupTokenEngine::closeChordWindow(std::optional<int32_t> arrivalCs) -> std
         p.lates += 1;
         p.isLate = true;
         p.floorLo = close; // the window starts no earlier than the close
+        p.anyOnset = cfg.lateAnyOnset;
+        p.anyOnsetHi = close + lateMax + p.win; // no later than maxLateCs after the close
         pending = p;
-        event("late", close, p.d, p.k, forced ? "d from the piano onset already in" : "d sampled");
-        startPrecompute(); // the context gained the LATE and the target moved
+        event("late", close, p.d, p.k,
+              std::string(forced ? "d from the piano onset already in" : "d sampled")
+                  + (p.anyOnset ? "; the next piano onset fires" : ""));
+        if (! forced || ! pre.has_value())
+            startPrecompute(); // the context gained the LATE and the target moved
         return out;
     }
     pending.reset();
-    pre.reset();
+    dropPrecompute();
     writeExpired();
     st.expiredChosen += chose ? 1 : 0;
     // 2. after [EXPIRED]: a WAIT (re-wait, same K) or the block's SDUR (give up; v1.4: the block starts with SDUR).
@@ -2179,8 +2343,8 @@ auto GroupTokenEngine::closeChordWindow(std::optional<int32_t> arrivalCs) -> std
     std::vector<std::pair<int32_t, int32_t>> ranges{{kDur0 + cfg.minDurationCs, kDur0 + cfg.maxDurationCs + 1}};
     const int32_t waitFloor = p.plus ? kWaitFloorPlus : kWaitFloor;
     const int32_t wMin = std::max({kGrid, waitFloor, nowCs + 1 - close - cfg.fireWindowCs});
-    if (wMin <= kMaxWait)
-        ranges.push_back({waitToken(((wMin + kGrid - 1) / kGrid) * kGrid), kCount0});
+    if (wMin <= maxWait())
+        ranges.push_back({waitToken(((wMin + kGrid - 1) / kGrid) * kGrid), waitToken(maxWait()) + 1});
     int32_t next = -1;
     if (const auto *l = logitsFor(tokens()); l != nullptr)
         next = pick(*l, ranges, cfg.onsetTemperature, 0.0f);
@@ -2205,6 +2369,7 @@ auto GroupTokenEngine::closeChordWindow(std::optional<int32_t> arrivalCs) -> std
 auto GroupTokenEngine::startPrecompute() -> void {
     if (! pending.has_value())
         return;
+    dropPrecompute();
     pre = Precompute{};
     pre->targetCs = pending->refCs + pending->d;
     pre->k = pending->k;
@@ -2235,6 +2400,17 @@ auto GroupTokenEngine::scoreAnticipation(int32_t pitch) -> void {
     event("anticipate", nowCs, pitch, rank);
 }
 
+auto GroupTokenEngine::dropPrecompute() -> void {
+    if (pre.has_value() && ! pre->complete && ! pre->failed) {
+        const auto &pc = *pre;
+        precomputeTrace = {false, true, pc.targetCs, pc.k, pc.plus, pc.calls, pc.ms,
+                           std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - pc.started).count(),
+                           pc.inputMs, pc.callMs, pc.gapMs, pc.phase0};
+        ++precomputeTraceSeq;
+    }
+    pre.reset();
+}
+
 auto GroupTokenEngine::precomputeStep() -> void {
     // the branches' draws are not the notes that will play (a fire places one branch): not logged
     struct NoDrawLog {
@@ -2245,7 +2421,28 @@ auto GroupTokenEngine::precomputeStep() -> void {
     auto &pc = *pre;
     const auto t0 = std::chrono::steady_clock::now();
     const int32_t T = rel(pc.targetCs);
+    // the trace: the gap before this call, and (at the scope's end, or in finish) the call itself
+    pc.gapMs.push_back(std::chrono::duration<double, std::milli>(t0 - (pc.anyCall ? pc.lastEnd : pc.started)).count());
+    pc.anyCall = true;
+    struct CallTimer {
+        Precompute &pc;
+        std::chrono::steady_clock::time_point t0;
+        bool done = false;
+        auto close() -> void {
+            if (done)
+                return;
+            done = true;
+            pc.lastEnd = std::chrono::steady_clock::now();
+            pc.callMs.push_back(std::chrono::duration<double, std::milli>(pc.lastEnd - t0).count());
+        }
+        ~CallTimer() { close(); }
+    } callTimer{pc, t0};
     auto finish = [&](bool ok) {
+        callTimer.close();
+        precomputeTrace = {ok, false, pc.targetCs, pc.k, pc.plus, pc.calls, pc.ms + msSince(t0),
+                           std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - pc.started).count(),
+                           pc.inputMs, pc.callMs, pc.gapMs, pc.phase0};
+        ++precomputeTraceSeq;
         pc.ms += msSince(t0);
         pc.complete = ok;
         pc.failed = ! ok;
@@ -2264,18 +2461,47 @@ auto GroupTokenEngine::precomputeStep() -> void {
     if (pc.phase == 0) {
         // One batch-1 call on a copy of the KV state (the cache is left as it is): the target onset T and the
         // duration the piano note will be written with (the held-key estimate) -> the 88 piano keys.
+        using SC = std::chrono::steady_clock;
+        const auto ms = [](SC::time_point a, SC::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
+        auto &p0 = pc.phase0;
+        p0.ran = true;
         const auto toks = tokens();
+        p0.tokens = static_cast<int64_t>(toks.size());
+        p0.committed = static_cast<int64_t>(std::min(committedLen(), toks.size()));
+        p0.fedBefore = static_cast<int64_t>(cache->committedFed());
+        const int cacheCallsBefore = cache->backendCalls();
+        const int rollbacksBefore = cache->rollbacks(), rebuildsBefore = cache->rebuilds();
+        const auto a = SC::now();
         const auto *state = cache->stateAfter(toks, std::min(committedLen(), toks.size()));
+        const auto b = SC::now();
+        p0.stateMs = ms(a, b);
+        p0.cacheCalls = cache->backendCalls() - cacheCallsBefore;
+        p0.cacheRollbacks = cache->rollbacks() - rollbacksBefore;
+        p0.cacheRebuilds = cache->rebuilds() - rebuildsBefore;
+        p0.fedAfter = static_cast<int64_t>(cache->committedFed());
         if (state == nullptr)
             return finish(false);
         StreamingKv::State s = *state;
+        const auto c = SC::now();
+        p0.copyMs = ms(b, c);
+        p0.rows = s.rows;
         pc.durationCs = estimatedDuration(0);
         StreamingKv::evictForIncoming(s, dims, 2);
+        const auto d = SC::now();
+        p0.evictMs = ms(c, d);
         std::vector<float> lv;
         ++pc.calls;
         // chord mode: the target piano quad is always written with [DUR?] (a chord block follows it at once)
         const int32_t durTok = chordMode() ? kDurUnknown : kDur0 + q5(pc.durationCs);
-        if (! backend->run(s, {T, durTok}, pc.state, lv) || lv.size() < static_cast<size_t>(vocab()))
+        const bool ran = backend->run(s, {T, durTok}, pc.state, lv);
+        const auto e = SC::now();
+        p0.runMs = ms(d, e);
+        struct PostTimer {
+            double &out;
+            SC::time_point t0;
+            ~PostTimer() { out = std::chrono::duration<double, std::milli>(SC::now() - t0).count(); }
+        } postTimer{p0.postMs, e};
+        if (! ran || lv.size() < static_cast<size_t>(vocab()))
             return finish(false);
         float peak = kNegInf;
         for (int32_t p = kPianoLow; p <= kPianoHigh; ++p)
@@ -2527,7 +2753,7 @@ auto GroupTokenEngine::maybeShrinkContext() -> void {
             }
         if (pending.has_value() && cut > pending->waitItem) {
             pending.reset();
-            pre.reset();
+            dropPrecompute();
         }
         if (cut >= items.size()) {
             items.clear();
@@ -2635,13 +2861,29 @@ auto GroupTokenEngine::interrupt() -> void {
         }
     }
     pending.reset();
-    pre.reset();
+    dropPrecompute();
     fireLeft.reset();
 }
 
-auto GroupTokenEngine::dropGeneratedFrom(int32_t cutCs) -> void {
-    if (cur.freeLineEndCs != INT32_MIN && cur.freeLineEndCs > cutCs)
-        cur.freeLineEndCs = cutCs; // the free line's notes from the cut on are gone
+auto GroupTokenEngine::freeLineEndCs() const -> int32_t {
+    int32_t end = INT32_MIN;
+    for (const auto &n: freeLine)
+        end = std::max(end, n.endCs); // a note cut but not yet settled still bounds: it may be sounding
+    return end;
+}
+
+auto GroupTokenEngine::dropFreeLineFrom(int32_t fromCs, int32_t soundingCs) -> void {
+    std::erase_if(freeLine, [&](const auto &n) { return n.onsetCs >= fromCs && n.onsetCs > soundingCs; });
+}
+
+auto GroupTokenEngine::settleCutFreeNotes(int32_t soundingCs) -> void {
+    std::erase_if(freeLine, [&](const auto &n) { return n.cut && n.onsetCs > soundingCs; });
+    for (auto &n: freeLine)
+        n.cut = false;
+}
+
+auto GroupTokenEngine::dropGeneratedFrom(int32_t cutCs, int32_t soundingCs) -> void {
+    dropFreeLineFrom(cutCs, soundingCs == INT32_MIN ? nowCs : std::max(soundingCs, nowCs));
     mirrored.erase(std::remove_if(mirrored.begin(), mirrored.end(), [cutCs](const auto &n) { return n.onsetCs >= cutCs; }),
                    mirrored.end());
     // Only the orchestra notes from the cut on go; piano notes after it are written back (the legacy rewind).
@@ -2668,12 +2910,15 @@ auto GroupTokenEngine::absorb(int32_t stepNowCs) -> void {
     if (group.has_value() && nowCs >= group->headCs + kMergeCs)
         closeGroup();
     maybeShrinkContext();
+    if (cancelFrom != INT32_MAX)
+        settleCutFreeNotes(nowCs);
     cancelFrom = INT32_MAX; // the drawing model reports cuts
 }
 
 // ---------------------------------------------------------------- main step
 
 auto GroupTokenEngine::step(int32_t stepNowCs) -> std::vector<OutNote> {
+    const auto stepT0 = std::chrono::steady_clock::now();
     nowCs = stepNowCs;
     std::vector<OutNote> out;
     if (! started || backend == nullptr)
@@ -2733,8 +2978,10 @@ auto GroupTokenEngine::step(int32_t stepNowCs) -> std::vector<OutNote> {
         return out;
     }
     if (pending.has_value()) {
-        if (pre.has_value() && ! pre->complete && ! pre->failed)
+        if (pre.has_value() && ! pre->complete && ! pre->failed) {
+            pre->inputMs += msSince(stepT0); // this step's work before the call (the input, the mirrored notes)
             precomputeStep();
+        }
         return out;
     }
     if (group.has_value() || items.empty())

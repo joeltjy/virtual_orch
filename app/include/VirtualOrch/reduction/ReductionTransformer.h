@@ -298,6 +298,24 @@ protected:
     auto pushOutputToken(const Token &token) -> void;
 
     /**
+     * Output batch (Nov 30 2026): between begin and end, delivered notes are stamped (vocsep) and kept in the output
+     * history one by one as before, but reach the playback and OT queues together at the end, so the OT pulls a
+     * step's notes (a chord) at once instead of one per vocsep call. Nested batches join the outer one.
+     */
+    auto beginOutputBatch() -> void {
+        if (outputBatchDepth.fetch_add(1) == 0)
+            outputBatchThread.store(juce::Thread::getCurrentThreadId());
+    }
+    auto endOutputBatch() -> void;
+    struct OutputBatch {
+        ReductionTransformer &rt;
+        explicit OutputBatch(ReductionTransformer &r) : rt(r) { rt.beginOutputBatch(); }
+        ~OutputBatch() { rt.endOutputBatch(); }
+        OutputBatch(const OutputBatch &) = delete;
+        auto operator=(const OutputBatch &) -> OutputBatch & = delete;
+    };
+
+    /**
      * Earliest onset the next generated note may have: currentTime, raised by the accompaniment
      * polyphony cap (generated notes still sounding at currentTime, see PolyphonyCap.h).
      */
@@ -443,4 +461,8 @@ protected:
     DurationLogitSnapshot durationLogitSnapshot;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ReductionTransformer)
+private:
+    std::atomic<int> outputBatchDepth{0};
+    std::atomic<juce::Thread::ThreadID> outputBatchThread{nullptr}; // only its deliveries are deferred
+    std::vector<Token> outputBatch; // delivered during a batch, queued at its end (that thread only)
 };

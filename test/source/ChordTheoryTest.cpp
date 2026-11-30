@@ -118,6 +118,24 @@ TEST(ChordTheory, Step1UnisonOrDyadAndItsExtensionToK) {
     EXPECT_EQ(r.chord, (TypeRoot{5, 7}));
 }
 
+TEST(ChordTheory, AvoidSkipsChordsWithASemitoneAgainstTheKeysDown) {
+    // the pitch classes a semitone from the piano's, minus the piano's own (GroupTokenEngine::clashMask)
+    const auto near = [](Pcs down) {
+        const uint32_t d = down;
+        return static_cast<Pcs>((((d << 1) | (d >> 11) | (d >> 1) | (d << 11)) & 0xFFFu) & ~d);
+    };
+    // C E G, k = 4, in C major: Cmaj7 (its B is a semitone below C) is skipped; Am7 (vi7, canonical) is next
+    const auto ceg = pcs({60, 64, 67});
+    auto r = infer(ceg, 60, 4, keyLike(0, false), near(ceg));
+    EXPECT_EQ(r.chord, (TypeRoot{kMin7, 9}));
+    // G alone, k = 2: no dyad with F# or G#
+    r = infer(pcs({67}), 67, 2, keyLike(7, false), near(pcs({67})));
+    EXPECT_EQ(chordMask(r.chord.type, r.chord.root) & near(pcs({67})), 0);
+    // nothing fits: the lowest note alone
+    r = infer(pcs({67}), 67, 3, kNoWeights, static_cast<Pcs>(0xFFF & ~pcs({67})));
+    EXPECT_EQ(r.chord, (TypeRoot{kUnison, 7}));
+}
+
 TEST(ChordTheory, Step2FitsATriadOrSeventhContainingThePianoNotes) {
     // the spec's example: C Eb F -> F7 (F7 and Fm7 both contain it with one note missing; dom7 before min7)
     auto r = infer(pcs({60, 63, 65}), 60, 4, kNoWeights);

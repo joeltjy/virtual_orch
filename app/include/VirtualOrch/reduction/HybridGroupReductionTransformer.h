@@ -106,6 +106,12 @@ public:
     /** Model 2's mode (unconstrained by default). */
     auto setWaitMode(GroupTokenEngine::Mode mode) -> void { waitMode.store(static_cast<int>(mode)); }
     auto setPrecompute(bool on) -> void { precompute.store(on); }
+    /**
+     * The temperature of each model's pitch / velocity / SHAPE draws (otherTemperature; Nov 29 2026, Joel, set from the
+     * sample viewer): model 1 (piano-silent) and model 2 (playing). The app keeps 0.5 for both; durations have their own.
+     */
+    static inline std::atomic<float> silentOtherTemperature{0.5f};
+    static inline std::atomic<float> waitOtherTemperature{0.5f};
     /** Model 2's shortest allowed WAIT (cs; 0 = any): GroupTokenEngine::Settings::minWaitCs. */
     auto setMinWaitCs(int32_t cs) -> void { minWaitCs.store(cs); }
     /**
@@ -119,6 +125,8 @@ public:
     }
     /** Model 2's WAIT share cap at the onset step (0 = off): Settings::waitCeiling, the JSON's "waitCeiling". */
     auto setWaitCeiling(float c) -> void { waitCeiling.store(c); }
+    /** Model 2's longest WAIT (cs; 0 = the vocabulary's 3 s): Settings::maxWaitCs. */
+    auto setMaxWaitCs(int32_t cs) -> void { maxWaitCs.store(cs); }
     /** Model 2's start delay (ms; 0 = none): GroupTokenEngine::Settings::startDelayCs. */
     auto setStartDelayMs(int32_t ms) -> void { startDelayMs.store(ms); }
     /** Model 1 draws nothing for the first ms of a performance (0 = none); the piano still goes into its context.
@@ -190,6 +198,8 @@ private:
     auto cutGeneratedFrom(int32_t now) -> void;
     [[nodiscard]] auto predictsSilenceFrom(int32_t now) const -> bool;
     auto generate(int32_t now) -> bool;
+    /** Publish the active engine's key estimate (CurrentKey) for the orchestration model. */
+    auto publishKey(int32_t now) -> void;
     /**
      * After a cut: the generation clock (currentTime, and with it the polyphony lower bound) goes to the
      * newest generated note left, or `now`. Left at the furthest onset ever drawn, model 1 was forced
@@ -224,9 +234,21 @@ private:
     std::atomic<float> durationTemperature{-1.0f};
     std::atomic<float> durationMinP{-1.0f};
     std::atomic<float> waitCeiling{0.0f};
+    std::atomic<int32_t> maxWaitCs{0};
     std::atomic<int32_t> startDelayMs{0};
     std::atomic<int32_t> silentStartDelayMs{0};
     std::atomic<bool> decodeGroupsAtRt{true};
+    /** Where the RT loop's time went while model 2 precomputed (RT_PRECOMPUTE, Nov 30 2026). RT thread. */
+    struct PrecomputeLoopSplit {
+        double drain = 0, hybrid = 0, ticks = 0, activeStep = 0, otherAbsorb = 0, outputs = 0, rest = 0;
+        int loops = 0, outputNotes = 0;
+    };
+    PrecomputeLoopSplit precomputeSplit;
+    double genStepMs = 0, genAbsorbMs = 0, genOutputMs = 0; // the last generate()'s parts
+    int genOutputNotes = 0;
+    int precomputeTraceSeen = 0;
+    bool wasPrecomputing = false;
+    auto emitPrecomputeTrace() -> void;
     int32_t startedAtCs = 0;
     std::atomic<bool> shortWaitRedraw{false};
     std::atomic<bool> chordModel{true}; // v1.2: always the chord-token model 2 (tests may switch it off)

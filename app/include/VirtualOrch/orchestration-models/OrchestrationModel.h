@@ -108,6 +108,17 @@ public:
 
     [[nodiscard]] auto getInputNotes() const -> const std::vector<InputNote> & { return inputNotes; }
 
+    /**
+     * Chord templates (Nov 30 2026): a reduction note orchestrated outside the model (a fired WAIT block, from
+     * ChordTemplates). It joins the input-note list with that orchestration as its result, so later notes are
+     * conditioned on it (teacher-forced) and the vocsep ensemble carries its instruments along the voice.
+     * gmDelta: the (GM program, octave delta) pairs that play it. Models without combos just record the note.
+     */
+    virtual auto recordPreOrchestrated(const Token &token, const std::vector<std::pair<int32_t, int32_t>> &gmDelta) -> void {
+        (void) gmDelta;
+        recordWithResult(token, {}, {});
+    }
+
     /** Vocsep re-stamped an earlier note: update its voiceId in the list (OT thread). */
     auto applyVoiceRestamp(int32_t noteId, int32_t newVoiceId) -> void;
 
@@ -137,6 +148,11 @@ protected:
     auto recordIncoming(const std::vector<Token> &incoming,
                         int32_t gapClearCs = 0,
                         bool *cleared = nullptr) -> size_t;
+
+    /** Append one note with its result already decided (keys = model-neutral pairs, data = the model's encoding);
+     * empty keys and data: recorded without a result. */
+    auto recordWithResult(const Token &token, std::vector<int32_t> keys, std::vector<int32_t> data,
+                          int32_t gapClearCs = 0) -> void;
 
     /** The sounding notes of `tokens` (drops ClearQueue, rests, bar separators). */
     [[nodiscard]] static auto soundingNotes(const std::vector<Token> &tokens) -> std::vector<Token>;

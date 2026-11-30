@@ -58,7 +58,7 @@ public:
             const int pianoPitches[] = {60, 62, 64, 65, 67};
             for (int i = 0; i < 5; ++i)
                 set(Engine::kPiano0 + pianoPitches[i], 10.0f - static_cast<float>(i));
-            set(Engine::kOrch0 + kBass, 20.0f); // BASS / a free note's pitch
+            set(Engine::kOrch0 + bass, 20.0f); // BASS / a free note's pitch
         } else if (t >= Engine::kOrch0 && t < Engine::kVel0) {
             set(Engine::kShape0Group + shapeOffset, 20.0f); // after the bass: the group's shape
             set(Engine::kVel0 + 64, 10.0f);
@@ -110,6 +110,7 @@ public:
     int32_t onsetRel = 10;
     int32_t k = 3;
     int32_t shapeOffset = kMajRoot3;
+    int32_t bass = kBass;
     int batchedCalls = 0;
 };
 
@@ -277,4 +278,76 @@ TEST(GroupTokenEngine, HybridV14LoadsTheGroupModels) {
     ASSERT_EQ(notes.size(), 4u);
     EXPECT_EQ(notes.front().getPitch(), 48);
     GroupChord::setSharedBank(nullptr);
+}
+
+/** freeMonophonic (Nov 29 2026, maestro_long_09): a cut a few cs after a free note's onset drops it from the
+ *  context, but playback cannot silence a note that has started, so the next free note must not begin on top of
+ *  it. The cursor restored at the cut is from before that note; the free line is kept apart from it. */
+TEST(GroupTokenEngine, ACutDoesNotLetTheNextFreeNoteOverlapOneStillSounding) {
+    GroupRig rig;
+    rig.model.waitD = 0; // no WAIT: free onsets only
+    rig.model.bass = 72;   // the free mono line is C#4 and up
+    auto s = rig.engine.settings();
+    s.freeMonophonic = true;
+    rig.engine.setSettings(s);
+    rig.engine.reset(0);
+    rig.engine.noteOn(0, 60, 80);
+    int32_t t = 0;
+    for (; t < 200 && rig.played.empty(); ++t)
+        rig.run(t, t);
+    ASSERT_FALSE(rig.played.empty());
+    const auto first = rig.played.front();
+    ASSERT_GT(first.durationCs, 6);
+    const int32_t end = first.onsetCs + first.durationCs;
+    rig.run(t, first.onsetCs + 3); // it has started sounding
+    rig.engine.dropGeneratedFrom(first.onsetCs, first.onsetCs + 3);
+    rig.engine.setBackend(&rig.model); // a fresh cache: the script cannot roll its KV rows back
+    rig.model.onsetRel = first.onsetCs + 20; // the script's favourite onset is inside the note still sounding
+    rig.played.clear();
+    rig.run(first.onsetCs + 4, end + 400);
+    ASSERT_FALSE(rig.played.empty());
+    for (const auto &n: rig.played)
+        if (! n.fromChord)
+            EXPECT_GE(n.onsetCs, end) << "a free note at " << n.onsetCs << " overlaps the one sounding until " << end;
+}
+
+/** The engine's own cut (the piano came first) is decided at the step's now, from before the model calls; by the
+ *  time the transformer takes it, playback may have sent the note (maestro_long_04, Nov 29 2026: a free note at
+ *  7.38 s cut at the step's 7.36 s, taken at 7.40 s, played, and the next free note drawn on top of it). */
+TEST(GroupTokenEngine, ACutNoteAlreadySentByTheTimeTheCutIsTakenStillBoundsTheFreeLine) {
+    const auto nextFreeOnsets = [](bool sent) {
+        GroupRig rig;
+        rig.model.waitD = 0;
+        rig.model.bass = 72;
+        auto s = rig.engine.settings();
+        s.freeMonophonic = true;
+        rig.engine.setSettings(s);
+        rig.engine.reset(0);
+        rig.engine.noteOn(0, 60, 80);
+        int32_t t = 0;
+        for (; t < 200 && rig.played.empty(); ++t)
+            rig.run(t, t);
+        EXPECT_FALSE(rig.played.empty());
+        const auto first = rig.played.front();
+        EXPECT_LT(t, first.onsetCs); // drawn ahead: not started at the engine's now
+        rig.engine.noteOn(t, 64, 80); // the piano comes first: the engine cuts it
+        rig.run(t, t);
+        EXPECT_NE(rig.engine.takeCancelFrom(sent ? first.onsetCs + 2 : t), INT32_MAX);
+        rig.engine.setBackend(&rig.model); // a fresh cache: the script cannot roll its KV rows back
+        rig.model.onsetRel = first.onsetCs + 20; // inside the cut note
+        rig.played.clear();
+        rig.run(t + 1, first.onsetCs + first.durationCs + 400);
+        std::vector<int32_t> onsets;
+        for (const auto &n: rig.played)
+            if (! n.fromChord)
+                onsets.push_back(n.onsetCs - (first.onsetCs + first.durationCs)); // < 0: inside the cut note
+        return onsets;
+    };
+    const auto sent = nextFreeOnsets(true);
+    ASSERT_FALSE(sent.empty());
+    for (const int32_t d: sent)
+        EXPECT_GE(d, 0) << "a free note starts inside one that was already sent";
+    const auto notSent = nextFreeOnsets(false); // never sent: the line is free again, and the script's onset wins
+    ASSERT_FALSE(notSent.empty());
+    EXPECT_LT(notSent.front(), 0);
 }

@@ -163,8 +163,36 @@ auto CommittedScratchCache::logitsAfter(const std::vector<int32_t> &desired, siz
     const bool prefixOk =
         cFed.size() <= committedLen
         && std::equal(cFed.begin(), cFed.end(), desired.begin());
-    if (! prefixOk)
-        reset();
+    if (! prefixOk) {
+        // 1b. Roll back to the common prefix (minus one token, fed again for its logits) when the tokens to drop
+        // are all among C's newest rows; else rebuild.
+        bool rolled = false;
+        if (rollbackOnMismatch && ! cFed.empty()) {
+            size_t common = 0;
+            const size_t limit = std::min(cFed.size(), committedLen);
+            while (common < limit && cFed[common] == desired[common])
+                ++common;
+            const bool evicted = cFed.size() > static_cast<size_t>(c.rows);
+            const size_t keep = common > 0 ? common - 1 : 0;
+            const size_t drop = cFed.size() - keep;
+            const int minRows = evicted ? std::min(dims.sinkRows, c.rows) : 0;
+            const bool tailHasThem = static_cast<int64_t>(drop) <= static_cast<int64_t>(c.rows - minRows);
+            const bool evictedPartIntact = ! evicted || keep >= cFed.size() - static_cast<size_t>(c.rows - minRows);
+            if (keep > 0 && tailHasThem && evictedPartIntact) {
+                cutRows(c, dims, c.rows - static_cast<int>(drop));
+                cFed.resize(keep);
+                cLogits.clear();
+                ++cVersion;
+                wValid = false;
+                ++rollbackCount;
+                rolled = true;
+            }
+        }
+        if (! rolled) {
+            ++rebuildCount;
+            reset();
+        }
+    }
 
     // 2a. Newly committed tokens already in W: C = W cut to them (no feeding).
     if (reuseScratchOnCommit && cFed.size() < committedLen && wValid && wVersion == cVersion) {

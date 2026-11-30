@@ -8,19 +8,19 @@
 :root {
   --bg: #f7f7f5; --panel: #ffffff; --ink: #1d1d1b; --ink2: #55554f; --muted: #8a8a82; --line: #e2e1dc;
   --accent: #2f6fde; --accent-ink: #ffffff; --grid: #efeee9; --grid2: #e0dfd8; --sel: #e8a400; --link: #d9480f;
-  --piano: #6b6b66; --rt: #7048e8; --strings: #2f9e44; --wood: #1c7ed6; --brass: #e8590c; --perc: #ae3ec9; --other: #0c8599;
+  --piano: #6b6b66; --rt: #7048e8; --rtwait: #c2255c; --strings: #2f9e44; --wood: #1c7ed6; --brass: #e8590c; --perc: #ae3ec9; --other: #0c8599;
   --bar: #2f6fde; --bar2: #adb5bd; --warn: #c92a2a; --prompt: rgba(47,111,222,0.06);
 }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
   --bg: #151514; --panel: #1f1f1d; --ink: #ecebe6; --ink2: #b9b8b1; --muted: #85847d; --line: #34332f;
   --accent: #5b8def; --accent-ink: #0d0d0c; --grid: #232321; --grid2: #2e2d2a; --sel: #ffd43b; --link: #ff8c42;
-  --piano: #a6a69f; --rt: #9775fa; --strings: #51cf66; --wood: #4dabf7; --brass: #ff922b; --perc: #da77f2; --other: #3bc9db;
+  --piano: #a6a69f; --rt: #9775fa; --rtwait: #f06595; --strings: #51cf66; --wood: #4dabf7; --brass: #ff922b; --perc: #da77f2; --other: #3bc9db;
   --bar: #5b8def; --bar2: #5c5f66; --warn: #ff6b6b; --prompt: rgba(91,141,239,0.08);
 } }
 :root[data-theme="dark"] {
   --bg: #151514; --panel: #1f1f1d; --ink: #ecebe6; --ink2: #b9b8b1; --muted: #85847d; --line: #34332f;
   --accent: #5b8def; --accent-ink: #0d0d0c; --grid: #232321; --grid2: #2e2d2a; --sel: #ffd43b; --link: #ff8c42;
-  --piano: #a6a69f; --rt: #9775fa; --strings: #51cf66; --wood: #4dabf7; --brass: #ff922b; --perc: #da77f2; --other: #3bc9db;
+  --piano: #a6a69f; --rt: #9775fa; --rtwait: #f06595; --strings: #51cf66; --wood: #4dabf7; --brass: #ff922b; --perc: #da77f2; --other: #3bc9db;
   --bar: #5b8def; --bar2: #5c5f66; --warn: #ff6b6b; --prompt: rgba(91,141,239,0.08);
 }
 * { box-sizing: border-box; }
@@ -96,10 +96,13 @@ pre { white-space: pre-wrap; font-size: 11px; color: var(--ink2); max-height: 16
 <main>
 <aside id="settings">
   <h2>Run</h2>
-  <div class="row"><label>Prompt (continuation), s</label><input type="number" id="promptS" value="5" step="0.5" min="0.5"></div>
+  <div class="row"><label title="continuation: the piano prompt; simultaneous: the piano alone before any model draws">Prompt / piano-only lead-in, s</label><input type="number" id="promptS" value="5" step="0.5" min="0.5"></div>
   <div class="row"><label>Continuation length, s</label><input type="number" id="seconds" value="15" step="1" min="1"></div>
+  <div class="row"><label>v1.4 model 1 temperature (pitch / velocity / shape)</label><input type="number" id="model1Temperature" step="0.05" min="0.05" value="0.5" style="width:70px"></div>
+  <div class="row"><label>v1.4 model 2 temperature (pitch / velocity / shape)</label><input type="number" id="model2Temperature" step="0.05" min="0.05" value="1.0" style="width:70px"></div>
+  <div class="row"><label title="model 2 may not draw a WAIT longer than this (0 = any, up to 3 s)">v1.4 model 2 longest WAIT, s</label><input type="number" id="model2MaxWaitS" step="0.25" min="0" max="3" value="1" style="width:70px"></div>
   <div class="row" id="simModeRow"><label>Simultaneous mode</label><select id="simMode"><option value="auto">auto (no TD / OD / CD target)</option><option value="hybrid">hybrid (free notes one mono line from C#4, WAIT notes anything)</option><option value="monophonic">monophonic (auto + one note at a time)</option></select></div>
-  <div class="row"><label>Tail after the input, s</label><input type="number" id="tailS" value="3" step="1" min="0"></div>
+  <div class="row"><label>Tail after the input, s</label><input type="number" id="tailS" value="8" step="1" min="0"></div>
   <h2>Logit adjustments <button id="resetPreset" style="float:right;font-size:11px;padding:1px 6px">reset to preset</button></h2>
   <div id="logitBox"></div>
   <h2>Other settings</h2>
@@ -127,6 +130,8 @@ pre { white-space: pre-wrap; font-size: 11px; color: var(--ink2); max-height: 16
     <span id="time">0.00 s</span>
     <label>Listen to <select id="listen"><option value="ot">OT (orchestra)</option><option value="rt">RT (reduction)</option></select></label>
     <label><input type="checkbox" id="listenPiano" checked> piano</label>
+    <span id="rtMix" style="display:none"><label><input type="checkbox" id="listenFree" checked> free notes</label>
+      <label><input type="checkbox" id="listenWait" checked> WAIT notes</label></span>
     <label><input type="checkbox" id="sf"> real instrument sounds (loads samples online)</label>
     <label>Zoom <input type="range" id="zoom" min="30" max="600" value="140"></label>
     <span id="runInfo"></span>
@@ -234,6 +239,8 @@ function applySettingsToForm(v) {
   $("otInstruments").value = INSTRUMENT_SETS[v.instruments] ? v.instruments : "Grand";
   $("moodPreset").value = v.moodPreset || "";
   $("odTarget").value = v.odTarget || ""; $("cdTarget").value = v.cdTarget || "";
+  $("model1Temperature").value = v.model1Temperature ?? 0.5; $("model2Temperature").value = v.model2Temperature ?? 1.0;
+  $("model2MaxWaitS").value = v.model2MaxWaitS ?? 1;
   syncPresetUi(); syncOdCdUi();
 }
 function formValues() {
@@ -248,6 +255,8 @@ function formValues() {
   v.instruments = $("otInstruments").value;
   v.moodPreset = $("moodPreset").value;
   v.odTarget = $("odTarget").value; v.cdTarget = $("cdTarget").value;
+  v.model1Temperature = parseFloat($("model1Temperature").value) || 0.5; v.model2Temperature = parseFloat($("model2Temperature").value) || 1.0;
+  { const w = parseFloat($("model2MaxWaitS").value); v.model2MaxWaitS = isNaN(w) ? 1 : w; }
   return v;
 }
 function loadSettings() { applySettingsToForm(store.get("settings_" + $("system").value, null) || presetDefaults(sys())); }
@@ -268,7 +277,9 @@ $("generate").addEventListener("click", async () => {
                      outputTemperatures: v.temps, outerVoicesOutward: v.outerVoicesOutward, oneInstrumentPerOctave: v.oneInstrumentPerOctave,
                      sustainPedal: v.sustainPedal, instruments: INSTRUMENT_SETS[v.instruments] || INSTRUMENT_SETS.Grand,
                      moodPreset: v.moodPreset || "",
-                     odTarget: parseInt(v.odTarget) || 0, cdTarget: parseFloat(v.cdTarget) || 0 };
+                     odTarget: parseInt(v.odTarget) || 0, cdTarget: parseFloat(v.cdTarget) || 0,
+                     model1Temperature: v.model1Temperature, model2Temperature: v.model2Temperature,
+                     model2MaxWaitMs: Math.round(v.model2MaxWaitS * 1000) };
   if ($("mode").value === "simultaneous") Object.assign(settings, { simultaneousMode: $("simMode").value, td: "auto", odTarget: 0, cdTarget: 0 });
   const req = { sample: $("sample").value, system: $("system").value, mode: $("mode").value, settings,
                 prompt_s: parseFloat($("promptS").value), seconds: parseFloat($("seconds").value), tail_s: parseFloat($("tailS").value) };
@@ -303,7 +314,7 @@ $("history").addEventListener("change", async () => {
 // ------------------------------------------------------------------ tracks
 function colorOf(t) {
   if (t.kind === "piano") return "--piano";
-  if (t.kind === "rt") return "--rt";
+  if (t.kind === "rt") return t.key === "rtwait" ? "--rtwait" : "--rt"; // WAIT-fired notes: their own colour
   const i = t.instrument;
   if (i <= 6) return "--strings"; if (i <= 10 || i === 19) return "--wood"; if (i <= 14) return "--brass"; if (i === 16 || i === 17) return "--perc";
   return "--other";
@@ -312,6 +323,7 @@ const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).
 function showRun(r) {
   stop();
   RUN = r; selected = null;
+  if (typeof syncRtMix === "function") syncRtMix();
   const req = r.request || {};
   $("runInfo").textContent = `${req.system || ""} · ${req.mode || ""} · ${req.sample || ""} · ` +
     r.tracks.map(t => t.notes.length).reduce((a, b) => a + b, 0) + " notes · " + Object.keys(r.rt_draws).length + " RT draws";
@@ -460,7 +472,12 @@ function drawLane(L, link) {
     g.globalAlpha = 0.45 + 0.55 * Math.min(1, (n.vel || 64) / 110);
     g.fillStyle = col;
     if (t.kind === "rt" && !n.drawn) { g.globalAlpha *= 0.6; }
-    roundRect(g, x, y, w, h, 2); g.fill();
+    if (t.kind === "rt" && n.fate && n.fate !== "played") {
+      // never played (cut / cleared / after the end): hollow, so the lane matches what you hear
+      roundRect(g, x, y, w, h, 2); g.strokeStyle = col; g.lineWidth = 1; g.globalAlpha = 0.7; g.stroke();
+    } else {
+      roundRect(g, x, y, w, h, 2); g.fill();
+    }
     g.globalAlpha = 1;
     const isSel = selected && selected.n === n, isLink = n.id && link.has(n.id);
     if (isSel || isLink) { g.strokeStyle = isSel ? sel : lk; g.lineWidth = 2; roundRect(g, x - 1, y - 1, w + 2, h + 2, 2); g.stroke(); }
@@ -480,11 +497,35 @@ function noteAt(L, e) {
   }
   return best;
 }
+// a WAIT-fired note: the fire's story at its onset (the WAIT decisions there, and the 5 precomputed guesses)
+function waitStory(n) {
+  const at = Math.round(n.start * 100);
+  const evs = (RUN.waits || []).filter(w => w.at != null && Math.abs(w.at - at) <= 1 && w.decision !== "early");
+  if (!evs.length) return `<p class="note">No WAIT events logged at this onset.</p>`;
+  // pitch numbers to names, only where they are pitches: after "guess", "single" and "piano" (several), and before "-> single"
+  const names = txt => String(txt)
+    .replace(/\b(guess|single) (\d+)/g, (m, w, p) => `${w} ${pname(parseInt(p))}`)
+    .replace(/\bpiano((?: \d+)+)/g, (m, ps) => "piano" + ps.replace(/\d+/g, p => pname(parseInt(p))));
+  let h = `<h4 style="margin:8px 0 4px">The fire at ${(at / 100).toFixed(2)} s</h4>`;
+  for (const w of evs) {
+    if (w.decision === "branches") {
+      h += `<p class="note">The ${w.text.split("; ").length} precomputed guesses (anticipated piano pitch → the block decoded after it):</p><ol style="margin:2px 0 6px 18px;padding:0">`
+        + w.text.split("; ").map(g => `<li${/PLAYED/.test(g) ? ' style="font-weight:700"' : ""}>${names(g)}</li>`).join("") + `</ol>`;
+    } else {
+      h += `<p class="note">${w.decision}: ${names(w.text || "")}</p>`;
+    }
+  }
+  return h;
+}
+const FATE_TEXT = { "cut": "not played: cut before the OT voiced it (a new piano onset or a model switch replaced the drawn-ahead future)",
+  "cleared": "not played: voiced, then cleared from the play queue", "after end": "not played: drawn for after the end of the render",
+  "not voiced": "not played: never voiced" };
 function hoverLane(L, e) {
   const n = noteAt(L, e), tip = $("tip");
   if (!n) { tip.style.display = "none"; return; }
   tip.style.display = "block"; tip.style.left = (e.clientX + 12) + "px"; tip.style.top = (e.clientY + 12) + "px";
-  tip.textContent = `${pname(n.pitch)} · ${n.start.toFixed(2)} s · ${(n.end - n.start).toFixed(2)} s · vel ${n.vel}` + (n.model ? " · " + n.model : "") + (n.src ? " · from " + n.src : "");
+  tip.textContent = `${pname(n.pitch)} · ${n.start.toFixed(2)} s · ${(n.end - n.start).toFixed(2)} s · vel ${n.vel}` + (n.model ? " · " + n.model : "") + (n.src ? " · from " + n.src : "")
+    + (n.fate && n.fate !== "played" ? " · " + n.fate.toUpperCase() : "");
 }
 function clickLane(L, e) {
   const n = noteAt(L, e);
@@ -503,12 +544,33 @@ function drawCard(title, d) {
   return `<div class="draw"><div class="head"><b>${title}</b><span>chose <b>${d.label}</b> · p ${pct(d.p)} · p_model ${pct(d.p_model)}${d.forced ? " · forced" : ""}</span></div>` +
     `<table class="top"><tr><th>token</th><th>p</th><th></th><th>p_model</th><th></th></tr>${rows}${extra}</table></div>`;
 }
+// a WAIT bar (model 2): when it was drawn, what it predicted, what became of it, and its draws, with the model's own
+// top 10 over the whole vocabulary (allowed or not) for the onset step
+function waitDetail(n) {
+  let h = `<h3>WAIT ${n.d} cs (count ${n.k}): drawn at ${n.drawn.toFixed(3)} s, counted from ${n.start.toFixed(2)} s, predicts ${n.end.toFixed(2)} s</h3>`;
+  h += `<p class="note">Outcome: <b>${n.outcome || "?"}</b>${n.early ? ` · ${n.early} piano onset(s) came before its window (ordinary input)` : ""}</p>`;
+  h += `<div class="draws">` + (n.fields || []).map(f => drawCard("WAIT " + f.field + " (allowed tokens)", f)).join("") + `</div>`;
+  for (const f of n.fields || []) {
+    if (!f.full_top || !f.full_top.length) continue;
+    const allowed = new Map((f.top || []).map(r => [r[0], r[1]]));
+    const rows = f.full_top.map(([tk, pm, lab]) => `<tr class="${tk === f.chosen ? "chosen" : ""}"><td>${lab}</td><td>${pct(pm)}</td>` +
+      `<td><span class="pbar m" style="width:${Math.round(pm * 90)}px"></span></td><td>${allowed.has(tk) ? "allowed · p " + pct(allowed.get(tk)) : "not allowed (or outside the allowed top 10)"}</td></tr>`).join("");
+    h += `<div class="draw"><div class="head"><b>Model's own top 10, whole vocabulary (${f.field})</b><span>before any masking</span></div>` +
+      `<table class="top"><tr><th>token</th><th>p_model</th><th></th><th>in the draw</th></tr>${rows}</table></div>`;
+  }
+  if (!(n.fields || []).some(f => f.full_top && f.full_top.length))
+    h += `<p class="note">No whole-vocabulary top 10 in this run (logged from 20261129_185211 on).</p>`;
+  return h;
+}
 function showDetail() {
   const el = $("detail");
   if (!selected) { el.innerHTML = `<span class="note">Click a note to see its draws.</span>`; return; }
   const { t, n } = selected;
   let h = `<h3>${t.name}: ${pname(n.pitch)} at ${n.start.toFixed(2)} s, ${(n.end - n.start).toFixed(2)} s, vel ${n.vel}</h3>`;
   if (t.kind === "piano") { el.innerHTML = h + `<span class="note">A piano (input) note: given, not drawn.</span>`; return; }
+  if (t.kind === "wait") { el.innerHTML = waitDetail(n); return; }
+  if (t.kind === "rt" && n.fate && n.fate !== "played") h += `<p class="note"><b>${FATE_TEXT[n.fate] || n.fate}</b></p>`;
+  if (t.key === "rtwait") h += waitStory(n);
   const rid = t.kind === "rt" ? n.id : n.src;
   const otd = t.kind === "ot" && n.src ? RUN.ot_draws[n.src] : null;
   if (otd) {
@@ -565,7 +627,9 @@ async function play() {
   if (!sfOut) sfOut = ctx.createGain();
   sfOut.disconnect(); sfOut.connect(master);
   const listen = $("listen").value, withPiano = $("listenPiano").checked, useSf = $("sf").checked;
-  const tracks = RUN.tracks.filter(t => (t.kind === "piano" && withPiano) || t.kind === listen);
+  // RT playback: the free and the WAIT-fired lanes can each be muted (simultaneous runs)
+  const rtOn = t => t.key === "rtwait" ? $("listenWait").checked : $("listenFree").checked;
+  const tracks = RUN.tracks.filter(t => (t.kind === "piano" && withPiano) || (t.kind === listen && (listen !== "rt" || rtOn(t))));
   const from = playPos >= RUN.duration ? 0 : playPos;
   $("play").textContent = "■ Stop"; playing = true;
   let players = {};
@@ -626,7 +690,10 @@ $("lanesWrap").addEventListener("dblclick", e => {
 });
 $("zoom").value = pxPerSec = store.get("zoom", 140);
 $("zoom").addEventListener("input", () => { pxPerSec = +$("zoom").value; store.set("zoom", pxPerSec); layout(); });
-["listen", "listenPiano", "sf"].forEach(id => $(id).addEventListener("change", () => { if (playing) { stop(); play(); } }));
+["listen", "listenPiano", "sf", "listenFree", "listenWait"].forEach(id => $(id).addEventListener("change", () => { if (playing) { stop(); play(); } }));
+// the free / WAIT mutes: only while listening to RT, and only when the run has a WAIT lane
+function syncRtMix() { $("rtMix").style.display = $("listen").value === "rt" && RUN && RUN.tracks.some(t => t.key === "rtwait") ? "" : "none"; }
+$("listen").addEventListener("change", syncRtMix);
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { if (RUN) layout(); });
 connect();
 </script>

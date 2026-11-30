@@ -1,3 +1,4 @@
+#include "VirtualOrch/reduction/ChordTemplates.h"
 #include "VirtualOrch/ui/MainComponent.h"
 
 #include "VirtualOrch/ScriptedInputPlayer.h"
@@ -1521,6 +1522,29 @@ void MainComponent::updateModel(const bool loadDefaultPreset) {
                     if (! bank.existsAsFile() && juce::File::isAbsolutePath(bankPath))
                         bank = modelsDir().getChildFile(juce::File(bankPath).getFileName()); // another machine's path
                     hy.loadVoicingBank(bank.getFullPathName().toStdString());
+                }
+                // chord templates (Nov 30 2026, docs/CHORD_TEMPLATES.md): fired WAIT blocks orchestrated from the mined
+                // bank instead of the OT. JSON "chordTemplates": a path (as voicingBank), else chord_templates_v1.json.gz
+                // in virtual_orch_models, else the repo's tools/chord_templates; "chordTemplateParams" tunes it.
+                {
+                    const juce::String ctPath = parsedJson.getProperty("chordTemplates", "chord_templates_v1.json.gz").toString().trim();
+                    juce::File ct = juce::File::isAbsolutePath(ctPath) ? juce::File(ctPath) : modelsDir().getChildFile(ctPath);
+                    if (! ct.existsAsFile())
+                        ct = checkpoint->jsonFile.getSiblingFile(juce::File(ctPath).getFileName());
+                    if (! ct.existsAsFile())
+                        ct = projectModelsDir().getParentDirectory().getChildFile("tools/chord_templates").getChildFile(juce::File(ctPath).getFileName());
+                    auto bank = std::make_shared<ChordTemplates>();
+                    std::string err;
+                    if (ct.existsAsFile() && bank->loadFile(ct.getFullPathName().toStdString(), err)) {
+                        if (parsedJson.hasProperty("chordTemplateParams"))
+                            bank->setParamsFromJson(juce::JSON::toString(parsedJson["chordTemplateParams"]).toStdString(), err);
+                        SessionLog::add("HYBRID14", "chord templates: " + juce::String(static_cast<int>(bank->size())) + " chords from "
+                                                        + ct.getFullPathName());
+                        session.orchestrationTransformer.setChordTemplates(std::move(bank));
+                    } else {
+                        SessionLog::add("HYBRID14", "chord templates: not loaded (" + ct.getFullPathName() + ") " + juce::String(err));
+                        session.orchestrationTransformer.setChordTemplates(nullptr);
+                    }
                 }
                 if (! silentFile.existsAsFile()
                     || ! hy.init(silentFile.getFullPathName().toRawUTF8(), modelPathStr.toRawUTF8())) {

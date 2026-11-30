@@ -192,6 +192,9 @@ TEST(RegisterGrid, thePressesAreLoggedInWords) {
     ASSERT_EQ(lines.size(), 2u);
     EXPECT_EQ(lines[0], "Register LOW (A0 to E3)");
     EXPECT_EQ(lines[1], "Register AUTO on (no limit)");
+    // ~Pads presses TD AUTO again: the callback must not write into `lines`, destroyed before `pads` (ASAN:
+    // heap-use-after-free, which later crashed ReplayDriver / Rerun in the full suite)
+    pads.grid.action_callback = nullptr;
 }
 
 TEST(RegisterSampler, theShapedPitchMaskFollowsTheRegisterBounds) {

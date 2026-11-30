@@ -144,7 +144,7 @@ public:
 
     /** Global vocsep-ensemble switch and proportions (shared by every orchestration model). */
     struct VocsepEnsembleSettings {
-        bool enabled = false;
+        bool enabled = true; // on by default (Joel, Nov 29 2026: "turn the vocsep ensemble on"); a saved session keeps its own
         float addP = OrchestrationModel::kEnsembleAddPDefault;
         float removeP = OrchestrationModel::kEnsembleRemovePDefault;
     };

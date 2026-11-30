@@ -242,6 +242,8 @@ def token_label(tok, field, base, clock0, model, system=None):
             ins, p = divmod(tok - 11768, 128)
             return ("piano OFF " if ins == 0 else "OFF ") + pname(p)
         return str(tok)
+    if field == "k" and 11868 <= tok < 11876:  # chord-mode K: k pitch classes, + = a leftover item after the block
+        return f"K {(tok - 11868) // 2 + 1}{' + leftover' if (tok - 11868) % 2 else ''}"
     if field in ("onset", "count", "k", "late", "chord") or tok >= 11768:
         if model == "m2":  # v1.1 informative WAIT vocab
             if 11768 <= tok < 11868:
@@ -289,9 +291,11 @@ def parse(rows, piano, prompt_s=None, system=None):
         return (cs - clock0) / 100.0 if clock0 is not None else cs / 100.0
 
     rt_draws, ot_draws, ot_from, rt_notes, waits = {}, {}, {}, [], []
+    wait_draws, last_base = [], {}
     for r in rows:
         op = r.get("op")
         if op == "RT_DRAW":
+            last_base[r.get("model", "")] = r.get("base", 0)
             model = r.get("model", "")
             fields = []
             for f in r.get("fields", []):
@@ -327,12 +331,56 @@ def parse(rows, piano, prompt_s=None, system=None):
                                  end=round(cs_to_s(r["onset"] + max(1, r.get("dur", 10))), 3),
                                  pitch=r["pitch"], vel=r.get("vel", 64), model=r.get("model", "")))
         elif op == "RT_WAIT":
-            waits.append(dict(t=round((r["t"] - t0) / 1000, 3), decision=r.get("decision"), text=r.get("text", "")))
+            waits.append(dict(t=round((r["t"] - t0) / 1000, 3), decision=r.get("decision"), text=r.get("text", ""),
+                              at=r.get("at"), a=r.get("a")))
+            if r.get("decision") == "wait" and r.get("at") is not None:
+                # a WAIT drawn (model 2): its span (the reference onset to its target) and its draws, labelled as the RT
+                # draws are (2026-11-29: the sample viewer's WAITs lane); the base of the onset tokens: model 2's last
+                base = last_base.get(r.get("model", "m2"), 0)
+                fields = [dict(field=f["field"], chosen=f["chosen"], p=f.get("p"), p_model=f.get("p_model"),
+                               label=token_label(f["chosen"], f["field"], base, clock0, "m2", system),
+                               forced=f.get("forced", False),
+                               top=[[tk, pp, pm, token_label(tk, f["field"], base, clock0, "m2", system)]
+                                    for tk, pp, pm in f.get("top", [])],
+                               full_top=[[tk, pm, token_label(tk, f["field"], base, clock0, "m2", system)]
+                                         for tk, pm in f.get("full_top", [])])
+                          for f in r.get("fields", [])]
+                wait_draws.append(dict(id=f"w{len(wait_draws)}", start=round(cs_to_s(r["at"]), 3),
+                                       end=round(cs_to_s(r.get("target", r["at"] + r.get("d", 0))), 3),
+                                       pitch=60, vel=64, d=r.get("d"), k=r.get("k"), text=r.get("text", ""),
+                                       drawn=round((r["t"] - t0) / 1000, 3), fields=fields, seq=len(waits) - 1))
     # RT_NOTE "model" is empty for some reductions: take the draw's
     for n in rt_notes:
         if not n["model"] and n["id"] in rt_draws:
             n["model"] = rt_draws[n["id"]]["model"]
         n["drawn"] = n["id"] in rt_draws
+    # what became of each RT note (2026-11-29): "played" (an orchestra note from it sounded), "cut" (removed before
+    # the OT voiced it: a new piano onset or a model switch replaced the drawn-ahead future), "cleared" (voiced, then
+    # cleared from the play queue), "after end" (its onset is past the end of the render), or "not voiced"
+    run_end_cs = max([r.get("clock", 0) for r in rows] or [0])
+    cut_ids, from_of, played_o, dropped_o = set(), {}, set(), set()
+    for r in rows:
+        op = r.get("op")
+        if op == "RT_CUT":
+            cut_ids.update(r.get("removed", []))
+        elif op == "OT_NOTE":
+            from_of.setdefault(r.get("from"), []).append(r.get("o"))
+        elif op == "MIDI_OUT" and r.get("kind") == "on" and r.get("o"):
+            played_o.add(r["o"])
+        elif op == "PLAY_DROP" and r.get("o"):
+            dropped_o.add(r["o"])
+    for n in rt_notes:
+        os_ = from_of.get(n["id"], [])
+        if any(o in played_o for o in os_):
+            n["fate"] = "played"
+        elif n["id"] in cut_ids:
+            n["fate"] = "cut"
+        elif os_ and all(o in dropped_o for o in os_):
+            n["fate"] = "cleared"
+        elif n["start"] * 100 > run_end_cs - 100:
+            n["fate"] = "after end"
+        else:
+            n["fate"] = "not voiced"
     # OT: what was played (MIDI_OUT on / off), per instrument
     ot, sounding = {}, {}
     for r in rows:
@@ -356,12 +404,44 @@ def parse(rows, piano, prompt_s=None, system=None):
             ot.setdefault(ins, []).append((s, end, p, v, o))
     tracks = [dict(key="piano", name="Piano (input)", kind="piano", program=0,
                    notes=[dict(start=round(s, 3), end=round(e, 3), pitch=p, vel=v) for s, e, p, v in piano])]
-    tracks.append(dict(key="rt", name="RT reduction", kind="rt", program=0, notes=rt_notes))
+    # free notes vs WAIT-fired notes (2026-11-29): a fired draw is precomputed, or decoded on the spot with no onset field
+    # (the block's SDUR / BASS / SHAPE / SVEL); a group's other notes follow the drawn note they came with
+    head_wait, head_start = False, None
+    for n in rt_notes:
+        d = rt_draws.get(n["id"])
+        if d is not None:
+            head_wait = d.get("source") == "precomputed" or not any(f["field"] == "onset" for f in d.get("fields", []))
+            head_start = n["start"]
+            n["wait"] = head_wait
+        else:
+            n["wait"] = head_wait and n["start"] == head_start
+    wait_notes = [n for n in rt_notes if n["wait"]]
+    if wait_notes:  # simultaneous: two lanes (continuation has no WAITs: one lane)
+        tracks.append(dict(key="rt", name="RT free notes", kind="rt", program=0, notes=[n for n in rt_notes if not n["wait"]]))
+        tracks.append(dict(key="rtwait", name="RT WAIT notes (fired)", kind="rt", program=0, notes=wait_notes))
+    else:
+        tracks.append(dict(key="rt", name="RT reduction (free notes)", kind="rt", program=0, notes=rt_notes))
     for ins in sorted(ot):
         notes = [dict(id=o, start=round(s, 3), end=round(e, 3), pitch=p, vel=v, src=ot_from.get(o))
                  for s, e, p, v, o in sorted(ot[ins])]
         tracks.append(dict(key=f"ot{ins}", name=INSTRUMENTS.get(ins, f"instrument {ins}"), kind="ot", instrument=ins,
                            program=GM.get(ins, 0), notes=notes))
+    # what became of each WAIT: the first fire / expiry / miss / late after it (before the next WAIT), and the early
+    # piano onsets that came in while it was pending
+    for w in wait_draws:
+        w["outcome"], w["early"] = "pending at the end", 0
+        for e in waits[w["seq"] + 1:]:
+            if e["decision"] == "wait":
+                w["outcome"] = "replaced by the next WAIT (no fire)"
+                break
+            if e["decision"] == "early":
+                w["early"] += 1
+            elif e["decision"] in ("fire", "expired", "miss", "late", "short"):
+                w["outcome"] = e["decision"]
+                break
+    if wait_draws:
+        tracks.insert(next((i for i, t in enumerate(tracks) if t["kind"] == "ot"), len(tracks)),
+                      dict(key="waits", name="WAITs (model 2)", kind="wait", program=0, notes=wait_draws))
     return dict(tracks=tracks, rt_draws=rt_draws, ot_draws=ot_draws, waits=waits, params=live_params(rows, t0),
                 duration=round(max([end] + [n["end"] for t in tracks for n in t["notes"]]), 2), prompt_s=prompt_s)
 
@@ -513,7 +593,7 @@ class Jobs:
                 notes, _ = read_midi(mid)
                 if mode == "continuation":
                     notes = [(s, min(e, prompt_s), pi, v) for s, e, pi, v in notes if s < prompt_s]
-                res = parse(rows, notes, prompt_s if mode == "continuation" else None, req.get("system"))
+                res = parse(rows, notes, prompt_s, req.get("system"))  # simultaneous: the piano-only lead-in
                 res.update(id=job["id"], request=req)
                 json.dump(res, open(os.path.join(out, "result.json"), "w"))
                 job["result"], job["state"] = res, "done"

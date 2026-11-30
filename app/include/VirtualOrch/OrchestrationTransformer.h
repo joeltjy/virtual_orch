@@ -4,9 +4,12 @@
 
 #include <array>
 #include <atomic>
+#include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -20,6 +23,7 @@
 #include "VirtualOrch/OrchLoopProfile.h"
 #include "VirtualOrch/OrchestraTdMeter.h"
 #include "VirtualOrch/orchestration-models/OrchestrationModel.h"
+#include "VirtualOrch/reduction/ChordTemplates.h"
 #include "VirtualOrch/vocsep/VoiceSeparation.h"
 
 enum class OrchestrationMode : uint8_t {
@@ -120,6 +124,29 @@ public:
     auto stampInputVoices(std::vector<Token> &midiBatch) -> void;
     [[nodiscard]] auto inputVocsepHistoryForTest() const -> const std::vector<Token> & { return inputVocsepHistory; }
     std::atomic<int32_t> holdBackWindowCs{HoldBackQueue::kDefaultWindowCs};
+
+    /**
+     * Chord templates (Nov 30 2026, docs/CHORD_TEMPLATES.md): in Jam / Accompaniment, the reduction notes the OT pulls
+     * are grouped by onset and duration; a group of at least minNotes (3) is orchestrated from the template bank instead
+     * of the model (no forward pass, the instruments limited as the model's are) and joins the model's context with
+     * that orchestration. Smaller groups go to the model. The RT sends plain notes: the grouping is the OT's.
+     * nullptr or disabled: every note goes to the model, as before.
+     */
+    auto setChordTemplates(std::shared_ptr<const ChordTemplates> bank) -> void;
+    std::atomic<bool> chordTemplatesEnabled{true};
+
+    struct TemplateGrouping {
+        int32_t onsetCs = 2;      // onsets within this of the group's first note (the bank's chords: within 2 cs)
+        int32_t durationCs = 5;   // durations within max(durationCs, durationRatio x the first note's) of it
+        double durationRatio = 0.25;
+        int32_t minNotes = 3;     // smaller groups go to the model (Joel, Nov 30 2026: chords of 3+ notes only)
+        int32_t recentGroups = 16; // groups kept for notes that arrive after their group (late notes join it)
+    };
+    auto setTemplateGrouping(const TemplateGrouping &g) -> void;
+    /** The notes in groups of similar onset and duration, in onset order (exposed for tests). */
+    [[nodiscard]] static auto groupForTemplates(const std::vector<Token> &notes, const TemplateGrouping &g)
+        -> std::vector<std::vector<Token>>;
+    [[nodiscard]] static auto similarForTemplates(const Token &a, const Token &first, const TemplateGrouping &g) -> bool;
     /** Reduction notes currently waiting for their turn (debug). */
     [[nodiscard]] auto heldCount() const -> size_t { return heldCountValue.load(); }
     /** Duration/content corrections for notes already pushed to OutputPlayback. */
@@ -237,6 +264,15 @@ public:
     /** Snapshot with every history trimmed to what reaches cutoffCs (UI refresh path). */
     [[nodiscard]] auto getDebugSnapshotSince(int32_t cutoffCs) const -> OrchestrationDebugSnapshot;
 
+    /**
+     * Release on clash (Joel, Nov 30 2026): when an orchestra note starts, every earlier model note still sounding a
+     * semitone from it (interval class 1: m2 / M7 / m9) ends at its onset, as players leave a held note when the harmony
+     * moves. In the OT, on its own output (no RT involved): a duration update to playback and the TD meter, and a cap
+     * so the reduction note's later OFF cannot lengthen it again. Grand (Nov 30): 88 of 110 semitone clashes were a new
+     * chord against long tremolo chords still sounding. SampleRender "releaseOnClash" (default true).
+     */
+    static inline std::atomic<bool> releaseOnClash{true};
+
 private:
     juce::Atomic<int> modeStorage{static_cast<int>(OrchestrationMode::Jam)};
     std::atomic<float> lastThreadLoopMs{0.0f};
@@ -261,6 +297,9 @@ private:
     std::vector<Token> conditioningHistory;
     std::vector<Token> reductionHistory;
     std::vector<OrchestrationNote> outputHistory;
+    /** Release on clash: the notes cut short, (source note, instrument, pitch, onset) -> the capped length (cs). */
+    std::map<std::tuple<int32_t, int, int32_t, int32_t>, int32_t> releasedOnClash;
+    auto releaseClashingHeldNotes(const OrchestrationNote &incoming) -> void;
 
     OrchestraTdMeter tdMeter;
     TremoloBiasController tremoloBias;
@@ -301,6 +340,25 @@ private:
                                    const ConditioningSignal &signal) -> std::vector<OrchestrationNote>;
 
     auto packSortAndPushOutput(const std::vector<OrchestrationNote> &notes) -> void;
+
+    juce::SpinLock chordTemplatesLock;
+    std::shared_ptr<const ChordTemplates> chordTemplates;
+    ChordTemplates::State chordTemplateState;
+    TemplateGrouping templateGrouping; // OT thread (set before start)
+    struct TemplateGroup {
+        Token first;                    // its first note (onset, duration)
+        std::vector<int> pitches;       // every pitch orchestrated so far
+        ChordTemplates::Result result;  // the template and the alignment late notes are transferred with
+    };
+    std::vector<TemplateGroup> recentTemplateGroups; // newest last
+    /** Jam / Accompaniment: the model's notes, with the groups orchestrated from the templates, in onset order. */
+    auto getJamOutputWithTemplates(const std::vector<Token> &orchestrationInput,
+                                   const std::vector<int32_t> &orchestrationInstruments,
+                                   const ConditioningSignal &signal, const std::vector<Token> &clears)
+        -> std::vector<OrchestrationNote>;
+    /** One group from the templates: a new draw, or, if it belongs to a recent group, that group's template. */
+    auto orchestrateGroup(const ChordTemplates &bank, std::vector<Token> group,
+                          const std::vector<int32_t> &orchestrationInstruments) -> std::vector<OrchestrationNote>;
 
     /** Push one note to outputTokenQueue and append to outputHistory together. */
     auto pushOutputNote(const OrchestrationNote &note) -> void;

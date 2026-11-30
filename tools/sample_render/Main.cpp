@@ -9,7 +9,8 @@
 //
 // APP_DIR: the repo's app/ folder (presets/version*.json, the model configs hybrid_v*.json).
 // --models: the ONNX folder (default ~/Documents/virtual_orch_models, as the app).
-// simultaneous: the whole input is played; the run ends --tail-s after its last note.
+// simultaneous: the whole input is played; the run ends --tail-s after its last note. The first --prompt-s are the
+//               piano's alone: no model draws before then (both listen).
 // continuation: only the notes that start in the first --prompt-s are played (cut at --prompt-s), then the piano is
 //   silent for --seconds: the hybrid's model 1 (piano-silent side) continues from the cut (it draws nothing before
 //   it: setSilentStartDelayMs). Model 2 is kept off (its start delay
@@ -24,6 +25,7 @@
 // Progress goes to stdout (unbuffered). Exit 0 when the oplog was written.
 
 #include <JuceHeader.h>
+#include "VirtualOrch/reduction/ChordTemplates.h"
 
 #include "VirtualOrch/DensitySplit.h"
 #include "VirtualOrch/AppSession.h"
@@ -33,6 +35,7 @@
 #include "VirtualOrch/OpLog.h"
 #include "VirtualOrch/SessionLog.h"
 #include "VirtualOrch/TemporalDensity.h"
+#include "VirtualOrch/CurrentKey.h"
 #include "VirtualOrch/UserSettings.h"
 #include "VirtualOrch/reduction/InformativeWaitReductionTransformer.h"
 
@@ -228,10 +231,13 @@ int main(int argc, char **argv) {
     const auto bank = bankFileOf(config, models, configFile);
     // continuation: model 2 never starts within the run
     const int32_t runMs = static_cast<int32_t>((continuation ? promptS + seconds : 0.0) * 1000.0);
+    // simultaneous: the first --prompt-s are the piano's alone (both models listen), Nov 29 2026; model 2's own start
+    // delay ("startDelayMs") counts from the run's start and only matters when longer
+    const int32_t leadInMs = static_cast<int32_t>(promptS * 1000.0);
     const int32_t startDelay = continuation ? runMs + 60000
-                                            : static_cast<int32_t>(settings.getProperty("startDelayMs", config.getProperty("startDelayMs", 3000)));
-    // continuation: model 1 listens to the prompt and plays from the cut
-    const int32_t silentDelay = continuation ? static_cast<int32_t>(promptS * 1000.0) : 0;
+                                            : std::max(leadInMs, static_cast<int32_t>(settings.getProperty("startDelayMs", config.getProperty("startDelayMs", 3000))));
+    // continuation: model 1 listens to the prompt and plays from the cut; simultaneous: it listens through the lead-in
+    const int32_t silentDelay = leadInMs;
     std::printf("system %s (type %d): %s + %s\n", system.toRawUTF8(), type, silentFile.getFileName().toRawUTF8(),
                 modelFile.getFileName().toRawUTF8());
     if (! modelFile.existsAsFile() || ! silentFile.existsAsFile())
@@ -246,6 +252,9 @@ int main(int argc, char **argv) {
         hy.setShortWaitRedraw(static_cast<bool>(config.getProperty("shortWaitRedraw", false)));
         hy.setStartDelayMs(startDelay);
         hy.setSilentStartDelayMs(silentDelay);
+        // model 2's longest WAIT ("model2MaxWaitMs"; 0 = the vocabulary's 3 s), Nov 29 2026
+        hy.setMaxWaitCs(static_cast<int32_t>(settings.getProperty("model2MaxWaitMs", 0)) / 10);
+        std::printf("v1.4 model 2 longest WAIT: %d ms\n", static_cast<int>(settings.getProperty("model2MaxWaitMs", 0)));
         hy.setDecodeGroupsAtRt(true); // for now: groups decoded at the RT, the OT gets their notes
         hy.setVoicingBank(nullptr);
         if (bank != juce::File())
@@ -296,6 +305,54 @@ int main(int argc, char **argv) {
     s.applyLogitAdjustments(preset.getProperty("logitAdjustments", {}));
     if (! s.setOrchestrationModel(preset.getProperty("orchestrationModel", "IodPretrained").toString()))
         fail("cannot load the orchestration model");
+    // the OT's vocsep ensemble (Nov 29 2026): the app reads it from settings.xml (on there, add 0.67 / remove 0.3), which
+    // sample_render never loads, so it was off in every render. "vocsepEnsemble" (default true, as the app),
+    // "vocsepEnsembleAddP", "vocsepEnsembleRemoveP"
+    if (s.orchestrationModel != nullptr) {
+        s.orchestrationModel->setVocsepEnsembleEnabled(static_cast<bool>(settings.getProperty("vocsepEnsemble", true)));
+        s.orchestrationModel->setVocsepEnsembleAddP(static_cast<float>(static_cast<double>(
+            settings.getProperty("vocsepEnsembleAddP", static_cast<double>(OrchestrationModel::kEnsembleAddPDefault)))));
+        s.orchestrationModel->setVocsepEnsembleRemoveP(static_cast<float>(static_cast<double>(
+            settings.getProperty("vocsepEnsembleRemoveP", static_cast<double>(OrchestrationModel::kEnsembleRemovePDefault)))));
+        std::printf("vocsep ensemble: %s\n", s.orchestrationModel->getVocsepEnsembleEnabled() ? "on" : "off");
+    }
+    // chord templates (Nov 30 2026, docs/CHORD_TEMPLATES.md): the OT groups the notes it pulls by onset and duration
+    // and orchestrates groups of 3+ from the mined bank, not the model. "chordTemplates" (default true),
+    // "chordTemplatesPath" (else the model JSON's "chordTemplates", else tools/chord_templates/chord_templates_v1.json.gz
+    // in the repo), "chordTemplateParams" (the reference's names), "chordTemplateGrouping" {onsetCs, durationCs,
+    // durationRatio, minNotes}
+    {
+        OrchestrationTransformer::TemplateGrouping g;
+        if (const auto &gv = settings["chordTemplateGrouping"]; gv.isObject()) {
+            g.onsetCs = static_cast<int32_t>(gv.getProperty("onsetCs", g.onsetCs));
+            g.durationCs = static_cast<int32_t>(gv.getProperty("durationCs", g.durationCs));
+            g.durationRatio = static_cast<double>(gv.getProperty("durationRatio", g.durationRatio));
+            g.minNotes = static_cast<int32_t>(gv.getProperty("minNotes", g.minNotes));
+        }
+        s.orchestrationTransformer.setTemplateGrouping(g);
+        std::printf("chord template grouping: onsets within %d cs, durations within max(%d cs, %.0f%%), %d+ notes\n",
+                    g.onsetCs, g.durationCs, g.durationRatio * 100, g.minNotes);
+        const bool on = static_cast<bool>(settings.getProperty("chordTemplates", true));
+        juce::String path = settings.getProperty("chordTemplatesPath", config.getProperty("chordTemplates", {})).toString().trim();
+        juce::File f = path.isEmpty() ? appDir.getParentDirectory().getChildFile("tools/chord_templates/chord_templates_v1.json.gz")
+                       : juce::File::isAbsolutePath(path) ? juce::File(path) : models.getChildFile(path);
+        if (path.isNotEmpty() && ! f.existsAsFile())
+            f = configFile.getSiblingFile(juce::File(path).getFileName());
+        s.orchestrationTransformer.chordTemplatesEnabled.store(on);
+        if (on) {
+            auto bank = std::make_shared<ChordTemplates>();
+            std::string err;
+            if (! bank->loadFile(f.getFullPathName().toStdString(), err))
+                fail("chord templates: " + juce::String(err));
+            if (settings.hasProperty("chordTemplateParams")
+                && ! bank->setParamsFromJson(juce::JSON::toString(settings["chordTemplateParams"]).toStdString(), err))
+                fail("chord template params: " + juce::String(err));
+            std::printf("chord templates: on (%zu chords, %s)\n", bank->size(), f.getFileName().toRawUTF8());
+            s.orchestrationTransformer.setChordTemplates(std::move(bank));
+        } else {
+            std::printf("chord templates: off\n");
+        }
+    }
     const auto orchMode = preset.getProperty("orchestrationMode", "jam").toString();
     s.setOrchestrationMode(orchMode.equalsIgnoreCase("accompaniment") ? OrchestrationMode::Accompaniment
                            : orchMode.equalsIgnoreCase("edit")        ? OrchestrationMode::Edit
@@ -308,10 +365,20 @@ int main(int argc, char **argv) {
         UserSettings::setOneInstrumentPerOctave(static_cast<bool>(settings["oneInstrumentPerOctave"]));
     // v1.4 simultaneous "hybrid" (fork 2's trial setting; "simultaneousMode": "hybrid" below sets it too)
     UserSettings::setSimultaneousHybrid(static_cast<bool>(settings.getProperty("simultaneousHybrid", false)));
+    // v1.4 model 2 (Nov 29 2026, default on): after a LATE, the next piano onset fires the chord, whatever the LATE's d
+    UserSettings::setLateAnyOnset(static_cast<bool>(settings.getProperty("lateAnyOnset", true)));
+    // v1.4: each model's pitch / velocity / SHAPE temperature ("model1Temperature" / "model2Temperature"; default 0.5 each)
+    HybridGroupReductionTransformer::silentOtherTemperature.store(static_cast<float>(settings.getProperty("model1Temperature", 0.5)));
+    HybridGroupReductionTransformer::waitOtherTemperature.store(static_cast<float>(settings.getProperty("model2Temperature", 0.5)));
+    std::printf("v1.4 pitch temperatures: model 1 %.2f, model 2 %.2f\n", HybridGroupReductionTransformer::silentOtherTemperature.load(),
+                HybridGroupReductionTransformer::waitOtherTemperature.load());
     // model 1 (piano-silent) only in the piano's silences (Joel, Nov 29 2026; the app's default too); "silentModelOnlyInSilence"
     // overrides
     UserSettings::setSilentModelOnlyInSilence(static_cast<bool>(settings.getProperty("silentModelOnlyInSilence", true)));
     std::printf("model 1 only in piano silences: %s\n", UserSettings::silentModelOnlyInSilence() ? "on" : "off");
+    // the timpani only on the root / dominant of the RT's estimated key (Nov 29 2026); "timpaniRootDominant"
+    CurrentKey::timpaniRootDominant.store(static_cast<bool>(settings.getProperty("timpaniRootDominant", true)));
+    std::printf("timpani only on the key's root / dominant: %s\n", CurrentKey::timpaniRootDominant.load() ? "on" : "off");
     s.outputProcessor = std::make_unique<NullOutput>();
 
     // TD: the Launchpad's TD row (cols 0..6 = 1, 2, 4, ..., 64; the side button = AUTO), callbacks on as live
@@ -411,6 +478,26 @@ int main(int argc, char **argv) {
     std::printf("CD weights (theta, alpha, beta, delta): %.2f %.2f %.2f %.2f\n", DensitySplit::CdController::weight[0].load(),
                 DensitySplit::CdController::weight[1].load(), DensitySplit::CdController::weight[2].load(),
                 DensitySplit::CdController::weight[3].load());
+    // the tremolo boost's cap and overshoot cut: "v2" (default: cap 8, cut after 2 updates or at once above 2x) or "v1"
+    // (cap 10, cut after 3 updates)
+    {
+        using CC = DensitySplit::CdController;
+        const auto boostVersion = settings.getProperty("cdBoost", "v4").toString();
+        const bool v1 = boostVersion.equalsIgnoreCase("v1");
+        // "v4" (default): the slow ramp; "v3": the sized jump; "v2": the first jump to a 30% tremolo share, +2 after
+        CC::boostRamp.store(boostVersion.equalsIgnoreCase("v4"));
+        CC::boostSized.store(boostVersion.equalsIgnoreCase("v3"));
+        CC::boostMaxTheta.store(v1 ? 10.0 : CC::kBoostMaxTheta);
+        CC::cutAfterUpdates.store(v1 ? 3 : CC::kCutAfterUpdates);
+        CC::cutNowRatio.store(v1 ? 1e9 : CC::kCutNowRatio);
+        CC::cutOnPredicted.store(! v1 && static_cast<bool>(settings.getProperty("cdCutOnPredicted", true)));
+        OrchestrationTransformer::releaseOnClash.store(static_cast<bool>(settings.getProperty("releaseOnClash", true)));
+        std::printf("release on clash: %s\n", OrchestrationTransformer::releaseOnClash.load() ? "on" : "off");
+        // the settle time after a boost / cut (cs of music; 0 = none, v1 has none): "cdSettleCs"
+        CC::settleCs.store(static_cast<int32_t>(settings.getProperty("cdSettleCs", v1 ? 0 : CC::kSettleCs)));
+        std::printf("CD boost: %s\n", v1 ? "v1 (cap 10, cut after 3)" : CC::boostRamp.load() ? "v4 (slow ramp, cap 8)" : CC::boostSized.load() ? "v3 (sized jump, cap 8)" : "v2 (cap 8, cut after 2 or above 2x)");
+        std::printf("CD settle time: %d cs\n", static_cast<int>(CC::settleCs.load()));
+    }
     // OD and CD set directly (the viewer's OD / CD fields): over the TD and the preset's OD
     DensitySplit::odOverride.store(static_cast<int32_t>(settings.getProperty("odTarget", 0)));
     DensitySplit::cdOverride.store(static_cast<double>(settings.getProperty("cdTarget", 0.0)));

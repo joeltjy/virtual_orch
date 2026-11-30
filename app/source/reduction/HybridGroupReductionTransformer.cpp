@@ -1,4 +1,6 @@
 #include "VirtualOrch/reduction/HybridGroupReductionTransformer.h"
+
+#include "VirtualOrch/CurrentKey.h"
 #include "VirtualOrch/UserSettings.h"
 #include "VirtualOrch/reduction/GroupChord.h"
 
@@ -204,6 +206,7 @@ auto HybridGroupReductionTransformer::applySettings() -> void {
     const float durP = durationMinP.load();
     s.durationTemperature = durT >= 0 ? std::optional<float>(durT) : std::nullopt;
     s.durationMinP = durP >= 0 ? std::optional<float>(durP) : std::nullopt;
+    s.otherTemperature = silentOtherTemperature.load(); // model 1: pitch / velocity / SHAPE
     silentEngine.setSettings(s);
     auto w = waitEngine.settings();
     w.continuation = false;
@@ -227,6 +230,7 @@ auto HybridGroupReductionTransformer::applySettings() -> void {
     w.durationTemperature = s.durationTemperature; // ... "durationTemperature" / "durationMinP" (both models)
     w.durationMinP = s.durationMinP;
     w.waitCeiling = waitCeiling.load();            // ... and "waitCeiling" (0 = off)
+    w.maxWaitCs = maxWaitCs.load();                // ... and the longest WAIT (0 = 3 s)
     w.startDelayCs = startDelayMs.load() / 10; // ... and "startDelayMs" (v1.2 default 3000)
     w.shortWaitRedraw = shortWaitRedraw.load(); // ... and "shortWaitRedraw"
     w.expiryGraceCs = 20;       // live input arrives ~12 cs late (p90 ~15): wait for it before expiring
@@ -271,12 +275,15 @@ auto HybridGroupReductionTransformer::applySettings() -> void {
     // v1.4: the group model m2_v4: WAIT blocks with group tokens, [LATE d] (at most 2, then give up), [DUR?]
     w.chordTokens = chordModel.load();
     w.maxLates = 2;
+    w.lateAnyOnset = UserSettings::lateAnyOnset(); // trial: after a LATE, the next piano onset fires
+    w.otherTemperature = waitOtherTemperature.load(); // model 2: pitch / velocity / SHAPE (its fire blocks too)
     waitEngine.setSettings(w);
 }
 
 auto HybridGroupReductionTransformer::resetStreams(int32_t now) -> void {
     silentEngine.reset(now);
     waitEngine.reset(now);
+    CurrentKey::clear();
     waitTracker.clear();
     startedAtCs = now;
     streamsStarted = true;
@@ -350,6 +357,8 @@ auto HybridGroupReductionTransformer::setSilent(bool silent, Reason why, int32_t
                                            "2 s of predicted silence", "Accompaniment: the pianist is ignored"};
     SessionLog::add("HYBRID", juce::String(silent ? silentName : waitName) + " from " + juce::String(now) + " ("
                                   + kWhy[static_cast<int>(why)] + ")");
+    if (OpLog::on())
+        OpLog::emit(OpLog::Src::Rt, "RT_HYBRID", {{"model", silent ? "m1" : "m2"}, {"from", now}, {"why", kWhy[static_cast<int>(why)]}});
 }
 
 auto HybridGroupReductionTransformer::cutGeneratedFrom(int32_t now) -> void {
@@ -361,8 +370,8 @@ auto HybridGroupReductionTransformer::cutGeneratedFrom(int32_t now) -> void {
     dropOutputHistoryFrom(now);
     dropItemsFrom(now);
     pushOutputToken(Token{now, static_cast<int32_t>(DenseVocab::DurOffset), static_cast<int32_t>(Vocab::ClearQueue)});
-    silentEngine.dropGeneratedFrom(now);
-    waitEngine.dropGeneratedFrom(now);
+    silentEngine.dropGeneratedFrom(now, std::max(now, nowCs()));
+    waitEngine.dropGeneratedFrom(now, std::max(now, nowCs()));
     eraseStridedFrom(inputData, kEventWidth, now);
     notifyInputDataChanged();
     resetGenerationClock(now); // the generation clock goes back with the cut (see generate)
@@ -730,12 +739,14 @@ auto HybridGroupReductionTransformer::tickCd(const GroupTokenEngine::SplitStats 
     // the counted values, for the log: B, N (and OD) in the 3 s ending at the newest drawn item, where alpha and beta
     // act; T from the OT's newest voiced notes, where theta acts; the orchestra's TD after the OT
     std::optional<double> od, b, n;
+    std::optional<int32_t> musicCs; // the draw frontier: the CD boost's settle time runs on it
     {
         const std::lock_guard<std::mutex> lock(itemMutex);
         int32_t frontier = INT32_MIN;
         for (const auto &r: itemRecords)
             frontier = std::max(frontier, r.onsetCs);
         if (frontier != INT32_MIN) {
+            musicCs = frontier;
             std::set<int32_t> onsets;
             int items = 0, notes = 0;
             for (const auto &r: itemRecords)
@@ -786,6 +797,7 @@ auto HybridGroupReductionTransformer::tickCd(const GroupTokenEngine::SplitStats 
     in.tremoloAvailable = DensitySplit::tremoloAvailable.load();
     in.drew = od1 + od2 + sd1 + sd2 > 0;
     in.clockRunning = clockRunning;
+    in.musicCs = musicCs;
     const auto &cd = cdControl.tick(in);
     using L = DensitySplit::CdController;
     thetaValue.store(static_cast<float>(cd.x[L::Tremolo]));
@@ -854,12 +866,24 @@ auto HybridGroupReductionTransformer::updateHybrid(int32_t now) -> void {
     }
 }
 
+auto HybridGroupReductionTransformer::publishKey(int32_t now) -> void {
+    // the key for the orchestration model's rules (CurrentKey: the timpani on the root / dominant), from the engine
+    // drawing now (both engines hold the piano and every orchestra note)
+    const int32_t key = (silentActive.load() ? silentEngine : waitEngine).estimatedKey(now);
+    if (key != CurrentKey::value.load()) {
+        CurrentKey::value.store(key);
+        if (OpLog::on() && key >= 0)
+            OpLog::emit(OpLog::Src::Rt, "RT_KEY", {{"tonic", key % 12}, {"minor", key >= 12}});
+    }
+}
+
 auto HybridGroupReductionTransformer::generate(int32_t now) -> bool {
     // The settings again, after the mode cut and the hybrid switch of this iteration: the lower bound
     // (onsetLowerBoundCs) must be the one after their cuts, as the legacy Hybrid computes its draw
     // params right before drawing. With the one from the top of the loop, model 1 drew past the notes
     // just cut, seconds ahead, and model 2 was switched out at once (Nov 24 2026).
     applySettings();
+    publishKey(now);
     if (silentActive.load() && (now < startedAtCs + silentStartDelayMs.load() / 10 || silentHeldForPiano)) {
         silentEngine.absorb(now); // model 1's start delay, or the piano is playing (silentModelOnlyInSilence): it listens
         waitEngine.absorb(now);
@@ -870,14 +894,25 @@ auto HybridGroupReductionTransformer::generate(int32_t now) -> bool {
     const bool logging = OpLog::on();
     silentEngine.logDraws = logging;
     waitEngine.logDraws = logging;
+    const auto tStep = std::chrono::steady_clock::now();
     const auto out = active.step(now);
+    const auto tAbsorb = std::chrono::steady_clock::now();
     other.absorb(now);
-    const int32_t cancel = active.takeCancelFrom();
+    const auto tAbsorbEnd = std::chrono::steady_clock::now();
+    genStepMs = std::chrono::duration<double, std::milli>(tAbsorb - tStep).count();
+    genAbsorbMs = std::chrono::duration<double, std::milli>(tAbsorbEnd - tAbsorb).count();
+    genOutputNotes = static_cast<int>(out.size());
+    struct OutputTimer {
+        double &ms;
+        std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+        ~OutputTimer() { ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); }
+    } outputTimer{genOutputMs};
+    const int32_t cancel = active.takeCancelFrom(nowCs()); // the live clock: notes already sent keep sounding
     if (cancel != INT32_MAX) {
         dropOutputHistoryFrom(cancel);
         dropItemsFrom(cancel);
         pushOutputToken(Token{cancel, static_cast<int32_t>(DenseVocab::DurOffset), static_cast<int32_t>(Vocab::ClearQueue)});
-        other.dropGeneratedFrom(cancel);
+        other.dropGeneratedFrom(cancel, nowCs());
         eraseStridedFrom(inputData, kEventWidth, cancel);
         resetAheadThrottle(); // as the legacy cut on input
         // the generation clock (and so the polyphony lower bound, onsetLowerBoundCs) goes back with the cut:
@@ -886,6 +921,7 @@ auto HybridGroupReductionTransformer::generate(int32_t now) -> bool {
         resetGenerationClock(nowCs());
         notifyInputDataChanged();
     }
+    const OutputBatch batch(*this); // the step's notes (a fired chord) reach the playback and the OT together
     for (const auto &n: out) {
         other.mirrorNote(n);
         const int32_t dur = std::clamp(n.durationCs, 1, 995);
@@ -975,7 +1011,7 @@ auto HybridGroupReductionTransformer::rewindFrom(int32_t cut) -> void {
     // to restart both streams, and an empty stream waits for the pianist.
     for (auto *e: {&silentEngine, &waitEngine}) {
         e->interrupt(); // a pending WAIT, its anticipation and any stack being decoded
-        e->dropGeneratedFrom(cut);
+        e->dropGeneratedFrom(cut, nowCs());
     }
     waitTracker.cancel();
     dropItemsFrom(cut);
@@ -1053,10 +1089,26 @@ void HybridGroupReductionTransformer::threadRun() {
             notifyInputDataChanged();
             resetStreams(now);
         }
+        // RT_PRECOMPUTE: the loop's parts while model 2 precomputes (a new precompute starts a new split)
+        const bool precomputing = ! silentActive.load() && waitEngine.precomputing();
+        if (precomputing && ! wasPrecomputing)
+            precomputeSplit = {};
+        wasPrecomputing = precomputing;
+        using Clock = std::chrono::steady_clock;
+        const auto ms = [](Clock::time_point a, Clock::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
+        const auto t0 = Clock::now();
         drainInput();
+        const auto t1 = Clock::now();
         updateHybrid(now);
+        const auto t2 = Clock::now();
         tickTdControl();
         tickOdV2();
+        const auto t3 = Clock::now();
+        if (precomputing) {
+            precomputeSplit.drain += ms(t0, t1);
+            precomputeSplit.hybrid += ms(t1, t2);
+            precomputeSplit.ticks += ms(t2, t3);
+        }
         if (isGenerationStopped()) {
             absorbWhileStopped(now);
             maybeEmitGenerationPauseSoftStopClear();
@@ -1067,7 +1119,24 @@ void HybridGroupReductionTransformer::threadRun() {
         wasGenerationPaused = false;
         // no note this step: nap 2 ms (a key or update wakes the thread at once, InputFilter::onReductionInput),
         // but not between the precompute's model calls: the naps added ~2 ms a call (Nov 24 2026)
-        if (! generate(now) && ! (! silentActive.load() && waitEngine.precomputing()))
+        genStepMs = genAbsorbMs = genOutputMs = 0;
+        genOutputNotes = 0;
+        const auto t4 = Clock::now();
+        const bool drew = generate(now);
+        const auto t5 = Clock::now();
+        if (precomputing) {
+            precomputeSplit.activeStep += genStepMs;
+            precomputeSplit.otherAbsorb += genAbsorbMs;
+            precomputeSplit.outputs += genOutputMs;
+            precomputeSplit.outputNotes += genOutputNotes;
+            precomputeSplit.rest += ms(t3, t4) + std::max(0.0, ms(t4, t5) - genStepMs - genAbsorbMs - genOutputMs);
+            ++precomputeSplit.loops;
+        }
+        if (waitEngine.precomputeTraceCount() != precomputeTraceSeen) {
+            precomputeTraceSeen = waitEngine.precomputeTraceCount();
+            emitPrecomputeTrace();
+        }
+        if (! drew && ! (! silentActive.load() && waitEngine.precomputing()))
             wait(2);
         recordThreadLoopMs(loopStartMs);
     }
@@ -1090,11 +1159,38 @@ auto HybridGroupReductionTransformer::logDraw(const GroupTokenEngine &engine, co
                  {"onset", n.onsetCs}, {"fields", OpLog::Raw{fields}}});
 }
 
+auto HybridGroupReductionTransformer::emitPrecomputeTrace() -> void {
+    if (! OpLog::on())
+        return;
+    const auto &t = waitEngine.lastPrecomputeTrace();
+    const auto &s = precomputeSplit;
+    const auto round2 = [](const std::vector<double> &v) {
+        OpLog::Floats out;
+        for (const double x: v)
+            out.push_back(static_cast<float>(std::round(x * 100.0) / 100.0));
+        return out;
+    };
+    OpLog::emit(OpLog::Src::Rt, "RT_PRECOMPUTE",
+                {{"model", "m2"}, {"status", t.ok ? "done" : t.abandoned ? "abandoned" : "failed"}, {"target", t.targetCs},
+                 {"k", t.k}, {"plus", t.plus}, {"calls", t.calls}, {"infer_ms", t.inferMs}, {"wall_ms", t.wallMs},
+                 {"input_ms", t.inputMs}, {"call_ms", round2(t.callMs)}, {"gap_ms", round2(t.gapMs)},
+                 {"loops", s.loops}, {"loop_drain_ms", s.drain}, {"loop_hybrid_ms", s.hybrid}, {"loop_ticks_ms", s.ticks},
+                 {"loop_step_ms", s.activeStep}, {"loop_absorb_m1_ms", s.otherAbsorb}, {"loop_outputs_ms", s.outputs},
+                 {"loop_output_notes", s.outputNotes}, {"loop_rest_ms", s.rest},
+                 {"p0_ran", t.phase0.ran}, {"p0_state_ms", t.phase0.stateMs}, {"p0_cache_calls", t.phase0.cacheCalls},
+                 {"p0_cache_rollbacks", t.phase0.cacheRollbacks}, {"p0_cache_rebuilds", t.phase0.cacheRebuilds},
+                 {"p0_fed_before", t.phase0.fedBefore}, {"p0_fed_after", t.phase0.fedAfter},
+                 {"p0_tokens", t.phase0.tokens}, {"p0_committed", t.phase0.committed}, {"p0_copy_ms", t.phase0.copyMs},
+                 {"p0_rows", t.phase0.rows}, {"p0_evict_ms", t.phase0.evictMs}, {"p0_run_ms", t.phase0.runMs},
+                 {"p0_post_ms", t.phase0.postMs}});
+}
+
 auto HybridGroupReductionTransformer::logWaitEvent(const GroupTokenEngine::Event &e) -> void {
     // Model 2's WAITs, as RT_WAIT records: "wait" (drawn: d, COUNT k, the onset-step and COUNT draws),
     // then what became of it: "fire", "snap" (a top-3 length), "early" (a piano onset before / between
     // the windows: ordinary input), "expired", "hit" / "miss" (the precomputed branch or not), "short".
-    static const std::set<std::string> kinds{"wait", "fire", "snap", "early", "expired", "hit", "miss", "short", "late", "chord"};
+    static const std::set<std::string> kinds{"wait", "fire", "snap", "early", "expired", "hit", "miss", "short", "late", "chord",
+                                             "branches"}; // branches: the precomputed guesses at a fire (Nov 29 2026)
     if (! OpLog::on() || kinds.count(e.what) == 0)
         return;
     std::vector<OpLog::Field> f{{"model", "m2"}, {"decision", e.what}, {"at", e.atCs}, {"a", e.a}, {"b", e.b}};

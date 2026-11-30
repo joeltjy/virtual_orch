@@ -141,6 +141,17 @@ public:
     bool reuseScratchOnCommit = false;
     [[nodiscard]] auto tokensFed() const -> size_t { return fedTotal; }
     [[nodiscard]] auto lastFailed() const -> bool { return failed; }
+    /**
+     * Roll back instead of rebuilding (Nov 30 2026): when the committed tokens still match the start of what C was
+     * fed, but C holds more than is committed now (a token that was committed became mutable again, e.g. a pending
+     * WAIT with waitTopK > 1) or its last tokens changed, cut C back to the common prefix minus one token and feed
+     * from there (the one token gives the logits) instead of feeding the whole context again. Without eviction the
+     * rows are those a rebuild gives (causal attention). It falls back to the rebuild when the tokens to drop are not
+     * all in C's newest rows (evicted, or reaching the sink rows).
+     */
+    bool rollbackOnMismatch = true;
+    [[nodiscard]] auto rollbacks() const -> int { return rollbackCount; }
+    [[nodiscard]] auto rebuilds() const -> int { return rebuildCount; }
 
 private:
     auto feed(State &cache, std::vector<float> &logits, const std::vector<int32_t> &tokens,
@@ -165,6 +176,8 @@ private:
     int calls = 0;
     size_t fedTotal = 0;
     bool failed = false;
+    int rollbackCount = 0;
+    int rebuildCount = 0;
 };
 
 /** ONNX Runtime backend for the KV exports. */

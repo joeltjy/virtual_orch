@@ -1,11 +1,28 @@
 #include <gtest/gtest.h>
 
 #include <cmath>
+#include <string>
 #include <vector>
 
 #include <VirtualOrch/DensitySplit.h>
 #include <VirtualOrch/OrchestraTdMeter.h>
 #include <VirtualOrch/reduction/TdOnsetBias.h>
+
+namespace {
+/** The CD boost's version for one test (v2 = neither, v3 = sized, v4 = ramp), restored after. */
+struct BoostMode {
+    bool ramp, sized;
+    BoostMode(bool r, bool z) : ramp(DensitySplit::CdController::boostRamp.load()), sized(DensitySplit::CdController::boostSized.load()) {
+        DensitySplit::CdController::boostRamp.store(r);
+        DensitySplit::CdController::boostSized.store(z);
+    }
+    ~BoostMode() {
+        DensitySplit::CdController::boostRamp.store(ramp);
+        DensitySplit::CdController::boostSized.store(sized);
+    }
+};
+} // namespace
+
 
 using DensitySplit::CdController;
 
@@ -227,6 +244,7 @@ TEST(DensitySplit, cdLeversComeDownWhenTheTargetDrops) {
 }
 
 TEST(DensitySplit, cdTriesTremoloEvenWhenTheOtAlmostNeverChoosesIt) {
+    const BoostMode mode{false, false}; // the ordinary step on theta (in v4 theta is the ramp's)
     // the share floor: q ~ 1e-4 at theta 0, long notes (a tremolo note is worth several events): theta's gradient
     // sees a share of at least 0.05, so the step gives theta a real share at once
     struct RarePlant : Plant {
@@ -264,7 +282,9 @@ TEST(DensitySplit, cdStepsAreBoundedPerUpdate) {
     Plant plant;
     for (int i = 0; i < 10; ++i) {
         const auto before = c.current().x;
-        c.tick(plant.input(c.current(), 30.0));
+        const auto why = c.tick(plant.input(c.current(), 30.0)).why;
+        if (why.rfind("tremolo boost", 0) == 0 || why.rfind("tremolo cut", 0) == 0 || why.rfind("tremolo ramp", 0) == 0)
+            continue; // the last-resort jump is meant to exceed the per-update step
         for (int k = 0; k < 4; ++k)
             EXPECT_LE(std::abs(c.current().x[static_cast<size_t>(k)] - before[static_cast<size_t>(k)]), CdController::kMaxStep + 1e-9);
     }
@@ -430,4 +450,288 @@ TEST(DensitySplit, odGammaActsOnAPersistentErrorInsideTheDeadZone) {
     EXPECT_EQ(c.tick(in).why, "dead zone") << "once: could be counting noise";
     in.frontierCs = 100;
     EXPECT_GT(c.tick(in).step, 0.0) << "twice on the same side: act";
+}
+
+// The last-resort tremolo boost: a high target, tremolo on, the counted CD stuck under the band -> theta doubles and holds
+TEST(DensitySplit, cdTremoloBoostWhenStuckUnderAHighTarget) {
+    const BoostMode mode{false, false};
+    DensitySplit::CdController c;
+    DensitySplit::CdController::Input in;
+    in.target = 16.0;
+    in.tremoloAvailable = true;
+    DensitySplit::Curve flatN{}, flatSame{}, dur{}, trem{};
+    for (int i = 0; i < DensitySplit::kCurveN; ++i) {
+        flatN[static_cast<size_t>(i)] = 16.0; // the prediction says on target ...
+        flatSame[static_cast<size_t>(i)] = 0.0;
+        dur[static_cast<size_t>(i)] = 15.0;
+        trem[static_cast<size_t>(i)] = 0.01;
+    }
+    in.sizeCurve = flatN;
+    in.sameCurve = flatSame;
+    in.durCurve = dur;
+    in.tremoloCurve = trem;
+    in.shapeDraws = in.onsetDraws = 5;
+    in.b = 1.0;
+    in.n = 2.0; // ... while 2 play
+    in.t = 1.0;
+    double theta = 0.0;
+    for (int i = 0; i < DensitySplit::CdController::kBoostAfterUpdates; ++i)
+        theta = c.tick(in).x[DensitySplit::CdController::Tremolo];
+    EXPECT_GE(theta, DensitySplit::CdController::kBoostFirstTheta) << "a substantial first jump after the stuck updates";
+    EXPECT_EQ(c.current().why, "tremolo boost (stuck under the band)");
+    const double boosted = theta;
+    theta = c.tick(in).x[DensitySplit::CdController::Tremolo];
+    EXPECT_GE(theta, boosted) << "held while still under the band";
+    for (int i = 0; i < DensitySplit::CdController::kBoostAfterUpdates; ++i)
+        theta = c.tick(in).x[DensitySplit::CdController::Tremolo];
+    EXPECT_GE(theta, boosted + DensitySplit::CdController::kBoostStep - 1e-9) << "still stuck: + kBoostStep";
+    in.n = 16.0; // the counted CD reaches the band: the hold lets go
+    c.tick(in);
+    EXPECT_DOUBLE_EQ(c.current().thetaFloor, 0.0);
+    in.n = 40.0; // and an overshoot halves theta after kCutAfterUpdates
+    const double high = c.current().x[DensitySplit::CdController::Tremolo];
+    for (int i = 0; i < DensitySplit::CdController::kCutAfterUpdates; ++i)
+        c.tick(in);
+    EXPECT_LT(c.current().x[DensitySplit::CdController::Tremolo], high);
+}
+
+TEST(DensitySplit, cdTremoloBoostIsCappedAndAFarOvershootCutsAtOnceButNotTwiceInARow) {
+    const BoostMode mode{false, false};
+    DensitySplit::CdController c;
+    DensitySplit::CdController::Input in;
+    in.target = 16.0;
+    in.tremoloAvailable = true;
+    DensitySplit::Curve flatN{}, flatSame{}, dur{}, trem{};
+    for (int i = 0; i < DensitySplit::kCurveN; ++i) {
+        flatN[static_cast<size_t>(i)] = 16.0;
+        flatSame[static_cast<size_t>(i)] = 0.0;
+        dur[static_cast<size_t>(i)] = 15.0;
+        trem[static_cast<size_t>(i)] = 0.01;
+    }
+    in.sizeCurve = flatN;
+    in.sameCurve = flatSame;
+    in.durCurve = dur;
+    in.tremoloCurve = trem;
+    in.shapeDraws = in.onsetDraws = 5;
+    in.b = 1.0;
+    in.n = 2.0;
+    in.t = 1.0;
+    for (int i = 0; i < 40; ++i)
+        c.tick(in);
+    EXPECT_LE(c.current().thetaFloor, DensitySplit::CdController::kBoostMaxTheta + 1e-9) << "boosts stop at the cap";
+    in.n = 40.0; // > 2x the target: cut on the first update
+    const double before = c.current().x[DensitySplit::CdController::Tremolo];
+    EXPECT_EQ(c.tick(in).why, "tremolo cut (over the band)");
+    const double once = c.current().x[DensitySplit::CdController::Tremolo];
+    EXPECT_LT(once, before);
+    EXPECT_NE(c.tick(in).why, "tremolo cut (over the band)") << "the cooldown: not again on the next update";
+}
+
+TEST(DensitySplit, cdNoTremoloBoostForLowTargetsOrWithoutTheTremoloPad) {
+    DensitySplit::CdController c;
+    DensitySplit::CdController::Input in;
+    in.target = 4.0; // under kBoostMinTarget
+    in.tremoloAvailable = true;
+    DensitySplit::Curve n{}, same{}, dur{}, trem{};
+    for (int i = 0; i < DensitySplit::kCurveN; ++i) {
+        n[static_cast<size_t>(i)] = 4.0;
+        same[static_cast<size_t>(i)] = 0.0;
+        dur[static_cast<size_t>(i)] = 15.0;
+        trem[static_cast<size_t>(i)] = 0.01;
+    }
+    in.sizeCurve = n;
+    in.sameCurve = same;
+    in.durCurve = dur;
+    in.tremoloCurve = trem;
+    in.shapeDraws = in.onsetDraws = 5;
+    in.b = 1.0;
+    in.n = 1.0;
+    in.t = 1.0;
+    for (int i = 0; i < 10; ++i)
+        c.tick(in);
+    EXPECT_NE(c.current().why, "tremolo boost (stuck under the band)");
+    EXPECT_DOUBLE_EQ(c.current().thetaFloor, 0.0);
+}
+
+TEST(DensitySplit, cdTremoloBoostWaitsTheSettleTimeBeforeJudgingAgain) {
+    const BoostMode mode{false, false};
+    using CC = DensitySplit::CdController;
+    CC c;
+    CC::Input in;
+    in.target = 16.0;
+    in.tremoloAvailable = true;
+    DensitySplit::Curve flatN{}, flatSame{}, dur{}, trem{};
+    for (int i = 0; i < DensitySplit::kCurveN; ++i) {
+        flatN[static_cast<size_t>(i)] = 16.0;
+        flatSame[static_cast<size_t>(i)] = 0.0;
+        dur[static_cast<size_t>(i)] = 15.0;
+        trem[static_cast<size_t>(i)] = 0.01;
+    }
+    in.sizeCurve = flatN;
+    in.sameCurve = flatSame;
+    in.durCurve = dur;
+    in.tremoloCurve = trem;
+    in.shapeDraws = in.onsetDraws = 5;
+    in.b = 1.0;
+    in.n = 2.0; // stuck under the band throughout
+    in.t = 1.0;
+    int32_t t = 1000;
+    for (int i = 0; i < CC::kBoostAfterUpdates; ++i, t += 100) {
+        in.musicCs = t;
+        c.tick(in);
+    }
+    ASSERT_EQ(c.current().why, "tremolo boost (stuck under the band)");
+    const int32_t boostedAt = t - 100;
+    const double boosted = c.current().thetaFloor;
+    // updates every 1 s of music: inside the settle time, no second boost however long it stays stuck
+    for (; t < boostedAt + CC::kSettleCs; t += 100) {
+        in.musicCs = t;
+        EXPECT_NE(c.tick(in).why, "tremolo boost again (still under)") << "at " << t;
+        EXPECT_DOUBLE_EQ(c.current().thetaFloor, boosted);
+    }
+    // after it, the stuck count starts afresh: kBoostAfterUpdates more updates for the next boost
+    bool again = false;
+    for (int i = 0; i < CC::kBoostAfterUpdates; ++i, t += 100) {
+        in.musicCs = t;
+        again = c.tick(in).why == "tremolo boost again (still under)";
+    }
+    EXPECT_TRUE(again);
+}
+
+TEST(DensitySplit, cdOvershootCutJudgesThePredictedCdEvenWhileSettling) {
+    const BoostMode mode{false, false};
+    using CC = DensitySplit::CdController;
+    CC c;
+    CC::Input in;
+    in.target = 8.0;
+    in.tremoloAvailable = true;
+    DensitySplit::Curve size{}, same{}, dur{}, trem{};
+    for (int i = 0; i < DensitySplit::kCurveN; ++i) {
+        size[static_cast<size_t>(i)] = 2.0;
+        same[static_cast<size_t>(i)] = 0.0;
+        dur[static_cast<size_t>(i)] = 15.0;
+        trem[static_cast<size_t>(i)] = 0.01;
+    }
+    in.sizeCurve = size;
+    in.sameCurve = same;
+    in.durCurve = dur;
+    in.tremoloCurve = trem;
+    in.shapeDraws = in.onsetDraws = 5;
+    in.b = 1.0;
+    in.n = 2.0; // the counted CD 2: stuck under 8
+    in.t = 1.0;
+    int32_t t = 1000;
+    for (int i = 0; i < CC::kBoostAfterUpdates; ++i, t += 100) {
+        in.musicCs = t;
+        c.tick(in);
+    }
+    ASSERT_EQ(c.current().why, "tremolo boost (stuck under the band)");
+    const double boosted = c.current().x[CC::Tremolo];
+    // inside the settle time: the counted CD reaches the band (8), while the prediction already reads ~2 x 16 = 32
+    in.n = 8.0;
+    for (int i = 0; i < DensitySplit::kCurveN; ++i)
+        size[static_cast<size_t>(i)] = 16.0;
+    in.sizeCurve = size;
+    bool cut = false;
+    // (the curves are pooled over cdPool updates: the prediction passes the band on the 2nd, the cut after 2 more)
+    for (int i = 0; i < CC::kCutAfterUpdates + 3 && ! cut; ++i, t += 100) {
+        in.musicCs = t;
+        cut = c.tick(in).why == "tremolo cut (over the band)";
+    }
+    EXPECT_TRUE(cut) << "cut on the prediction while the counted CD (8) is still in the band";
+    EXPECT_LT(c.current().x[CC::Tremolo], boosted);
+}
+
+TEST(DensitySplit, cdSizedBoostMovesThetaByWhatClosesTheCountedGap) {
+    const BoostMode mode{false, true};
+    using CC = DensitySplit::CdController;
+    CC c;
+    CC::Input in;
+    in.target = 16.0;
+    in.tremoloAvailable = true;
+    DensitySplit::Curve size{}, same{}, dur{}, trem{};
+    for (int i = 0; i < DensitySplit::kCurveN; ++i) {
+        size[static_cast<size_t>(i)] = 8.0;
+        same[static_cast<size_t>(i)] = 0.0;
+        dur[static_cast<size_t>(i)] = 100.0;
+        // a steep tremolo curve: 2% now, +5% per 0.25 of theta
+        trem[static_cast<size_t>(i)] = std::clamp(0.02 + 0.05 * (i - DensitySplit::kCurveZero), 0.0, 1.0);
+    }
+    in.sizeCurve = size;
+    in.sameCurve = same;
+    in.durCurve = dur;
+    in.tremoloCurve = trem;
+    in.shapeDraws = in.onsetDraws = 5;
+    in.b = 1.0;
+    in.n = 8.0; // counted 8 against 16 (under the band): T has to double
+    in.t = 1.0;
+    for (int i = 0; i < CC::kBoostAfterUpdates; ++i)
+        c.tick(in);
+    ASSERT_EQ(c.current().why, "tremolo boost (stuck under the band)");
+    const double theta = c.current().x[CC::Tremolo];
+    EXPECT_GE(theta, CC::kBoostMinJump - 1e-9);
+    EXPECT_LE(theta, 3.0) << "a steep curve needs a small jump (with the ordinary step), not the 30% share's 6";
+}
+
+TEST(DensitySplit, cdRampStepsThetaSlowlyAndCutsOnThePrediction) {
+    using CC = DensitySplit::CdController;
+    const BoostMode mode{true, false};
+    CC c;
+    CC::Input in;
+    in.target = 16.0;
+    in.tremoloAvailable = true;
+    DensitySplit::Curve size{}, same{}, dur{};
+    for (int i = 0; i < DensitySplit::kCurveN; ++i) {
+        size[static_cast<size_t>(i)] = 2.0;
+        same[static_cast<size_t>(i)] = 0.0;
+        dur[static_cast<size_t>(i)] = 15.0;
+    }
+    // the OT's share at theta: 0.1% at 0, odds x e^theta (a logit bonus); the curve is around the current theta
+    const auto tremAround = [](double theta) {
+        DensitySplit::Curve trem{};
+        for (int i = 0; i < DensitySplit::kCurveN; ++i) {
+            const double odds = 0.001 / 0.999 * std::exp(theta + DensitySplit::curveDelta(i));
+            trem[static_cast<size_t>(i)] = odds / (1.0 + odds);
+        }
+        return trem;
+    };
+    in.sizeCurve = size;
+    in.sameCurve = same;
+    in.durCurve = dur;
+    in.shapeDraws = in.onsetDraws = 5;
+    in.b = 1.0;
+    in.n = 2.0; // counted 2 against 16: stuck
+    in.t = 1.0;
+    int32_t t = 1000;
+    const auto tick = [&] {
+        in.tremoloCurve = tremAround(c.current().x[CC::Tremolo]);
+        in.musicCs = t;
+        t += 100;
+        const auto w = c.tick(in).why;
+        return w;
+    };
+    std::string why;
+    for (int i = 0; i < CC::kBoostAfterUpdates; ++i)
+        why = tick();
+    ASSERT_EQ(why, "tremolo ramp (stuck under the band)");
+    const double first = c.current().x[CC::Tremolo];
+    EXPECT_GE(first, 2.5) << "past the dead zone (a 2% share: theta ~3)";
+    EXPECT_LE(first, 4.5) << "not the 6-8 jump";
+    const int32_t rampedAt = t - 100;
+    // inside the settle time: no ramp step (the ordinary step may still move theta)
+    while (t < rampedAt + CC::kSettleCs)
+        EXPECT_NE(tick(), "tremolo ramp again (still under)") << "at " << t;
+    // after it, still stuck: one more step
+    bool again = false;
+    for (int i = 0; i < 3 && ! again; ++i)
+        again = tick() == "tremolo ramp again (still under)";
+    EXPECT_TRUE(again);
+    // the prediction over the band while the counted CD still reads 2 (it lags): cut
+    for (int i = 0; i < DensitySplit::kCurveN; ++i)
+        size[static_cast<size_t>(i)] = 40.0;
+    in.sizeCurve = size;
+    bool cut = false;
+    for (int i = 0; i < 6 && ! cut; ++i)
+        cut = tick() == "tremolo cut (over the band)";
+    EXPECT_TRUE(cut) << "cut on the prediction though the counted CD lags under the band";
 }

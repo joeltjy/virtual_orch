@@ -342,6 +342,76 @@ public:
      */
     static constexpr double kTremoloShareFloor = 0.05;
     static constexpr int kMinCurveDraws = 2;
+    /**
+     * The last-resort tremolo boost (Joel, Nov 29-30 2026). For a high CD target (>= kBoostMinTarget) with the tremolo
+     * pad on, when the counted CD (the window, what plays) has stayed below the band (target / 1.41) for
+     * kBoostAfterUpdates updates in a row:
+     *  - the first boost jumps theta to where the OT's own tremolo curve predicts a real share (kBoostShare of its
+     *    orchestra notes; the curve reaches +6 from here), and to at least kBoostFirstTheta. theta is a logit bonus, so
+     *    doubling a theta near 0 did nothing: Passionate went 0 -> 2 -> 3 with the OT's own share ~0.1% (2 tremolo
+     *    notes in 560); about +6 is where that share becomes audible;
+     *  - each further boost while still stuck adds kBoostStep;
+     *  - theta may not drop below the boost until the counted CD reaches the band.
+     * Boosts stop at kBoostMaxTheta (8): the OT's share is ~75% there already, and at 10 the long tremolo notes piled up
+     * (Grand, sample_07: CD 40 against 16).
+     * The mirror for an overshoot: the counted CD above the band (target x 1.41) for kCutAfterUpdates updates in a row,
+     * or above kCutNowRatio x the target once, halves theta (Grand: theta held at 10 while long tremolo notes built CD
+     * up to 36 against 16; on sample_07 the 3-update cut came ~4 s late).
+     * The counted CD, not the predicted one: in Grand the prediction read 26 while 2-5 played.
+     */
+    static constexpr double kBoostMinTarget = 8.0;
+    static constexpr int kBoostAfterUpdates = 3;
+    static constexpr double kBoostShare = 0.3;
+    static constexpr double kBoostFirstTheta = 6.0;
+    static constexpr double kBoostStep = 2.0;
+    /**
+     * The sized boost (Joel, Nov 30 2026; cdBoost "v3", the default): each boost moves theta by what the tremolo curve
+     * predicts closes the gap between the counted CD and the target (log2(target / counted) in log2 T), instead of
+     * the first jump to a 30% tremolo share and +2 after. The 30% jump was 6-8 for presets whose gap needed far less
+     * (Grand, Passionate: CD 45-60 against 8-16, seen only 3-5 s later). kBoostMinJump: the least a boost moves.
+     */
+    static constexpr double kBoostMinJump = 1.0;
+    static inline std::atomic<bool> boostSized{false}; // v3 only (cdBoost "v3")
+    /**
+     * The slow ramp (Joel, Nov 30 2026; cdBoost "v4", the default): tremolo acts on CD 3-5 s late and almost as a
+     * switch (near 0 nothing, at 6-8 several times over), so a jump overshoots whatever its size. Instead, while the
+     * counted CD is under the band and the prediction (State::measured, which sees a theta change at once) is not over
+     * it: the first step after kBoostAfterUpdates to where the OT's tremolo share starts (kRampStartShare; theta is
+     * a logit bonus, near 0 a step does nothing), then +kRampStep once each settle time has passed. A cut of
+     * kRampCut as soon as the prediction is over the band for cutAfterUpdates updates, whatever the counted CD says
+     * (it lags), or the counted CD is above cutNowRatio x the target.
+     */
+    static constexpr double kRampStep = 1.0;
+    static constexpr double kRampCut = 2.0;
+    static constexpr double kRampStartShare = 0.02;
+    static inline std::atomic<bool> boostRamp{true};
+    static constexpr double kBoostMaxTheta = 8.0;
+    static constexpr int kCutAfterUpdates = 2;
+    static constexpr double kCutNowRatio = 2.0;
+    // the boost's cap and cut as set per run (SampleRender "cdBoost": "v2" = the constants above, the default; "v1" =
+    // Nov 30 morning's: cap 10, cut after 3 updates, no immediate cut), for A/B renders on one binary
+    static inline std::atomic<double> boostMaxTheta{kBoostMaxTheta};
+    static inline std::atomic<int> cutAfterUpdates{kCutAfterUpdates};
+    static inline std::atomic<double> cutNowRatio{kCutNowRatio};
+    /**
+     * The settle time (Joel, Nov 30 2026): after a boost or a cut, kSettleCs of music (the draw frontier) with no further
+     * boost or cut, and the stuck / over counts start afresh after it. Tremolo notes are long and the counted CD is a
+     * 3 s window, so the counted CD takes ~4-5 s to show a theta change; judged sooner, a boost looked still stuck
+     * (boost again -> overshoot) and a cut still over (cut again -> collapse -> boost), as Stormy swung 2 <-> 16. The
+     * ordinary per-update step still runs (it judges by the curves, which see a theta change at once). Without a music
+     * time (Input::musicCs unset) there is no settle time.
+     */
+    static constexpr int32_t kSettleCs = 400;
+    static inline std::atomic<int32_t> settleCs{kSettleCs};
+    /**
+     * The overshoot cut on the predicted CD (Joel, Nov 30 2026): the cut judges the controller's own CD at the drawing
+     * levers (State::measured, from the curves) instead of the counted window, which lags it by ~3 s (Passionate: the
+     * prediction passed 32 at 15 s, the counted CD at 17.5 s; Grand 32 at 15 s, counted 90 at 19 s). Only while the
+     * counted CD is not under the band (where the prediction misled: Grand read 26 while 2-5 played), and through the
+     * settle time (the prediction sees a theta change at once). The counted CD's immediate cut (above kCutNowRatio x)
+     * stays. false (cdBoost v1) = the counted CD only.
+     */
+    static inline std::atomic<bool> cutOnPredicted{true};
 
     enum Lever { Tremolo = 0, Size = 1, Beta = 2, Length = 3, None = -1 }; // theta, alpha, beta, delta
     [[nodiscard]] static auto leverName(int lever) -> const char * {
@@ -356,7 +426,7 @@ public:
      * (Grand: 66% of the orchestra notes tremolo instead of 21%, stacking and group size halved, the biggest onsets
      * 29 -> 19 notes). theta only moves with the tremolo pad on, so the other presets are unchanged.
      */
-    static inline std::array<std::atomic<double>, 4> weight{{8.0, 1.0, 1.0, 1.0}};
+    static inline std::array<std::atomic<double>, 4> weight{{2.0, 1.0, 1.0, 1.0}}; // W_theta 8 -> 2 (Joel, Nov 29 2026)
 
     struct Input {
         double target = 0.0;            // CD*; <= 0: off
@@ -369,6 +439,7 @@ public:
         bool tremoloAvailable = false;
         bool drew = true;
         bool clockRunning = true;
+        std::optional<int32_t> musicCs; // the draw frontier (music time, cs): the settle time runs on it
     };
 
     struct State {
@@ -382,6 +453,13 @@ public:
         std::array<double, 4> step{{0.0, 0.0, 0.0, 0.0}};   // this update's move per lever
         std::array<double, 4> grad{{0.0, 0.0, 0.0, 0.0}};   // d log2 CD / d x per lever (the curves' finite difference)
         double predictedChange = 0.0; // log2 CD the move is predicted to give
+        double thetaFloor = 0.0;      // the tremolo boost: theta stays at least this while the counted CD is under the band
+        int stuckUpdates = 0;         // updates in a row with the counted CD under the band
+        int overUpdates = 0;          // ... and over it
+        int boosts = 0;               // boosts since the counted CD was last in the band
+        int cutCooldown = 0;          // updates before another cut may come (the counted CD lags the cut)
+        int predOverUpdates = 0;      // updates in a row with the predicted CD over the band
+        std::optional<int32_t> settleUntilCs; // no boost or cut before this music time (the last one's settle time)
         int active = None;            // the lever that moved most (for the viewer)
         std::string why = "off";
     };
@@ -436,7 +514,11 @@ public:
         state.measured = std::exp2(now);
         state.error = std::clamp(std::log2(in.target / std::max(state.measured, 0.1)), -kMaxError, kMaxError);
         // which levers can move: a lever with no curve (or no tremolo pad) stays where it is
-        const std::array<bool, 4> movable{{haveT, haveN, haveB, haveT}};
+        // the slow ramp (v4): theta is the ramp's and the cut's alone. The ordinary step, on a weak tremolo gradient, always
+        // took its full +1 per update (0 -> 10 in ~8 updates once the ramp had put theta where the curve rises: the
+        // overshoot of every boost version); alpha, beta and delta keep the ordinary step
+        const bool thetaStep = haveT && (! boostRamp.load() || ! in.tremoloAvailable || in.target < kBoostMinTarget);
+        const std::array<bool, 4> movable{{thetaStep, haveN, haveB, haveT}};
         const int span = static_cast<int>(std::lround(kGradSpan / kCurveStep));
         // g_k: the finite difference of log2 CD over +-kGradSpan of lever k on its curve, within its range
         for (int k = 0; k < 4; ++k) {
@@ -512,6 +594,149 @@ public:
         }
         state.predictedChange = predicted;
         state.why = state.active == None ? (std::abs(state.error) > 1e-9 ? "no lever moves CD" : "on target") : "";
+
+        // the last-resort tremolo boost, on the counted CD
+        const bool windowKnown = in.b.has_value() && in.n.has_value() && in.t.has_value() && state.windowCd > 0.0;
+        const bool underBand = windowKnown && state.windowCd < in.target / std::sqrt(2.0);
+        const bool overBand = windowKnown && state.windowCd > in.target * std::sqrt(2.0);
+        if (state.cutCooldown > 0)
+            --state.cutCooldown;
+        if (underBand && ! boostRamp.load())
+            state.predOverUpdates = 0; // the predicted cut waits for the counted CD to reach the band (v2 / v3)
+        const bool settling = in.musicCs.has_value() && state.settleUntilCs.has_value() && *in.musicCs < *state.settleUntilCs;
+        const auto settleFromNow = [&] {
+            if (in.musicCs.has_value() && settleCs.load() > 0)
+                state.settleUntilCs = *in.musicCs + settleCs.load();
+        };
+        if (! in.tremoloAvailable || in.target < kBoostMinTarget || ! windowKnown) {
+            state.stuckUpdates = state.overUpdates = state.boosts = state.predOverUpdates = 0;
+            state.thetaFloor = 0.0;
+            state.settleUntilCs.reset();
+        } else if (boostRamp.load()) {
+            // the slow ramp (v4): see kRampStep
+            const bool predOver = state.measured > in.target * std::sqrt(2.0);
+            state.predOverUpdates = predOver ? state.predOverUpdates + 1 : 0;
+            // stuck: the counted CD under the band, the prediction not over it (more tremolo is not on its way), and
+            // the last move heard (outside its settle time)
+            state.stuckUpdates = underBand && ! predOver && ! settling ? state.stuckUpdates + 1 : 0;
+            if (! underBand)
+                state.thetaFloor = 0.0; // reached the band: theta is the step's again
+            const int cutAfter = cutAfterUpdates.load();
+            const bool farOver = overBand && state.windowCd > in.target * cutNowRatio.load();
+            const bool firstRamp = state.boosts == 0;
+            if (state.x[Tremolo] > 0.0 && state.cutCooldown == 0 && (state.predOverUpdates >= cutAfter || farOver)) {
+                const double before = state.x[Tremolo];
+                state.x[Tremolo] = std::max(0.0, before - kRampCut);
+                state.step[Tremolo] += state.x[Tremolo] - before;
+                state.active = Tremolo;
+                state.predOverUpdates = state.stuckUpdates = 0;
+                state.cutCooldown = cutAfter;
+                state.thetaFloor = 0.0;
+                settleFromNow();
+                state.why = "tremolo cut (over the band)";
+            } else if (state.stuckUpdates >= (firstRamp ? kBoostAfterUpdates : 1)) {
+                const double before = state.x[Tremolo];
+                double to = before + kRampStep;
+                if (firstRamp && in.tremoloCurve.has_value()) {
+                    // the first step skips the curve's dead zone: to where the OT's tremolo share starts (kRampStartShare)
+                    for (int i = kCurveZero; i < kCurveN; ++i)
+                        if ((*in.tremoloCurve)[static_cast<size_t>(i)] >= kRampStartShare) {
+                            to = std::max(to, before + curveDelta(i));
+                            break;
+                        }
+                }
+                to = std::min({kMax[Tremolo], boostMaxTheta.load(), std::max(to, before)});
+                state.stuckUpdates = 0;
+                if (to > before + 1e-9) {
+                    ++state.boosts;
+                    state.thetaFloor = to;
+                    state.x[Tremolo] = to;
+                    state.step[Tremolo] += to - before;
+                    state.active = Tremolo;
+                    settleFromNow();
+                    state.why = firstRamp ? "tremolo ramp (stuck under the band)" : "tremolo ramp again (still under)";
+                }
+            }
+            if (! underBand && ! predOver)
+                state.boosts = 0; // in the band: a later stuck stretch starts with the first step again
+        } else if (settling || ! underBand) {
+            // over / in the band, or the last boost / cut not heard yet (the counted CD is not judged then; its
+            // counts start afresh after it)
+            state.stuckUpdates = 0;
+            if (! underBand) {
+                state.boosts = 0;
+                state.thetaFloor = 0.0; // reached the band: theta is the step's again
+            }
+            const int cutAfter = cutAfterUpdates.load();
+            const bool predicted = cutOnPredicted.load();
+            const bool predOver = predicted && ! underBand && state.measured > in.target * std::sqrt(2.0);
+            state.predOverUpdates = predOver ? state.predOverUpdates + 1 : 0;
+            bool cut = false;
+            if (settling) {
+                state.overUpdates = 0;
+                cut = predOver && state.predOverUpdates >= cutAfter && state.cutCooldown == 0;
+            } else {
+                const bool farOver = state.windowCd > in.target * cutNowRatio.load() && state.cutCooldown == 0;
+                state.overUpdates = overBand ? state.overUpdates + 1 : 0;
+                const bool countedCut = ! predicted && overBand && state.overUpdates >= cutAfter;
+                const bool predictedCut = predOver && state.predOverUpdates >= cutAfter && state.cutCooldown == 0;
+                cut = countedCut || predictedCut || (overBand && farOver);
+            }
+            if (cut && state.x[Tremolo] > 0.0) {
+                const double before = state.x[Tremolo];
+                state.x[Tremolo] = 0.5 * before;
+                state.step[Tremolo] += state.x[Tremolo] - before;
+                state.active = Tremolo;
+                state.overUpdates = state.predOverUpdates = 0;
+                state.cutCooldown = cutAfter;
+                state.thetaFloor = 0.0;
+                settleFromNow();
+                state.why = "tremolo cut (over the band)";
+            }
+        } else if (++state.stuckUpdates >= kBoostAfterUpdates) {
+            state.overUpdates = 0;
+            const double before = state.x[Tremolo];
+            double boosted = before + kBoostStep;
+            if (boostSized.load() && haveT) {
+                // sized (Joel, Nov 30 2026): the theta whose predicted change in T closes the counted gap,
+                // log2(target / counted), on the tremolo curve (its reach, +6, if the gap is wider); at least
+                // kBoostMinJump so a flat curve still moves
+                const double gap = std::log2(in.target / std::max(state.windowCd, 0.1));
+                const double t0 = logT(kCurveZero, kCurveZero);
+                int iTo = kCurveN - 1;
+                for (int i = kCurveZero; i < kCurveN; ++i)
+                    if (logT(i, kCurveZero) - t0 >= gap) {
+                        iTo = i;
+                        break;
+                    }
+                boosted = before + std::max(kBoostMinJump, curveDelta(iTo));
+            } else if (state.boosts == 0) {
+                // the first: where the OT's curve gives a real tremolo share (its reach, +6, if none does), at least kBoostFirstTheta
+                double fromCurve = before + curveDelta(kCurveN - 1);
+                if (in.tremoloCurve.has_value())
+                    for (int i = kCurveZero; i < kCurveN; ++i)
+                        if ((*in.tremoloCurve)[static_cast<size_t>(i)] >= kBoostShare) {
+                            fromCurve = before + curveDelta(i);
+                            break;
+                        }
+                boosted = std::max(kBoostFirstTheta, fromCurve);
+            }
+            boosted = std::min({kMax[Tremolo], boostMaxTheta.load(), std::max(boosted, before)});
+            ++state.boosts;
+            state.thetaFloor = boosted;
+            state.stuckUpdates = 0;
+            if (boosted > before + 1e-9) {
+                state.x[Tremolo] = boosted;
+                state.step[Tremolo] += boosted - before;
+                state.active = Tremolo;
+                settleFromNow();
+                state.why = state.boosts == 1 ? "tremolo boost (stuck under the band)" : "tremolo boost again (still under)";
+            }
+        }
+        if (state.thetaFloor > state.x[Tremolo]) { // the boost holds while the counted CD is still under the band
+            state.step[Tremolo] += state.thetaFloor - state.x[Tremolo];
+            state.x[Tremolo] = state.thetaFloor;
+        }
         return state;
     }
 

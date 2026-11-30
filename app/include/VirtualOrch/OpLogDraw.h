@@ -28,6 +28,8 @@ struct Draw {
     float p = 0.0f;
     float pModel = 0.0f;
     std::vector<Choice> top;
+    // the model's own top over the WHOLE vocabulary, allowed or not (p_model only; logged for the onset step)
+    std::vector<Choice> fullTop;
     bool forced = false;
 
     [[nodiscard]] auto json() const -> std::string {
@@ -44,6 +46,13 @@ struct Draw {
             .add("p_model", static_cast<double>(pModel)).add("top", OpLog::Raw{tops});
         if (forced)
             o.add("forced", true);
+        if (! fullTop.empty()) {
+            std::string ft = "[";
+            for (size_t i = 0; i < fullTop.size(); ++i)
+                ft += std::string(i ? "," : "") + "[" + std::to_string(fullTop[i].token) + ","
+                      + OpLog::valueJson(static_cast<double>(fullTop[i].pModel)) + "]";
+            o.add("full_top", OpLog::Raw{ft + "]"});
+        }
         return o.str();
     }
 };

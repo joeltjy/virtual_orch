@@ -37,6 +37,11 @@ struct UserSettings {
     [[nodiscard]] static auto simultaneousHybrid() -> bool { return simultaneousHybridFlag.load(std::memory_order_relaxed); }
     static auto setSimultaneousHybrid(bool on) -> void { simultaneousHybridFlag.store(on, std::memory_order_relaxed); }
 
+    /** v1.4 model 2 (Nov 29 2026, default on): after a LATE, the next piano onset fires the chord, whatever the LATE's d
+     *  (in 10 hybrid renders: fires that used a precomputed chord 30% -> 59%). */
+    [[nodiscard]] static auto lateAnyOnset() -> bool { return lateAnyOnsetFlag.load(std::memory_order_relaxed); }
+    static auto setLateAnyOnset(bool on) -> void { lateAnyOnsetFlag.store(on, std::memory_order_relaxed); }
+
     [[nodiscard]] static auto silentModelOnlyInSilence() -> bool {
         return silentModelOnlyInSilenceFlag.load(std::memory_order_relaxed);
     }
@@ -59,5 +64,6 @@ private:
     static inline std::atomic<bool> oneInstrumentPerOctaveFlag{kOneInstrumentPerOctaveDefault};
     static inline std::atomic<bool> showKeySignatureFlag{kShowKeySignatureDefault};
     static inline std::atomic<bool> simultaneousHybridFlag{kSimultaneousHybridDefault};
+    static inline std::atomic<bool> lateAnyOnsetFlag{true}; // default on (Joel, Nov 29 2026)
     static inline std::atomic<bool> silentModelOnlyInSilenceFlag{kSilentModelOnlyInSilenceDefault};
 };

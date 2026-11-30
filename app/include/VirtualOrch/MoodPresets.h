@@ -54,7 +54,7 @@ inline constexpr int kCount = 8;
         {"Mysterious", kPurple, {4, 9, 10}, 3, RegisterRange::kLow, RegisterMix::Mix{0.35f, 0.45f, 0.20f}, 2, 0, 74},
         {"Tender", kSky, {6, 9, 12}, 1, RegisterRange::kAuto, RegisterMix::Mix{0.10f, 0.70f, 0.20f}, 4, 48, 0},
         {"Playful", kLime, {5, 7, 8, 10}, 3, RegisterRange::kHigh, RegisterMix::Mix{0.05f, 0.45f, 0.50f}, 8, 60, 0},
-        {"Passionate", kPink, {6, 8, 9, 12, 13}, 3, RegisterRange::kAuto, RegisterMix::Mix{0.20f, 0.55f, 0.25f}, 4, 0, 0},
+        {"Passionate", kPink, {4, 6, 8, 9, 12, 13}, 3, RegisterRange::kAuto, RegisterMix::Mix{0.20f, 0.55f, 0.25f}, 4, 0, 0},
         {"Heroic", kOrange, {6, 11, 12, 13, 16}, 3, RegisterRange::kMedium, RegisterMix::Mix{0.25f, 0.55f, 0.20f}, 3, 0, 81},
         {"Stormy", kRed, {4, 11, 13, 14, 16}, 4, RegisterRange::kLow, RegisterMix::Mix{0.45f, 0.35f, 0.20f}, 8, 0, 64}, // below E4
         {"Grand", kWhite, {4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16}, 4, RegisterRange::kAuto,

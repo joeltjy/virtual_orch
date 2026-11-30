@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <VirtualOrch/CurrentKey.h>
 #include <VirtualOrch/GeneralMidiPitchRanges.h>
 #include <VirtualOrch/orchestration-models/IodPretrainedTypes.h>
 #include <VirtualOrch/UserSettings.h>
@@ -19,6 +20,23 @@ TEST(IodPretrainedForbid, EmptyPadFullyBansAllFamilies) {
     }
     EXPECT_FALSE(IodPretrainedTypes::isLegalGroupsMask(1, fb.fullyBannedFamilyBits));
     EXPECT_FALSE(IodPretrainedTypes::isLegalGroupsMask(0b1111, fb.fullyBannedFamilyBits));
+}
+
+TEST(IodPretrainedForbid, TimpaniOnlyOnTheKeysRootOrDominant) {
+    const std::vector<int32_t> timpani{16}; // local id 16: timpani alone (range D2-A3)
+    constexpr int32_t kOther = 1 << 3;      // the "other" family
+    const auto banned = [&](int32_t pitch) { return (IodPretrainedTypes::forbidBitsForPitch(timpani, pitch).fullyBannedFamilyBits & kOther) != 0; };
+    CurrentKey::clear(); // no key: any pitch in range
+    EXPECT_FALSE(banned(50));
+    CurrentKey::set(0, false); // C major: C and G only
+    EXPECT_FALSE(banned(48)); // C3
+    EXPECT_FALSE(banned(43)); // G2
+    EXPECT_TRUE(banned(50));  // D3
+    EXPECT_TRUE(IodPretrainedTypes::filterPairsPlayable({IodPretrainedTypes::packProgramDelta(47, 0)}, 50, timpani).empty());
+    CurrentKey::timpaniRootDominant.store(false); // the rule off
+    EXPECT_FALSE(banned(50));
+    CurrentKey::timpaniRootDominant.store(true);
+    CurrentKey::clear();
 }
 
 TEST(IodPretrainedForbid, ViolinOnlySameAsEmpty) {

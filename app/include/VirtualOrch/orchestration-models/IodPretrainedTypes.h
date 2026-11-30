@@ -8,6 +8,7 @@
 #include <utility>
 #include <vector>
 
+#include "VirtualOrch/CurrentKey.h"
 #include "VirtualOrch/GeneralMidiPitchRanges.h"
 #include "VirtualOrch/InstrumentConstants.h"
 #include "VirtualOrch/MusicToken.h"
@@ -175,6 +176,9 @@ inline constexpr std::array<FamilySpec, numFamilies> familySpecs{{
     return false;
 }
 
+/** GM program of the timpani. */
+inline constexpr int32_t kTimpaniGm = 47;
+
 /** Per-family illegal (instr×Δ) bits + fully-banned family mask (Python _forbid_bits). */
 struct ForbidBits {
     std::array<int32_t, numFamilies> familyForbid{};
@@ -192,8 +196,9 @@ struct ForbidBits {
         for (int32_t instrIdx = 0; instrIdx < family.numInstruments; ++instrIdx) {
             const int32_t program = family.programs[instrIdx];
             const auto local = localIdForIodGm(program);
-            const bool programBanned =
-                ! local.has_value() || ! localIdIsActive(instruments, *local);
+            // the timpani only on the key's root or dominant (CurrentKey, from the RT; Nov 29 2026)
+            const bool programBanned = ! local.has_value() || ! localIdIsActive(instruments, *local)
+                                       || (program == kTimpaniGm && ! CurrentKey::timpaniAllowed(pitch));
 
             bool legalAny = false;
             for (const int32_t delta: {-1, 0, 1}) {
@@ -632,6 +637,8 @@ struct EncoderWindow {
         if (! local.has_value() || ! localIdIsActive(instruments, *local))
             continue;
         if (! gmPitchInRange(gm, pitch + 12 * unpackDelta(key)))
+            continue;
+        if (gm == kTimpaniGm && ! CurrentKey::timpaniAllowed(pitch))
             continue;
         out.push_back(key);
     }

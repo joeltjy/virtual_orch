@@ -46,7 +46,7 @@ def main():
     ap.add_argument("--od-targets", nargs="+", type=int, default=None,
                     help="OD only (per second): no preset, TD auto (CD off), these OD targets set directly")
     ap.add_argument("--tremmodel", default="meter", help="CD tremolo model: meter (iteration 12) | note")
-    ap.add_argument("--cdweights", default="8,1,1,1", help="CD lever weights W: theta,alpha,beta,delta")
+    ap.add_argument("--cdweights", default="2,1,1,1", help="CD lever weights W: theta,alpha,beta,delta")
     ap.add_argument("--cdpool", type=int, default=3, help="CD curve pool length (updates); 1 = iteration 9")
     ap.add_argument("--repeat", type=int, default=1, help="runs per configuration")
     ap.add_argument("--out", default=os.path.expanduser(f"~/sample_viewer_runs/td_sweep_{dt.datetime.now():%Y%m%d_%H%M%S}.json"))

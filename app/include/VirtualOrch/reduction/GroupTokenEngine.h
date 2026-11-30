@@ -2,6 +2,7 @@
 
 #include "VirtualOrch/DensitySplit.h"
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <climits>
@@ -101,6 +102,8 @@
  */
 class GroupTokenEngine {
 public:
+    /** The key now (keyWeights over the last ~8 s, ChordTheory::estimateKey): tonic + 12 if minor; -1 with no notes. */
+    auto estimatedKey(int32_t atCs) const -> int32_t;
     static constexpr int32_t kOnsetMax = 9999;
     static constexpr int32_t kDur0 = 10000;
     static constexpr int32_t kPiano0 = 11000;
@@ -115,7 +118,11 @@ public:
     static constexpr int32_t kEps = 6;
     static constexpr int32_t kMaxWait = 300;
     static constexpr int32_t kMaxCount = 10;
-    static constexpr int32_t kMergeCs = 5;
+    static constexpr int32_t kMergeCs = 5; // the training merge: piano notes within 5 cs of a group's first note are one onset
+    // A fire's chord (match rule, inference) also counts the piano keys still down that went down at most this long
+    // before its onset: the first part of a chord the 5 cs merge split (e.g. D5 C4 then A3 9 cs later). Keys down
+    // longer are left out: at the fire a sustained note cannot be told from one carried over a little past its end.
+    static constexpr int32_t kSplitChordCs = 15;
     static constexpr int kBranches = 5;
 
     // chord-token model (m2c, wait3.py)
@@ -135,6 +142,8 @@ public:
     }
     static constexpr auto kOf(int32_t token) -> int32_t { return (token - kK0) / 2 + 1; }
     static constexpr auto plusOf(int32_t token) -> bool { return ((token - kK0) % 2) == 1; }
+    /** The chord's notes for a [K k,+1] token: k, + 1 with the leftover. */
+    static constexpr auto notesOf(int32_t token) -> int32_t { return kOf(token) + (plusOf(token) ? 1 : 0); }
     static constexpr auto lateToken(int32_t d) -> int32_t {
         const int32_t q = ((d + kGrid / 2) / kGrid) * kGrid;
         return kLate0 + (q < kGrid ? kGrid : (q > kLateMax ? kLateMax : q)) / kGrid - 1;
@@ -143,6 +152,10 @@ public:
 
     static constexpr auto waitToken(int32_t d) -> int32_t { return kWait0 + quantizeWait(d) / kGrid - 1; }
     static constexpr auto waitValue(int32_t token) -> int32_t { return (token - kWait0 + 1) * kGrid; }
+    /** The longest WAIT allowed (Settings::maxWaitCs on the grid, at most kMaxWait). */
+    [[nodiscard]] auto maxWait() const -> int32_t {
+        return cfg.maxWaitCs > 0 ? std::clamp(cfg.maxWaitCs / kGrid * kGrid, kGrid, kMaxWait) : kMaxWait;
+    }
     static constexpr auto countToken(int32_t k) -> int32_t {
         return kCount0 + (k < 1 ? 1 : (k > kMaxCount ? kMaxCount : k)) - 1;
     }
@@ -216,6 +229,8 @@ public:
          * orchestra onset allowed now (the effect may be weaker). The share is the plain softmax at onsetTemperature (no nucleus).
          */
         float waitCeiling = 0.0f;
+        /** The longest WAIT model 2 may draw, cs (0 = kMaxWait, the vocabulary's 3 s); the longer WAITs are masked. */
+        int32_t maxWaitCs = 0;
         bool precompute = true;
         /** A fired WAIT whose piano pitch is not in the anticipated top 5 plays the rank-1 branch's notes. */
         bool outsideTopFiveAsRankOne = true;
@@ -280,6 +295,29 @@ public:
         bool chordTokens = false; // v1.4: the group model m2_v4 (WAIT blocks with group tokens)
         /** Chord-token mode: LATEs written in a row before [EXPIRED] gives up (training: at most 2). */
         int32_t maxLates = 2;
+        /**
+         * Chord mode, Nov 29 2026 (Joel): a WAIT is at least waitMinBaseCs + waitMinPerNoteCs x n, n the chord's notes
+         * (K's k, + 1 with the leftover): the K drawn after a WAIT of d is masked to the n it allows; the WAIT itself is
+         * at least the n = 1 value (the chain's K: its own). 0 / 0 = the training floors only (6 / 12 cs).
+         */
+        /**
+         * Nov 29 2026 (Joel): the CD levers only amplify what the model already wants. beta's bonus on the stack cell, and
+         * a positive size bias on a SHAPE x N token, apply only where the model's own probability of that choice
+         * (temperature 1, before any bias or mask) is at least this. With alpha and beta at +6, Passionate and Grand were
+         * forced into stacked clusters and off-key groups. 0 = off.
+         */
+        float leverMinShare = 0.05f; // beta (stacking)
+        /** The same floor for alpha's size bias (0 = none, Joel Nov 29 2026: a group is a consonant shape on its bass, so
+         *  pushing groups bigger adds chord tones; the clashes came from stacking, 0-5 inside groups vs 0-265 between items). */
+        float sizeMinShare = 0.0f;
+        int32_t waitMinBaseCs = 4;
+        int32_t waitMinPerNoteCs = 4;
+        /** After a window closes, the longest a LATE waits for the piano (cs): the LATE tokens over it are masked, and a
+         *  forced LATE only for a piano onset within it (+ the fire window). */
+        int32_t maxLateCs = 30;
+        /** After a LATE the window has no end: the next piano onset fires the chord, whatever the LATE's d (the app's
+         *  default via UserSettings::lateAnyOnset; false here keeps the engine's own tests on the trained behaviour). */
+        bool lateAnyOnset = false;
         /**
          * Dynamic LogitTD (TdController, set by the transformer): the Launchpad TD level (0 = AUTO) and the
          * strength gamma. At an onset draw the onsets lo..hi (c = t - (lo - 1) cs, c >= 1) get
@@ -458,11 +496,15 @@ public:
     auto mirrorNote(const OutNote &note) -> void;
     /** Hybrid switch: forget a pending WAIT, its anticipation and any stack still being decoded. */
     auto interrupt() -> void;
-    /** Hybrid: generated notes from cutCs on leave the context (they were cut from playback). */
-    auto dropGeneratedFrom(int32_t cutCs) -> void;
+    /** Hybrid: generated notes from cutCs on leave the context (they were cut from playback). soundingCs
+        (default: the engine's now): free notes that started by then keep sounding, so the free line
+        still runs to their end. */
+    auto dropGeneratedFrom(int32_t cutCs, int32_t soundingCs = INT32_MIN) -> void;
 
-    /** Generated notes from this onset on were cut (the piano came first): INT32_MAX = none. */
-    auto takeCancelFrom() -> int32_t;
+    /** Generated notes from this onset on were cut (the piano came first): INT32_MAX = none. soundingCs: the
+        playback clock now (the step's now is from before the model calls); free notes that started by then
+        keep sounding, and the free line still runs to their end. */
+    auto takeCancelFrom(int32_t soundingCs = INT32_MIN) -> int32_t;
 
     [[nodiscard]] auto stats() const -> const Stats & { return st; }
     /**
@@ -498,6 +540,34 @@ public:
     [[nodiscard]] auto precomputeComplete() const -> bool;
     /** A precompute is under way: the next step() runs its next model call (the RT should not sleep). */
     [[nodiscard]] auto precomputing() const -> bool { return pending.has_value() && pre.has_value() && ! pre->complete && ! pre->failed; }
+    /** Where one precompute's time went (Nov 30 2026, the RT_PRECOMPUTE record): set when it completes or fails. */
+    struct PrecomputeTrace {
+        bool ok = false;
+        bool abandoned = false; // dropped before it finished (a fire / an early piano onset / a cut came first)
+        int32_t targetCs = 0;
+        int32_t k = 1;
+        bool plus = false;
+        int calls = 0;
+        double inferMs = 0;   // the model calls (precomputeStep), summed
+        double wallMs = 0;    // from the precompute's start (the WAIT) to its end
+        double inputMs = 0;   // in step(), before the precompute's call: piano input, mirrored notes, long holds
+        std::vector<double> callMs; // each precomputeStep
+        std::vector<double> gapMs;  // before each: since the start (the first), else since the previous call's end
+        /** Call 1 (phase 0), split: the context's state from the cache (it may feed the model first), the copy
+         * of that state, the eviction, the 2-token model pass, and the top-5 after it. */
+        struct Phase0 {
+            bool ran = false;
+            double stateMs = 0, copyMs = 0, evictMs = 0, runMs = 0, postMs = 0;
+            int cacheCalls = 0;        // model calls the cache made to catch up
+            int cacheRollbacks = 0, cacheRebuilds = 0; // what the cache did when its tokens no longer matched
+            int64_t fedBefore = 0, fedAfter = 0; // committed tokens in the cache before / after (after < before: rebuilt)
+            int64_t tokens = 0, committed = 0;   // the context asked for, and its committed part
+            int rows = 0;              // KV rows of the copied state
+        } phase0;
+    };
+    [[nodiscard]] auto lastPrecomputeTrace() const -> const PrecomputeTrace & { return precomputeTrace; }
+    /** Incremented whenever lastPrecomputeTrace() changes. */
+    [[nodiscard]] auto precomputeTraceCount() const -> int { return precomputeTraceSeq; }
     std::string lastError;
     /** Record every draw (p, p_model, top 10) for the operation log: OutNote::draws, lastWaitDraws(). */
     bool logDraws = false;
@@ -539,7 +609,6 @@ private:
         int32_t lastOrchPitch = -1;
         int32_t lastPianoCs = INT32_MIN;
         int32_t freeFloorCs = INT32_MIN; // line B: next free onset >= this
-        int32_t freeLineEndCs = INT32_MIN; // freeMonophonic: the end of the last free note
         bool afterExpired = false;       // an EXPIRED since the last piano onset
         int32_t chainK = 0;              // chord mode: [EXPIRED] then a WAIT was drawn; the next draw is that WAIT, this K
     };
@@ -556,6 +625,8 @@ private:
         int32_t kToken = 0;    // the [K k,+1] written
         int lates = 0;         // LATEs written for this target so far (refCs / d are then the last LATE's)
         bool isLate = false;   // the open window is a LATE's: it starts no earlier than refCs (the close)
+        bool anyOnset = false; // lateAnyOnset (Nov 29 2026): after a LATE, the next piano onset fires, whatever d ...
+        int32_t anyOnsetHi = INT32_MAX / 4; // ... up to this (the close + maxLateCs)
         int32_t floorLo = INT32_MIN; // the window starts no earlier than this
         [[nodiscard]] auto lowest() const -> int32_t {
             int32_t m = d;
@@ -570,10 +641,14 @@ private:
             return m;
         }
         /** Before this, a piano onset is early; after hi, the WAIT has expired (over all the lengths). */
-        [[nodiscard]] auto lo() const -> int32_t { return std::max(floorLo, refCs + lowest() - win); }
-        [[nodiscard]] auto hi(bool line) const -> int32_t { return line ? refCs + d : refCs + highest() + win; }
+        [[nodiscard]] auto lo() const -> int32_t { return anyOnset ? floorLo : std::max(floorLo, refCs + lowest() - win); }
+        [[nodiscard]] auto hi(bool line) const -> int32_t {
+            return anyOnset ? anyOnsetHi : line ? refCs + d : refCs + highest() + win;
+        }
         /** The length whose window holds this onset (the drawn one first, then the nearest), if any. */
         [[nodiscard]] auto match(int32_t onsetCs) const -> std::optional<int32_t> {
+            if (anyOnset)
+                return onsetCs >= floorLo && onsetCs <= anyOnsetHi ? std::optional<int32_t>(d) : std::nullopt;
             const auto in = [&](int32_t x) {
                 return onsetCs >= std::max(floorLo, refCs + x - win) && onsetCs <= refCs + x + win;
             };
@@ -627,7 +702,17 @@ private:
         double ms = 0; // inference time
         int calls = 0;
         std::chrono::steady_clock::time_point started = std::chrono::steady_clock::now();
+        // the trace (RT_PRECOMPUTE)
+        std::vector<double> callMs, gapMs;
+        std::chrono::steady_clock::time_point lastEnd = started;
+        bool anyCall = false;
+        double inputMs = 0;
+        PrecomputeTrace::Phase0 phase0;
     };
+    PrecomputeTrace precomputeTrace;
+    int precomputeTraceSeq = 0;
+    /** pre.reset(), recording an unfinished precompute's trace first (abandoned). */
+    auto dropPrecompute() -> void;
 
     auto rel(int32_t absCs) const -> int32_t;
     auto isLine() const -> bool { return cfg.mode != Mode::Unconstrained; }
@@ -765,11 +850,28 @@ private:
     std::optional<OpenGroup> group;
     std::vector<PianoNote> inbox;                       // arrived, not yet applied
     std::vector<std::array<int32_t, 3>> offs;           // (onset, pitch, duration)
+    std::vector<std::pair<int32_t, int32_t>> keysDown;  // (onset, pitch) of the piano keys down now (kSplitChordCs)
+    // the WAIT's consonance veto (Nov 29 2026): while a fire / give-up decodes, no orchestra pitch class a semitone from a
+    // piano key down (any age) unless the piano plays that pitch class too (doubling). 0 = off.
+    uint16_t avoidPcs = 0;
     std::vector<int32_t> releasedDurations;             // the pianist's last released notes (cs)
     int32_t lastPianoVelocity = 64;
     auto estimatedDuration(int32_t heldSoFar) const -> int32_t;
     std::optional<Precompute> pre;
     std::vector<OutNote> mirrored;
+    /** freeMonophonic: the free notes this engine drew, {onset, end}. Not part of the Cursor: a cut
+        restores the cursor from before the cut note, but playback cannot silence a note that has
+        started, so only notes not yet started leave this line (maestro_long_09, Nov 29 2026: a
+        free note cut 3 cs after its onset played on, and the next one was drawn on top of it). */
+    struct FreeNote {
+        int32_t onsetCs = 0;
+        int32_t endCs = 0;
+        bool cut = false; // cut by an earlier piano onset (cutFuture); settled at takeCancelFrom / absorb
+    };
+    std::vector<FreeNote> freeLine;
+    auto freeLineEndCs() const -> int32_t;
+    auto dropFreeLineFrom(int32_t fromCs, int32_t soundingCs) -> void;
+    auto settleCutFreeNotes(int32_t soundingCs) -> void;
     auto gap() const -> int32_t { return cfg.continuation ? 0 : kMergeCs; }
     auto vocab() const -> int32_t { return cfg.continuation ? kContinuationVocab : (cfg.chordTokens ? kGroupVocab : kVocab); }
     auto shape0() const -> int32_t { return cfg.continuation ? kShape0Continuation : kShape0Group; }
@@ -806,6 +908,14 @@ private:
                      uint16_t inferMask = 0) -> std::vector<int32_t>;
     /** A block's pitch classes (bass + shape, or the bass alone). */
     auto blockMask(const std::vector<int32_t> &block) const -> uint16_t;
+    /** Pitch classes a semitone from a piano key down now (any age), minus the pitch classes down (the veto). */
+    auto clashMask() const -> uint16_t;
+    /** `ranges` without the orchestra pitches (kOrch0 ids) whose pitch class is in `avoid`; other ids are kept. */
+    static auto withoutPcs(const std::vector<std::pair<int32_t, int32_t>> &ranges, uint16_t avoid)
+        -> std::vector<std::pair<int32_t, int32_t>>;
+    /** `ranges` without the SHAPE ids whose pitch classes over `bassPitch` meet `avoid`; other ids are kept. */
+    auto withoutShapes(const std::vector<std::pair<int32_t, int32_t>> &ranges, int32_t bassPitch, uint16_t avoid) const
+        -> std::vector<std::pair<int32_t, int32_t>>;
     /** Pitch-class weights of the piano + orchestra notes of the last ~8 s before `atCs`, by duration (the key). */
     auto keyWeights(int32_t atCs) const -> std::array<double, 12>;
     /** Append a block item and return its notes for the OT (at `playCs`), capped by maxFireNotes - `already`. */

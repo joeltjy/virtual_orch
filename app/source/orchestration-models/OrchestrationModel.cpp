@@ -50,6 +50,24 @@ auto OrchestrationModel::recordIncoming(const std::vector<Token> &incoming,
     return newBegin;
 }
 
+auto OrchestrationModel::recordWithResult(const Token &token, std::vector<int32_t> keys, std::vector<int32_t> data,
+                                          int32_t gapClearCs) -> void {
+    const auto stream = currentStream;
+    currentStream = InputStream::Reduction;
+    recordIncoming({token}, gapClearCs);
+    currentStream = stream;
+    if (inputNotes.empty() || inputNotes.back().token.noteId != token.noteId)
+        return; // not a sounding note
+    auto &rec = inputNotes.back();
+    if (keys.empty() && data.empty())
+        return;
+    rec.keysA = keys;
+    rec.keysB = std::move(keys);
+    rec.dataA = data;
+    rec.dataB = std::move(data);
+    rec.hasResult = true;
+}
+
 auto OrchestrationModel::ensembleKeysB(size_t idx) const -> std::vector<int32_t> {
     return VocsepEnsemble::computeKeysB(inputNotes, idx, ensembleAddP.load(), ensembleRemoveP.load());
 }

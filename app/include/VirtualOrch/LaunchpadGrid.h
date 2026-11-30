@@ -30,7 +30,8 @@
  *  Grid rows (row 0 = top of the 8x8):
  *    kModeRow (0)        Jam (col 0) / Accompaniment (col 1) / Step-in = Edit (col 2); the selected
  *                        one is lit
- *    kTdRow (1)          TD levels 8..128 (cols 0..4; 5, 6 unused); side = AUTO_TD toggle (starts off, at TD 8).
+ *    kTdRow (1)          TD levels 8..128 (cols 0..4; 5, 6 unused); side = AUTO_TD toggle (the app starts with it on,
+ *                        Nov 30 2026; tests / replay start off, at TD 8).
  *                        AUTO on: side green, levels unlit. AUTO off: side red, the
  *                        selected level lit. A level press turns AUTO off and selects it.
  *                        Only this class writes TemporalDensity.
@@ -644,6 +645,9 @@ public:
         if (scene_callback)
             scene_callback(idx);
     }
+
+    /** AUTO_TD on / off as its pad does, without the press (the app starts with AUTO on, Nov 30 2026). */
+    auto setTdAutoOn(bool on) -> void { setTdAuto(on); }
 
 private:
     auto selectTdLevel(int levelIndex) -> void {

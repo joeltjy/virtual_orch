@@ -140,7 +140,7 @@ public:
      * The dead zone, the tremolo-first holds, the warm start and the gamma limits stay; the fixed gain, the
      * overshoot rule (m) and the far-off rules are not used.
      */
-    static inline std::atomic<bool> estimatedSlope{false}; // the app: off (the gain rules); sample_render: on by default
+    static inline std::atomic<bool> estimatedSlope{false}; // off here (tests, replay); the app (MainComponent) and sample_render turn it on
     static constexpr double kLambda = 0.5;
     static constexpr double kRhoAlpha = 0.3;
     static constexpr double kRhoMin = 0.1;

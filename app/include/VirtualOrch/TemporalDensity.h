@@ -14,7 +14,7 @@ public:
      * over them.
      */
     static constexpr std::array<int32_t, 5> kLevels{{8, 16, 32, 64, 128}};
-    /** The app starts at TD 8 (AUTO off). */
+    /** The manual level AUTO falls back to, and the start for tests / replay (the app starts on AUTO, Nov 30 2026). */
     static constexpr int32_t kDefault = 8;
 
     [[nodiscard]] static auto get() -> int32_t {

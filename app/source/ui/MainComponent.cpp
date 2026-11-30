@@ -1224,7 +1224,7 @@ void MainComponent::clearModel() {
 
 auto MainComponent::selectedReductionIsDense() const -> bool {
     const auto id = reductionTypeList.getSelectedId();
-    return id >= 2 && id <= 12;
+    return id >= 2 && id <= 13; // 13 = Hybrid v1.4 (it was left out: its presets were "not found for selected type")
 }
 
 auto MainComponent::selectedCheckpointName() const -> juce::String {
@@ -1524,6 +1524,12 @@ void MainComponent::updateModel(const bool loadDefaultPreset) {
                 hy.setDurationSampling(static_cast<float>(static_cast<double>(parsedJson.getProperty("durationTemperature", -1.0))),
                                        static_cast<float>(static_cast<double>(parsedJson.getProperty("durationMinP", -1.0))));
                 hy.setWaitCeiling(static_cast<float>(static_cast<double>(parsedJson.getProperty("waitCeiling", 0.0))));
+                // the models' pitch / velocity / shape temperature (the viewer's "v1.4 model 1 / 2 temperature"; v1.4
+                // presets: 0.5 / 1.0, as the renders), Nov 30 2026
+                HybridGroupReductionTransformer::silentOtherTemperature.store(
+                    static_cast<float>(static_cast<double>(parsedJson.getProperty("model1Temperature", 0.5))));
+                HybridGroupReductionTransformer::waitOtherTemperature.store(
+                    static_cast<float>(static_cast<double>(parsedJson.getProperty("model2Temperature", 0.5))));
                 // v1.4: the voicing bank v4 the OT / playback decode groups with (voicing_bank_v4.json). An absolute
                 // path, or a file name looked up next to the ONNX exports, then next to the JSON.
                 hy.setVoicingBank(nullptr);

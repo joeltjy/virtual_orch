@@ -7,6 +7,7 @@
 #include "VirtualOrch/LaunchpadGrid.h"
 #include "VirtualOrch/ProjectPaths.h"
 #include "VirtualOrch/ui/AppRootComponent.h"
+#include "VirtualOrch/reduction/TdController.h"
 
 //==============================================================================
 class VirtualOrchApplication : public juce::JUCEApplication {
@@ -41,6 +42,12 @@ public:
         OpLog::start(oplogFile);
 
         mainWindow.reset(new MainWindow(getApplicationName()));
+        // As the sample viewer's renders (Nov 30 2026): the TD controller's estimated slope on, and TD on AUTO at
+        // start (a level pad still turns AUTO off). Here, not in MainComponent: tests and log replay keep the old
+        // defaults (off, TD 8).
+        TdController::estimatedSlope.store(true);
+        if (auto *root = dynamic_cast<AppRootComponent *>(mainWindow->getContentComponent()))
+            root->getSession().midiInputProcess.getLaunchpadGrid().setTdAutoOn(true);
     }
 
     void shutdown() override {

@@ -387,8 +387,11 @@ int main(int argc, char **argv) {
     // v1.4 model 2 (Nov 29 2026, default on): after a LATE, the next piano onset fires the chord, whatever the LATE's d
     UserSettings::setLateAnyOnset(static_cast<bool>(settings.getProperty("lateAnyOnset", true)));
     // v1.4: each model's pitch / velocity / SHAPE temperature ("model1Temperature" / "model2Temperature"; default 0.5 each)
-    HybridGroupReductionTransformer::silentOtherTemperature.store(static_cast<float>(settings.getProperty("model1Temperature", 0.5)));
-    HybridGroupReductionTransformer::waitOtherTemperature.store(static_cast<float>(settings.getProperty("model2Temperature", 0.5)));
+    // the viewer's settings, else the model JSON's (v1.4 presets: 0.5 / 1.0, as the app reads them), else 0.5
+    HybridGroupReductionTransformer::silentOtherTemperature.store(
+        static_cast<float>(static_cast<double>(settings.getProperty("model1Temperature", config.getProperty("model1Temperature", 0.5)))));
+    HybridGroupReductionTransformer::waitOtherTemperature.store(
+        static_cast<float>(static_cast<double>(settings.getProperty("model2Temperature", config.getProperty("model2Temperature", 0.5)))));
     std::printf("v1.4 pitch temperatures: model 1 %.2f, model 2 %.2f\n", HybridGroupReductionTransformer::silentOtherTemperature.load(),
                 HybridGroupReductionTransformer::waitOtherTemperature.load());
     // model 1 (piano-silent) only in the piano's silences (Joel, Nov 29 2026; the app's default too); "silentModelOnlyInSilence"

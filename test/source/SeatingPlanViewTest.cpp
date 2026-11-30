@@ -6,6 +6,8 @@
 #include <cstdlib>
 
 #include <VirtualOrch/AppSession.h>
+#include <VirtualOrch/OutputProcessor.h>
+#include <memory>
 #include <VirtualOrch/PerformanceActivity.h>
 #include <VirtualOrch/widgets/InstrumentActiveLightWidget.h>
 
@@ -218,7 +220,7 @@ TEST(PedalFreeze, pedalDownLetsTheOrchestraSoundAndUpStopsIt) {
     std::vector<int32_t> silences;
     midi.onPedalSilence = [&](int32_t t) { silences.push_back(t); };
     const auto cc64 = [&](int value) {
-        midi.handleMidiFrom("test-piano", "Test Piano", juce::MidiMessage::controllerEvent(1, 64, value));
+        midi.handleMidiFrom("test-piano", "Test Piano", juce::MidiMessage::controllerEvent(1, MidiInputProcess::kExpressionPedalCc, value));
     };
 
     EXPECT_FALSE(session.activeReduction().generationPause.get()) << "no pedal yet: the orchestra plays";
@@ -244,7 +246,7 @@ TEST(PedalFreeze, selectingAPedalDeviceStartsSilentUntilThePedalGoesDown) {
     std::vector<int32_t> silences;
     midi.onPedalSilence = [&](int32_t t) { silences.push_back(t); };
     const auto cc64 = [&](const char *id, int value) {
-        midi.handleMidiFrom(id, id, juce::MidiMessage::controllerEvent(1, 64, value));
+        midi.handleMidiFrom(id, id, juce::MidiMessage::controllerEvent(1, MidiInputProcess::kExpressionPedalCc, value));
     };
 
     midi.pedalDeviceSelected(); // a pedal at rest sends nothing
@@ -252,7 +254,7 @@ TEST(PedalFreeze, selectingAPedalDeviceStartsSilentUntilThePedalGoesDown) {
     EXPECT_GE(midi.getPedalSilentForMs(juce::Time::currentTimeMillis()), 0);
     cc64("test-pedal", 0); // up while already silent: no clear
     EXPECT_TRUE(silences.empty());
-    cc64("test-piano", 127); // the piano's sustain is ignored while a pedal device is selected
+    cc64("test-piano", 127); // the piano's orchestra pedal is ignored while a pedal device is selected
     EXPECT_TRUE(session.activeReduction().generationPause.get());
     cc64("test-pedal", 127); // down: sounds
     EXPECT_FALSE(session.activeReduction().generationPause.get());
@@ -264,6 +266,68 @@ TEST(PedalFreeze, selectingAPedalDeviceStartsSilentUntilThePedalGoesDown) {
     midi.pedalDeviceCleared();
     EXPECT_FALSE(session.activeReduction().generationPause.get()) << "no pedal device: the orchestra plays";
     EXPECT_EQ(midi.getPedalSilentForMs(juce::Time::currentTimeMillis()), -1);
+}
+
+namespace {
+class ThruRecorder : public OutputProcessor {
+public:
+    void send(NoteOnEvent) override {}
+    void send(NoteOffEvent) override {}
+    void relayMidi(const juce::MidiMessage &m) override { relayed.push_back(m); }
+    std::vector<juce::MidiMessage> relayed;
+};
+} // namespace
+
+// Nov 30 2026: the expression pedal (CC11) is the orchestra pedal; the sustain pedal (CC64) only sustains the piano's
+// sound: passed through to the DAW (from the piano or the pedal device), never pausing the orchestra.
+TEST(PedalFreeze, theSustainPedalOnlySustainsAndIsPassedThrough) {
+    const juce::ScopedJuceInitialiser_GUI gui;
+    AppSession session;
+    session.selectedMidiInputIdentifier = "test-piano";
+    auto rec = std::make_unique<ThruRecorder>();
+    auto *thru = rec.get();
+    session.outputProcessor = std::move(rec);
+    auto &midi = session.midiInputProcess;
+    midi.setInputThru(true);
+    const auto send = [&](const char *id, int cc, int value) {
+        midi.handleMidiFrom(id, id, juce::MidiMessage::controllerEvent(1, cc, value));
+    };
+    send("test-piano", 64, 0);   // sustain up: the orchestra keeps playing
+    send("test-piano", 64, 127); // sustain down
+    EXPECT_FALSE(session.activeReduction().generationPause.get());
+    ASSERT_EQ(thru->relayed.size(), 2u); // both passed through to the piano channel
+    EXPECT_EQ(thru->relayed[1].getControllerNumber(), 64);
+    send("test-piano", MidiInputProcess::kExpressionPedalCc, 0); // the expression pedal released: stops
+    EXPECT_TRUE(session.activeReduction().generationPause.get());
+    EXPECT_EQ(thru->relayed.size(), 2u) << "the orchestra pedal is not passed through";
+
+    // a separate pedal device: its sustain is passed through too, its expression pedal drives the orchestra
+    session.selectedPedalMidiInputIdentifier = "test-pedal";
+    send("test-pedal", 64, 127);
+    EXPECT_EQ(thru->relayed.size(), 3u);
+    EXPECT_TRUE(session.activeReduction().generationPause.get()) << "sustain does not start the orchestra";
+    send("test-pedal", MidiInputProcess::kExpressionPedalCc, 127);
+    EXPECT_FALSE(session.activeReduction().generationPause.get());
+}
+
+TEST(PedalFreeze, aContinuousExpressionPedalSwitchesWithHysteresis) {
+    const juce::ScopedJuceInitialiser_GUI gui;
+    AppSession session;
+    session.selectedMidiInputIdentifier = "test-piano";
+    auto &midi = session.midiInputProcess;
+    const auto pedal = [&](int value) {
+        midi.handleMidiFrom("test-piano", "Test Piano", juce::MidiMessage::controllerEvent(1, MidiInputProcess::kExpressionPedalCc, value));
+    };
+    pedal(127);
+    EXPECT_FALSE(session.activeReduction().generationPause.get());
+    pedal(60); // between 56 and 72: unchanged (still playing)
+    EXPECT_FALSE(session.activeReduction().generationPause.get());
+    pedal(50); // released
+    EXPECT_TRUE(session.activeReduction().generationPause.get());
+    pedal(68); // between: still stopped
+    EXPECT_TRUE(session.activeReduction().generationPause.get());
+    pedal(80); // pressed
+    EXPECT_FALSE(session.activeReduction().generationPause.get());
 }
 
 } // namespace virtual_orch_test

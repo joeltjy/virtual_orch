@@ -27,7 +27,7 @@
  *                        in Edit, the model's (cols 4-7) in Jam / Accompaniment.
  *   Return               flush your instruments to the model (row 2, side; Edit only)
  *   Backspace            reset the model's instruments (row 3, side; Edit only)
- *   Y U I                mode Step-in (Edit) / Jam / Accompaniment (row 0, cols 0-2)
+ *   Y U I                mode Jam / Accompaniment / Step-in (Edit) (row 0, cols 0-2)
  *   N                    monophonic on / off           (row 6, col 4)
  *   F5 … F12             mood presets 1-8              (row 7, cols 0-7)
  *   F1 F2 F3 F4          top buttons: force restart, RT pause, OT pause, block input

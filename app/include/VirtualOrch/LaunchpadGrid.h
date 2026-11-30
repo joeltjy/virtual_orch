@@ -28,7 +28,7 @@
 /** Launchpad pad state + instrument updates.
  *
  *  Grid rows (row 0 = top of the 8x8):
- *    kModeRow (0)        Edit (col 0) / Jam (col 1) / Accompaniment (col 2); the selected
+ *    kModeRow (0)        Jam (col 0) / Accompaniment (col 1) / Step-in = Edit (col 2); the selected
  *                        one is lit
  *    kTdRow (1)          TD levels 8..128 (cols 0..4; 5, 6 unused); side = AUTO_TD toggle (starts off, at TD 8).
  *                        AUTO on: side green, levels unlit. AUTO off: side red, the
@@ -67,7 +67,7 @@ public:
      * (input / model instrument rows); 2 = two-sided (your instruments cols 0-3, the model's 4-7,
      * presets on row 7). See NEW_LAUNCHPAD_LAYOUT.txt.
      */
-    static constexpr int kLayoutVersion = 2;
+    static constexpr int kLayoutVersion = 3; // 3: mode pads Jam / Accompaniment / Step-in (Nov 30 2026)
     static constexpr int kRows = 8;
     static constexpr int kCols = 8;
     /** Right-hand side column (MIDI notes 19,29,...,89). */
@@ -85,9 +85,10 @@ public:
     static constexpr int kColsPerSide = 4;
     static constexpr int kUserColFirst = 0;
     static constexpr int kModelColFirst = kColsPerSide;
-    static constexpr int kEditCol = 0;
-    static constexpr int kJamCol = 1;
-    static constexpr int kAccompanimentCol = 2;
+    // Jam, Accompaniment, Step-in from the left (Joel, Nov 30 2026; was Step-in, Jam, Accompaniment)
+    static constexpr int kJamCol = 0;
+    static constexpr int kAccompanimentCol = 1;
+    static constexpr int kEditCol = 2;
     static constexpr int kFlushRow = kInstrumentRowFirst;
     static constexpr int kResetRow = kInstrumentRowFirst + 1;
     static constexpr int kTdLevelCount = static_cast<int>(TemporalDensity::kLevels.size());
@@ -190,6 +191,18 @@ public:
      * works in every mode and switches your pads off afterwards. Never set in the live app.
      */
     std::atomic<bool> layout1{false};
+    /**
+     * Log replay of sessions recorded before layout 3 (Nov 30 2026): their mode pads were Step-in / Jam /
+     * Accompaniment from the left. Never set in the live app.
+     */
+    std::atomic<bool> oldModePadOrder{false};
+    /** A mode pad's column in the current order (oldModePadOrder: the recorded column translated). */
+    [[nodiscard]] auto modePadCol(int rowIdx, int colIdx) const -> int {
+        if (rowIdx != kModeRow || ! oldModePadOrder.load(std::memory_order_relaxed) || colIdx < 0 || colIdx > 2)
+            return colIdx;
+        static constexpr int kFromOld[3] = {kEditCol, kJamCol, kAccompanimentCol};
+        return kFromOld[colIdx];
+    }
 
     /**
      * The layout-2 pad with the meaning a layout-1 pad had, or nullopt for a pad that did nothing
@@ -276,7 +289,7 @@ public:
         if (! note.has_value())
             return;
 
-        if (const auto mode = modeForPad(rowIdx, colIdx)) {
+        if (const auto mode = modeForPad(rowIdx, modePadCol(rowIdx, colIdx))) {
             set_led(*note, LaunchpadLighting::colourForModePad(*mode == getSelectedMode()));
             return;
         }
@@ -478,7 +491,7 @@ public:
             colIdx = pad->second;
         }
 
-        if (const auto mode = modeForPad(rowIdx, colIdx)) {
+        if (const auto mode = modeForPad(rowIdx, modePadCol(rowIdx, colIdx))) {
             auto &lastMs = gridLastAcceptMs[static_cast<size_t>(rowIdx)][static_cast<size_t>(colIdx)];
             if (acceptPress(lastMs, now) && mode_callback)
                 mode_callback(*mode);

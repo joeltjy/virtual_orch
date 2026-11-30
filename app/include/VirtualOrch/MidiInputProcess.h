@@ -89,6 +89,16 @@ public:
      */
     std::atomic<bool> layout1PedalPolarity{false};
 
+    /**
+     * The controller of the pedal that makes the orchestra play (Nov 30 2026: the expression pedal, CC11; it was the
+     * sustain pedal, CC64). Pressed (>= 72) the orchestra plays; released (<= 56) it stops and clears (a little
+     * hysteresis for a continuous pedal; CC64 keeps the plain 64 threshold). The sustain pedal (CC64) now only
+     * sustains: it is passed through to the piano channel and never reaches the models (they get each key's own
+     * release, as before). Log replay sets 64: every recorded session used the sustain pedal.
+     */
+    static constexpr int kExpressionPedalCc = 11;
+    std::atomic<int> orchestraPedalCc{kExpressionPedalCc};
+
     /** Record whether the pedal is silencing the orchestra (pedal up), at wall-clock `nowMs`. */
     auto notePedalState(bool silenced, int64_t nowMs) -> void {
         if (silenced) {
@@ -127,8 +137,9 @@ private:
 
     void handleLaunchpadMessage(const juce::MidiMessage &message);
 
-    /** CC64 → generationPause (up pauses and clears, down resumes); ignores everything else. */
-    void handleSustainPedal(const juce::MidiMessage &message);
+    /** The orchestra pedal (orchestraPedalCc) → generationPause (released pauses and clears, pressed resumes);
+     *  ignores everything else. */
+    void handleOrchestraPedal(const juce::MidiMessage &message);
 
     /** `piano`: 0 = MIDI Input, 1 = Additional MIDI (held keys are tracked per piano). */
     void handleNoteOn(int midiNoteNumber, float velocity, int piano = 0);

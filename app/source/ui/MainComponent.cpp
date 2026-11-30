@@ -404,7 +404,7 @@ MainComponent::MainComponent(AppSession &sessionIn) : session(sessionIn) {
         additionalMidiList.setSelectedId(additionalIndex != -1 ? additionalIndex + 2 : 1);
     }
 
-    /* PEDAL MIDI LIST (CC64 → generationPause only) */
+    /* PEDAL MIDI LIST (the orchestra pedal, CC11 expression → generationPause; CC64 sustain → passed through) */
 
     addAndMakeVisible(pedalMidiListLabel);
     pedalMidiListLabel.setText("Pedal MIDI: ", juce::dontSendNotification);

@@ -58,7 +58,9 @@ TEST(KeyboardLaunchpad, groupedByFunctionLayout) {
               (Target{LaunchpadGrid::kFlushRow, LaunchpadGrid::kSideCol, -1}));
     EXPECT_EQ(targetFor(juce::KeyPress::backspaceKey),
               (Target{LaunchpadGrid::kResetRow, LaunchpadGrid::kSideCol, -1}));
-    EXPECT_EQ(targetFor('U'), (Target{LaunchpadGrid::kModeRow, LaunchpadGrid::kJamCol, -1}));
+    EXPECT_EQ(targetFor('Y'), (Target{LaunchpadGrid::kModeRow, LaunchpadGrid::kJamCol, -1}));
+    EXPECT_EQ(targetFor('U'), (Target{LaunchpadGrid::kModeRow, LaunchpadGrid::kAccompanimentCol, -1}));
+    EXPECT_EQ(targetFor('I'), (Target{LaunchpadGrid::kModeRow, LaunchpadGrid::kEditCol, -1}));
     EXPECT_EQ(targetFor('N'), (Target{LaunchpadGrid::kAccompRow, LaunchpadGrid::kPolyphonyColFirst, -1}));
     EXPECT_FALSE(targetFor('.').has_value()); // caps 2-4 (M , .) were dropped
     EXPECT_EQ(targetFor(juce::KeyPress::F5Key), (Target{LaunchpadGrid::kPresetRow, 0, -1}));
@@ -101,8 +103,8 @@ TEST(KeyboardLaunchpad, aKeyDoesWhatItsButtonDoes) {
     EXPECT_FALSE(grid.getGridState(kStrings, kModelEns));
     listener.keyStateChanged(false, &dummy);
 
-    // Y = Edit: now A presses your Flute pad.
-    EXPECT_TRUE(listener.keyPressed(juce::KeyPress('y'), &dummy));
+    // I = Step-in (Edit; the mode pads are Jam / Accompaniment / Step-in): now A presses your Flute pad.
+    EXPECT_TRUE(listener.keyPressed(juce::KeyPress('i'), &dummy));
     EXPECT_EQ(session.orchestrationTransformer.getMode(), OrchestrationMode::Edit);
     listener.keyStateChanged(false, &dummy);
     EXPECT_TRUE(listener.keyPressed(juce::KeyPress('a'), &dummy));
@@ -118,8 +120,8 @@ TEST(KeyboardLaunchpad, aKeyDoesWhatItsButtonDoes) {
     EXPECT_TRUE(TemporalDensity::isAuto());
     listener.keyStateChanged(false, &dummy);
 
-    // I = Accompaniment mode.
-    EXPECT_TRUE(listener.keyPressed(juce::KeyPress('i'), &dummy));
+    // U = Accompaniment mode.
+    EXPECT_TRUE(listener.keyPressed(juce::KeyPress('u'), &dummy));
     EXPECT_EQ(session.orchestrationTransformer.getMode(), OrchestrationMode::Accompaniment);
     listener.keyStateChanged(false, &dummy);
 

@@ -417,15 +417,23 @@ void MidiInputProcess::handleLaunchpadMessage(const juce::MidiMessage &message) 
     }
 }
 
-void MidiInputProcess::handleSustainPedal(const juce::MidiMessage &message) {
-    if (! message.isController() || message.getControllerNumber() != 64)
+void MidiInputProcess::handleOrchestraPedal(const juce::MidiMessage &message) {
+    const int cc = orchestraPedalCc.load(std::memory_order_relaxed);
+    if (! message.isController() || message.getControllerNumber() != cc)
         return;
 
     // Pedal down = the orchestra sounds; pedal up = it stops (pause + clear). With no pedal
-    // device, nothing is paused until the first CC64, so the orchestra plays without a pedal;
-    // selecting a pedal device starts paused (pedalDeviceSelected).
+    // device, nothing is paused until the first pedal message, so the orchestra plays without a pedal;
+    // selecting a pedal device starts paused (pedalDeviceSelected). A continuous pedal (not CC64) switches with
+    // hysteresis: on at >= 72, off at <= 56, unchanged in between.
     const int value = message.getControllerValue();
-    const bool pause = layout1PedalPolarity.load(std::memory_order_relaxed) ? value >= 64 : value < 64;
+    bool pause = false;
+    if (layout1PedalPolarity.load(std::memory_order_relaxed))
+        pause = value >= 64;
+    else if (cc == 64)
+        pause = value < 64;
+    else
+        pause = value <= 56 ? true : value >= 72 ? false : pedalSilenced.load();
     const bool wasSilenced = pedalSilenced.exchange(pause);
     const bool stopped = pause && ! wasSilenced;
     if (OpLog::on()) {
@@ -433,14 +441,14 @@ void MidiInputProcess::handleSustainPedal(const juce::MidiMessage &message) {
         // orchestra in layout-1 sessions and plays it now (both only when it changes).
         const bool changed = pause != wasSilenced;
         OpLog::emit(OpLog::Src::Midi, "PEDAL",
-                    {{"cc", 64}, {"value", value},
+                    {{"cc", cc}, {"value", value},
                      {"state", changed ? OpLog::Value(std::string(value >= 64 ? "down" : "up")) : OpLog::Value()},
                      {"effect", changed ? OpLog::Value(std::string(pause ? "stop" : "play")) : OpLog::Value()},
                      {"app_pedal", true}});
     }
     notePedalState(pause, AppTime::nowMs());
     juce::Logger::writeToLog(
-        "[pedal] CC64 value=" + juce::String(value)
+        "[pedal] CC" + juce::String(cc) + " value=" + juce::String(value)
         + (pause ? " up→pause" : " down→resume")
         + " clockCs=" + juce::String(static_cast<int32_t>(clock.getTime()))
         + " wasPaused="
@@ -507,23 +515,18 @@ void MidiInputProcess::handleMidiFrom(const juce::String &sourceId, const juce::
                                         && sourceId == selectedAdditionalMidiInputIdentifier;
     const bool fromPiano = fromPlayKeyboard || fromAdditionalKeyboard;
 
-    // Pedal keyboard: CC64 → generationPause only, up pauses (no notes / thru / other CCs).
+    // Pedal keyboard: the orchestra pedal → generationPause, the sustain pedal (CC64) → passed through to the piano
+    // channel (it only sustains the piano's sound); nothing else (no notes / other CCs).
     // If it is the same device as the play keyboard, fall through so notes still play.
     const bool fromPedalKeyboard = sourceId.isNotEmpty()
                                    && selectedPedalMidiInputIdentifier.isNotEmpty()
                                    && sourceId == selectedPedalMidiInputIdentifier;
-    if (fromPedalKeyboard && ! fromPiano) {
-        handleSustainPedal(message);
-        return;
-    }
-
-    // No pedal keyboard selected (or it is one of the pianos): take CC64 from the pianos.
-    if (fromPiano && (selectedPedalMidiInputIdentifier.isEmpty() || fromPedalKeyboard))
-        handleSustainPedal(message);
-
-    if (inputThruEnabled && fromPiano
-        && outputProcessor != nullptr
-        && (! allowInputThru || allowInputThru())) {
+    const bool isOrchestraPedal = message.isController()
+                                  && message.getControllerNumber() == orchestraPedalCc.load(std::memory_order_relaxed);
+    const bool isSustain = message.isController() && message.getControllerNumber() == 64 && ! isOrchestraPedal;
+    const auto relay = [&] {
+        if (! inputThruEnabled || outputProcessor == nullptr || (allowInputThru && ! allowInputThru()))
+            return;
         outputProcessor->relayMidi(message);
         if (OpLog::on() && (message.isNoteOnOrOff() || message.isController()))
             OpLog::emit(OpLog::Src::Play, "MIDI_OUT",
@@ -532,7 +535,22 @@ void MidiInputProcess::handleMidiFrom(const juce::String &sourceId, const juce::
                          {"cc", message.isController() ? OpLog::Value(static_cast<int64_t>(message.getControllerNumber())) : OpLog::Value()},
                          {"value", message.isController() ? OpLog::Value(static_cast<int64_t>(message.getControllerValue())) : OpLog::Value()},
                          {"on", message.isNoteOn()}});
+    };
+    if (fromPedalKeyboard && ! fromPiano) {
+        handleOrchestraPedal(message);
+        if (isSustain)
+            relay(); // the sustain pedal sustains the piano's sound (the DAW), nothing else
+        return;
     }
+
+    // No pedal keyboard selected (or it is one of the pianos): take the orchestra pedal from the pianos.
+    if (fromPiano && (selectedPedalMidiInputIdentifier.isEmpty() || fromPedalKeyboard))
+        handleOrchestraPedal(message);
+
+    // Thru: the pianos' notes and controllers (the sustain pedal included) to the piano channel, but not the
+    // orchestra pedal (an expression CC there would change the piano's volume in the DAW)
+    if (fromPiano && ! isOrchestraPedal)
+        relay();
 
     if (mtcClockActive && sourceId == selectedMtcClockIdentifier && message.isQuarterFrame()) {
         const int value = message.getQuarterFrameValue();

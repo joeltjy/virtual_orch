@@ -71,9 +71,11 @@ TEST(AccompanimentMode, isJamLikeForOrchestration) {
     EXPECT_TRUE(isJamLike(OrchestrationMode::Accompaniment));
 }
 
-TEST(AccompanimentGrid, modePadAtColumnTwoSelectsAccompaniment) {
+TEST(AccompanimentGrid, modePadsAreJamAccompanimentStepInFromTheLeft) {
     GridFixture f;
-    EXPECT_EQ(LaunchpadGrid::modeForPad(LaunchpadGrid::kModeRow, 2), OrchestrationMode::Accompaniment);
+    EXPECT_EQ(LaunchpadGrid::modeForPad(LaunchpadGrid::kModeRow, 0), OrchestrationMode::Jam);
+    EXPECT_EQ(LaunchpadGrid::modeForPad(LaunchpadGrid::kModeRow, 1), OrchestrationMode::Accompaniment);
+    EXPECT_EQ(LaunchpadGrid::modeForPad(LaunchpadGrid::kModeRow, 2), OrchestrationMode::Edit);
     f.press(LaunchpadGrid::kModeRow, LaunchpadGrid::kAccompanimentCol);
     ASSERT_EQ(f.requested.size(), 1u);
     EXPECT_EQ(f.requested[0], OrchestrationMode::Accompaniment);

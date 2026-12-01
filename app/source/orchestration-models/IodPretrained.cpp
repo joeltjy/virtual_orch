@@ -164,6 +164,7 @@ auto IodPretrained::init(const char *modelPath) -> void {
     session.reset();
     encoderSession.reset();
     decoderSession.reset();
+    shortDecoderSession.reset();
     cachedHidden.reset();
     juce::String lastError;
 
@@ -202,6 +203,26 @@ auto IodPretrained::init(const char *modelPath) -> void {
                 }
             }
             if (decoderSession != nullptr) {
+#if defined(__APPLE__) && defined(__aarch64__) && ORT_API_VERSION >= 20
+                const auto trimmed = dec.getSiblingFile(dec.getFileNameWithoutExtension() + "_trim.onnx");
+                struct stat source {};
+                if (trimmed.existsAsFile() && stat(dec.getFullPathName().toRawUTF8(), &source) == 0) {
+                    try {
+                        Ort::SessionOptions options;
+                        options.SetIntraOpNumThreads(4);
+                        auto candidate = std::make_unique<Ort::Session>(
+                            sharedOrtEnv(), trimmed.getFullPathName().toRawUTF8(), options);
+                        Ort::AllocatorWithDefaultOptions allocator;
+                        auto stamp = candidate->GetModelMetadata().LookupCustomMetadataMapAllocated("source_stamp", allocator);
+                        const auto expected = std::to_string(source.st_size) + ":" + std::to_string(
+                            source.st_mtimespec.tv_sec * 1000000000LL + source.st_mtimespec.tv_nsec);
+                        if (stamp && expected == stamp.get())
+                            shortDecoderSession = std::move(candidate);
+                    } catch (const Ort::Exception &ex) {
+                        std::fprintf(stderr, "[ort] short decoder unavailable: %s\n", ex.what());
+                    }
+                }
+#endif
                 modelVocabSize = static_cast<size_t>(IodPretrainedTypes::comboVocabSize);
                 return;
             }
@@ -364,7 +385,10 @@ auto IodPretrained::runNoteLogits(IodPretrainedTypes::EncoderWindow &window, int
         // the backbone: once while the window's tokens stay the same (only combo_in changes between steps)
         std::vector<int64_t> ids(window.inputIds.begin(), window.inputIds.end());
         std::vector<int64_t> attention(window.attentionMask.begin(), window.attentionMask.end());
-        if (! cachedHidden.has_value() || ids != cachedIds || attention != cachedAttention) {
+        const bool profiling = OpLog::on();
+        const bool encode = !cachedHidden.has_value() || ids != cachedIds || attention != cachedAttention;
+        double encoderMs = 0.0;
+        if (encode) {
             cachedIds = ids;
             cachedAttention = attention;
             Ort::IoBinding b(*encoderSession);
@@ -377,12 +401,14 @@ auto IodPretrained::runNoteLogits(IodPretrainedTypes::EncoderWindow &window, int
                 b.BindOutput("/backbone/Reshape_2_output_0", Ort::MemoryInfo("Cuda", OrtArenaAllocator, 0, OrtMemTypeDefault));
             else
                 b.BindOutput("/backbone/Reshape_2_output_0", memoryInfo);
+            const auto start = profiling ? juce::Time::getMillisecondCounterHiRes() : 0.0;
             encoderSession->Run(Ort::RunOptions{nullptr}, b);
             b.SynchronizeOutputs();
             auto out = b.GetOutputValues();
             if (out.empty())
                 return {};
             cachedHidden = std::move(out[0]);
+            if (profiling) encoderMs = juce::Time::getMillisecondCounterHiRes() - start;
         }
         std::array<int64_t, nNotesMax * comboLen> comboFlat{};
         for (int32_t n = 0; n < nNotesMax; ++n)
@@ -390,7 +416,9 @@ auto IodPretrained::runNoteLogits(IodPretrainedTypes::EncoderWindow &window, int
                 comboFlat[static_cast<size_t>(n * comboLen + s)] = window.comboIn[static_cast<size_t>(n)][static_cast<size_t>(s)];
         std::vector<int64_t> valid(window.noteValid.begin(), window.noteValid.end());
         std::array<int64_t, 1> index{noteIdx};
-        Ort::IoBinding b(*decoderSession);
+        // On M5 the trimmed CPU graph wins for short windows; Core ML wins on longer ones.
+        auto &decoder = shortDecoderSession && window.nNotes <= 64 ? *shortDecoderSession : *decoderSession;
+        Ort::IoBinding b(decoder);
         b.BindInput("hidden", *cachedHidden);
         b.BindInput("combo_in", Ort::Value::CreateTensor<int64_t>(memoryInfo, comboFlat.data(), comboFlat.size(),
                                                                   comboShape.data(), comboShape.size()));
@@ -399,9 +427,15 @@ auto IodPretrained::runNoteLogits(IodPretrainedTypes::EncoderWindow &window, int
         b.BindInput("note_index", Ort::Value::CreateTensor<int64_t>(memoryInfo, index.data(), index.size(),
                                                                     indexShape.data(), indexShape.size()));
         b.BindOutput("logits", memoryInfo);
-        decoderSession->Run(Ort::RunOptions{nullptr}, b);
+        const auto start = profiling ? juce::Time::getMillisecondCounterHiRes() : 0.0;
+        decoder.Run(Ort::RunOptions{nullptr}, b);
         b.SynchronizeOutputs();
         auto out = b.GetOutputValues();
+        if (profiling)
+            OpLog::emit(OpLog::Src::Ot, "OT_INFERENCE",
+                        {{"notes", window.nNotes}, {"encoder_cached", !encode}, {"encoder_ms", encoderMs},
+                         {"short_decoder", shortDecoderSession.get() == &decoder},
+                         {"decoder_ms", juce::Time::getMillisecondCounterHiRes() - start}});
         if (out.empty() || out[0].GetTensorTypeAndShapeInfo().GetElementCount() < rows)
             return {};
         const float *data = out[0].GetTensorData<float>();

@@ -117,18 +117,6 @@ MainComponent::MainComponent(AppSession &sessionIn) : session(sessionIn) {
         savePresetButton.setEnabled(false);
     };
     presetList.setSelectedId(1, juce::dontSendNotification);
-    // Default preset: version1.1_fast (Hybrid v1.1 with the fp16 simultaneous model + IodPretrained with
-    // ot_robust), loaded once the window exists, through the same path as picking it in the list.
-    juce::MessageManager::callAsync([safe = juce::Component::SafePointer<MainComponent>(this)] {
-        if (safe == nullptr)
-            return;
-        for (int i = 0; i < safe->presetList.getNumItems(); ++i)
-            if (safe->presetList.getItemText(i) == "version1.1_fast") {
-                safe->presetList.setSelectedId(safe->presetList.getItemId(i), juce::sendNotification);
-                break;
-            }
-    });
-
     /* PRESET BUTTONS */
     addAndMakeVisible(leftPresetButton);
     leftPresetButton.onClick = [this] { moveToLeftPreset(); };
@@ -1034,12 +1022,19 @@ MainComponent::MainComponent(AppSession &sessionIn) : session(sessionIn) {
                 .setProperty("visualizationBufferSize", text, nullptr);
     };
 
-    // Prefer the checkpoint for the current reduction type when present.
-    // Must run after UI children exist — updateModel() calls resized().
-    {
-        if (selectPreferredCheckpointForCurrentReduction())
-            updateModel(true);
-    }
+    // Load the startup preset after the controls exist. Its checkpoint is the first model needed.
+    juce::MessageManager::callAsync([safe = juce::Component::SafePointer<MainComponent>(this)] {
+        if (safe == nullptr)
+            return;
+        for (int i = 0; i < safe->presetList.getNumItems(); ++i) {
+            if (safe->presetList.getItemText(i) == "version1.1_fast") {
+                safe->presetList.setSelectedId(safe->presetList.getItemId(i), juce::sendNotificationSync);
+                break;
+            }
+        }
+        if (safe->selectedCheckpointName().isEmpty() && safe->selectPreferredCheckpointForCurrentReduction())
+            safe->updateModel(true);
+    });
 
     setSize(600, UiConstants::appRootSettingsContentHeight);
 

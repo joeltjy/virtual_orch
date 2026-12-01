@@ -9,6 +9,8 @@
 #include "VirtualOrch/TemporalDensity.h"
 #include "VirtualOrch/reduction/DenseTypes.h"
 
+#include "VirtualOrch/reduction/MlxBackend.h"
+
 #include <algorithm>
 #include <random>
 #include <set>
@@ -59,13 +61,21 @@ HybridInformativeWaitReductionTransformer::HybridInformativeWaitReductionTransfo
 auto HybridInformativeWaitReductionTransformer::init(const char *silentModelPath, const char *waitModelPath) -> bool {
     lastInitError.clear();
     std::string error;
-    auto silent = loadOnnx(silentModelPath, static_cast<size_t>(InformativeWaitEngine::kWait0), error);
+    auto silent = StreamingKv::loadMlxModel(silentModelPath, InformativeWaitEngine::kWait0);
+    if (silent)
+        SessionLog::add("HYBRID", "Continuation model loaded with MLX / Metal");
+    else
+        silent = loadOnnx(silentModelPath, InformativeWaitEngine::kWait0, error);
     if (silent == nullptr) {
         lastInitError = "silent-side model (overnight model 1, vocab 11768): " + error;
         reportSamplingError("Hybrid v1.1: " + juce::String(lastInitError));
         return false;
     }
-    auto wait = loadOnnx(waitModelPath, static_cast<size_t>(InformativeWaitEngine::kVocab), error);
+    auto wait = StreamingKv::loadMlxModel(waitModelPath, InformativeWaitEngine::kVocab);
+    if (wait)
+        SessionLog::add("HYBRID", "Playing-side model loaded with MLX / Metal");
+    else
+        wait = loadOnnx(waitModelPath, static_cast<size_t>(InformativeWaitEngine::kVocab), error);
     if (wait == nullptr) {
         lastInitError = "playing-side model (informative WAIT, vocab 11879): " + error;
         reportSamplingError("Hybrid v1.1: " + juce::String(lastInitError));

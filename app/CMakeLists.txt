@@ -159,3 +159,15 @@ add_custom_target(VirtualOrchControllerResources
             "${controller_resources}/aruco"
     VERBATIM)
 add_dependencies(${PROJECT_NAME} VirtualOrchControllerResources)
+
+if(APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64)$" AND
+   (NOT CMAKE_OSX_ARCHITECTURES OR CMAKE_OSX_ARCHITECTURES STREQUAL "arm64"))
+    find_path(MLX_INCLUDE_DIR mlx/mlx.h)
+    find_library(MLX_LIBRARY mlx)
+    if(MLX_INCLUDE_DIR AND MLX_LIBRARY)
+        set_source_files_properties(source/reduction/MlxBackend.cpp PROPERTIES
+            INCLUDE_DIRECTORIES "${MLX_INCLUDE_DIR}" COMPILE_DEFINITIONS VIRTUAL_ORCH_MLX=1)
+        target_link_libraries(VirtualOrch PRIVATE "${MLX_LIBRARY}")
+        target_link_libraries(VirtualOrchLibrary PRIVATE "${MLX_LIBRARY}")
+    endif()
+endif()

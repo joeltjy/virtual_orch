@@ -129,6 +129,7 @@ private:
     // (hidden, combo_in, note_valid, note_index -> one note's logits)
     std::unique_ptr<Ort::Session> encoderSession;
     std::unique_ptr<Ort::Session> decoderSession;
+    std::unique_ptr<Ort::Session> shortDecoderSession;
     bool splitOnCuda = false;
     std::optional<Ort::Value> cachedHidden;
     std::vector<int64_t> cachedIds;

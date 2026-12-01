@@ -220,14 +220,15 @@ AppSession::AppSession()
         activeReduction().requestModeCut(cut, "register change " + OpLog::id('p', OpLog::currentPad) + ": next 1 s kept");
     };
     // A mood preset may change TD and register at once: one cut, as for a TD press.
+    // presetIndex -1 = NO PRESET (the side button of the preset row)
     midiInputProcess.getLaunchpadGrid().preset_callback = [this](int presetIndex) {
         const auto cut = static_cast<int32_t>(clock.getTime()) + kTdCutAheadCs;
-        SessionLog::add("CUT", juce::String("preset ")
-                                   + MoodPresets::all()[static_cast<size_t>(presetIndex)].name
-                                   + ": notes from " + juce::String(cut) + " (now + 1 s) removed");
-        activeReduction().requestModeCut(cut, std::string("preset ")
-                                                  + MoodPresets::all()[static_cast<size_t>(presetIndex)].name + " "
-                                                  + OpLog::id('p', OpLog::currentPad) + ": next 1 s kept");
+        const char *name = presetIndex >= 0 && presetIndex < MoodPresets::kCount
+                               ? MoodPresets::all()[static_cast<size_t>(presetIndex)].name
+                               : "none";
+        SessionLog::add("CUT", juce::String("preset ") + name + ": notes from " + juce::String(cut) + " (now + 1 s) removed");
+        activeReduction().requestModeCut(cut, std::string("preset ") + name + " " + OpLog::id('p', OpLog::currentPad)
+                                                  + ": next 1 s kept");
     };
     midiInputProcess.getLaunchpadGrid().mode_callback = [this](OrchestrationMode mode) {
         setOrchestrationMode(mode);

@@ -249,7 +249,8 @@ auto HybridGroupReductionTransformer::applySettings() -> void {
     w.outsideTopFiveAsRankOne = false;
     w.maxFireNotes = getMaxPolyphony(); // monophonic (cap 1): a fire places one note, not COUNT
     // "hybrid" (Nov 27 2026, viewer trial): the free notes one mono line, the WAIT-fired notes anything
-    w.freeMonophonic = UserSettings::simultaneousHybrid();
+    // MONO (cap 1) wins over hybrid (Nov 30 2026): with both, hybrid lifted the fire cap and a fire placed a chord
+    w.freeMonophonic = UserSettings::simultaneousHybrid() && getMaxPolyphony() != 1;
     if (w.freeMonophonic)
         w.maxFireNotes = 0;
     w.ascendingChords = true; // W's rule: pitch >= the previous one at a shared onset

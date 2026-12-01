@@ -6,6 +6,7 @@
 #include <VirtualOrch/MoodPresets.h>
 #include <VirtualOrch/RegisterRange.h>
 #include <VirtualOrch/TemporalDensity.h>
+#include <VirtualOrch/UserSettings.h>
 
 #include <map>
 #include <optional>
@@ -496,6 +497,91 @@ TEST(LaunchpadGrid, PolyphonyPadsAreTheRightHalfOfRow6) {
         EXPECT_EQ(LaunchpadGrid::polyphonyForPad(LaunchpadGrid::kAccompRow, LaunchpadGrid::kPolyphonyColFirst + i),
                   i + 1);
     EXPECT_TRUE(LaunchpadGrid::registerForPad(LaunchpadGrid::kRegisterRow, 2).has_value());
+}
+
+TEST(LaunchpadGrid, NoPresetLeavesStringEnsembleWithTdAndRegisterAuto) {
+    LaunchpadGrid grid;
+    std::map<int, uint8_t> leds;
+    grid.set_led = [&](int note, uint8_t colour) { leds[note] = colour; };
+    mapAppInstruments(grid);
+    std::vector<int> applied;
+    grid.preset_callback = [&](int idx) { applied.push_back(idx); };
+    grid.setSelectedMode(OrchestrationMode::Jam);
+    const int stormy = 6;
+    grid.handleInput(LaunchpadGrid::kPresetRow, stormy, true, 1000);
+    ASSERT_FALSE(TemporalDensity::isAuto());
+    ASSERT_NE(RegisterRange::highPitch(), RegisterRange::kRtHigh); // Stormy's bound
+    EXPECT_EQ(ledFor(leds, LaunchpadGrid::kPresetRow, LaunchpadGrid::kSideCol), LaunchpadLighting::kGrey);
+
+    grid.handleInput(LaunchpadGrid::kPresetRow, LaunchpadGrid::kSideCol, true, 2000);
+
+    ASSERT_EQ(applied.size(), 2u);
+    EXPECT_EQ(applied[1], -1);
+    for (int row = kStrings; row <= kPerc; ++row)
+        for (int c = 0; c < LaunchpadGrid::kColsPerSide; ++c) {
+            const auto &id = grid.padInstruments[static_cast<size_t>(row)][static_cast<size_t>(model(c))];
+            if (id.has_value())
+                EXPECT_EQ(grid.getGridState(row, model(c)), *id == LaunchpadGrid::kNoPresetInstrument)
+                    << "model pad " << row << "," << c;
+        }
+    EXPECT_TRUE(TemporalDensity::isAuto());
+    EXPECT_TRUE(RegisterRange::isAuto());
+    EXPECT_EQ(RegisterRange::highPitch(), RegisterRange::kRtHigh);
+    EXPECT_EQ(RegisterRange::lowPitch(), RegisterRange::kRtLow);
+    EXPECT_EQ(DensitySplit::presetOd.load(), 0);
+    EXPECT_EQ(grid.getActivePreset(), -1);
+    EXPECT_EQ(ledFor(leds, LaunchpadGrid::kPresetRow, stormy),
+              LaunchpadLighting::dimmed(MoodPresets::all()[stormy].colour, 2));
+    EXPECT_EQ(ledFor(leds, LaunchpadGrid::kPresetRow, LaunchpadGrid::kSideCol), LaunchpadLighting::kWhite);
+}
+
+TEST(LaunchpadGrid, SimultaneousModesMonoHybridAutoAreOneChoice) {
+    const bool hybridBefore = UserSettings::simultaneousHybrid();
+    LaunchpadGrid grid;
+    std::map<int, uint8_t> leds;
+    grid.set_led = [&](int note, uint8_t colour) { leds[note] = colour; };
+    int capChanges = 0;
+    grid.accompaniment_callback = [&] { ++capChanges; };
+    using Mode = LaunchpadGrid::SimultaneousMode;
+    const auto lit = [&](int col) { return ledFor(leds, LaunchpadGrid::kAccompRow, col) != LaunchpadLighting::kOff; };
+    constexpr int mono = LaunchpadGrid::kMonoCol, hybrid = LaunchpadGrid::kHybridCol,
+                  autoCol = LaunchpadGrid::kSimultaneousAutoCol;
+    EXPECT_EQ(hybrid, mono + 1);
+    EXPECT_EQ(autoCol, mono + 2);
+
+    grid.handleInput(LaunchpadGrid::kAccompRow, autoCol, true, 1000);
+    EXPECT_EQ(grid.getSimultaneousMode(), Mode::Auto);
+    EXPECT_FALSE(UserSettings::simultaneousHybrid());
+    EXPECT_EQ(grid.effectivePolyphonyCap(), 0);
+    EXPECT_TRUE(lit(autoCol));
+    EXPECT_FALSE(lit(mono));
+    EXPECT_FALSE(lit(hybrid));
+
+    grid.handleInput(LaunchpadGrid::kAccompRow, hybrid, true, 2000);
+    EXPECT_EQ(grid.getSimultaneousMode(), Mode::Hybrid);
+    EXPECT_TRUE(UserSettings::simultaneousHybrid());
+    EXPECT_EQ(grid.effectivePolyphonyCap(), 0);
+    EXPECT_TRUE(lit(hybrid));
+    EXPECT_FALSE(lit(autoCol));
+
+    // MONO: cap 1, lit alone; it wins over the hybrid flag, which is kept for when MONO is cleared
+    grid.handleInput(LaunchpadGrid::kAccompRow, mono, true, 3000);
+    EXPECT_EQ(grid.getSimultaneousMode(), Mode::Mono);
+    EXPECT_EQ(grid.effectivePolyphonyCap(), 1);
+    EXPECT_TRUE(lit(mono));
+    EXPECT_FALSE(lit(hybrid));
+    // pressing MONO again clears the cap, as before: back to HYBRID
+    grid.handleInput(LaunchpadGrid::kAccompRow, mono, true, 4000);
+    EXPECT_EQ(grid.getSimultaneousMode(), Mode::Hybrid);
+    EXPECT_TRUE(lit(hybrid));
+    // MONO, then AUTO: the cap off
+    grid.handleInput(LaunchpadGrid::kAccompRow, mono, true, 5000);
+    grid.handleInput(LaunchpadGrid::kAccompRow, autoCol, true, 6000);
+    EXPECT_EQ(grid.getSimultaneousMode(), Mode::Auto);
+    EXPECT_EQ(grid.effectivePolyphonyCap(), 0);
+    EXPECT_EQ(capChanges, 6);
+
+    UserSettings::setSimultaneousHybrid(hybridBefore);
 }
 
 TEST(MoodPresets, InstrumentsAreMappedAndValuesValid) {

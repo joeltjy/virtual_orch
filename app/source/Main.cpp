@@ -46,8 +46,11 @@ public:
         // start (a level pad still turns AUTO off). Here, not in MainComponent: tests and log replay keep the old
         // defaults (off, TD 8).
         TdController::estimatedSlope.store(true);
-        if (auto *root = dynamic_cast<AppRootComponent *>(mainWindow->getContentComponent()))
+        if (auto *root = dynamic_cast<AppRootComponent *>(mainWindow->getContentComponent())) {
             root->getSession().midiInputProcess.getLaunchpadGrid().setTdAutoOn(true);
+            // the orchestra is silent until the (expression) pedal is first pressed (Joel, Nov 30 2026)
+            root->getSession().midiInputProcess.startSilentUntilPedal();
+        }
     }
 
     void shutdown() override {

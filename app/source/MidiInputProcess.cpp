@@ -425,15 +425,20 @@ void MidiInputProcess::handleOrchestraPedal(const juce::MidiMessage &message) {
     // Pedal down = the orchestra sounds; pedal up = it stops (pause + clear). With no pedal
     // device, nothing is paused until the first pedal message, so the orchestra plays without a pedal;
     // selecting a pedal device starts paused (pedalDeviceSelected). A continuous pedal (not CC64) switches with
-    // hysteresis: on at >= 72, off at <= 56, unchanged in between.
+    // hysteresis (unchanged between 56 and 72); the expression pedal is reversed (127 at rest, 0 pressed):
+    // pressed <= 56 plays, released >= 72 stops.
     const int value = message.getControllerValue();
     bool pause = false;
     if (layout1PedalPolarity.load(std::memory_order_relaxed))
         pause = value >= 64;
     else if (cc == 64)
         pause = value < 64;
-    else
-        pause = value <= 56 ? true : value >= 72 ? false : pedalSilenced.load();
+    else {
+        const bool reversed = orchestraPedalReversed.load(std::memory_order_relaxed);
+        const bool pressed = reversed ? value <= 56 : value >= 72;
+        const bool released = reversed ? value >= 72 : value <= 56;
+        pause = released ? true : pressed ? false : pedalSilenced.load();
+    }
     const bool wasSilenced = pedalSilenced.exchange(pause);
     const bool stopped = pause && ! wasSilenced;
     if (OpLog::on()) {
@@ -442,7 +447,7 @@ void MidiInputProcess::handleOrchestraPedal(const juce::MidiMessage &message) {
         const bool changed = pause != wasSilenced;
         OpLog::emit(OpLog::Src::Midi, "PEDAL",
                     {{"cc", cc}, {"value", value},
-                     {"state", changed ? OpLog::Value(std::string(value >= 64 ? "down" : "up")) : OpLog::Value()},
+                     {"state", changed ? OpLog::Value(std::string(pause ? "up" : "down")) : OpLog::Value()},
                      {"effect", changed ? OpLog::Value(std::string(pause ? "stop" : "play")) : OpLog::Value()},
                      {"app_pedal", true}});
     }
@@ -478,6 +483,15 @@ void MidiInputProcess::pedalDeviceSelected() {
         OpLog::emit(OpLog::Src::Midi, "PEDAL_DEVICE", {{"selected", true}, {"effect", "stop"}});
     activeReduction().setGenerationPause(true, "pedal device selected");
     SessionLog::add("PEDAL", "pedal device selected: orchestra silent until pedal down");
+}
+
+void MidiInputProcess::startSilentUntilPedal() {
+    pedalSilenced = true;
+    notePedalState(true, AppTime::nowMs());
+    if (OpLog::on())
+        OpLog::emit(OpLog::Src::Midi, "PEDAL_START", {{"effect", "stop"}});
+    activeReduction().setGenerationPause(true, "pedal not pressed yet");
+    SessionLog::add("PEDAL", "start: orchestra silent until the pedal is pressed");
 }
 
 void MidiInputProcess::pedalDeviceCleared() {

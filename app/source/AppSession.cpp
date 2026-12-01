@@ -555,6 +555,9 @@ auto AppSession::setMusicModelArch(MusicModelArch arch) -> void {
     musicModelArch = arch;
     bindActiveMusicBackend();
     setOnInputDataChanged(std::move(callback));
+    // the pedal's silence holds across a switch of model (the pause is the active reduction's own flag)
+    if (midiInputProcess.isPedalSilenced())
+        activeReduction().setGenerationPause(true, "pedal");
 }
 
 auto AppSession::isMusicModelLoaded() const -> bool {

@@ -80,6 +80,15 @@ public:
      */
     void pedalDeviceSelected();
 
+    /**
+     * App start (Nov 30 2026): the orchestra is silent until the orchestra pedal is first pressed (a pedal at rest
+     * sends nothing). Without a pedal the orchestra never plays.
+     */
+    void startSilentUntilPedal();
+
+    /** The pedal keeps the orchestra silent (released, or not pressed yet since startSilentUntilPedal). */
+    [[nodiscard]] auto isPedalSilenced() const -> bool { return pedalSilenced.load(); }
+
     /** The pedal device was cleared (the pianos' CC64 is used again): the orchestra sounds. */
     void pedalDeviceCleared();
 
@@ -98,6 +107,11 @@ public:
      */
     static constexpr int kExpressionPedalCc = 11;
     std::atomic<int> orchestraPedalCc{kExpressionPedalCc};
+    /**
+     * The expression pedal reads 127 at rest and goes towards 0 when pressed (Joel's, Nov 30 2026 session log): so
+     * pressed = value <= 56 (the orchestra plays), released = value >= 72 (it stops). False: the usual polarity.
+     */
+    std::atomic<bool> orchestraPedalReversed{true};
 
     /** Record whether the pedal is silencing the orchestra (pedal up), at wall-clock `nowMs`. */
     auto notePedalState(bool silenced, int64_t nowMs) -> void {

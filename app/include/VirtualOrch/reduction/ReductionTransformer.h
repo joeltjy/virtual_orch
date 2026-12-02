@@ -42,7 +42,9 @@ enum class MusicModelArch : uint8_t {
     /** Hybrid v1.3 (event-tokenized model 1 / model 2): HybridEventReductionTransformer. */
     DenseHybridEvent,
     /** Hybrid v1.2 (model 1 silent / chord-token model 2 playing): HybridChordTokenReductionTransformer. */
-    DenseHybridChordToken
+    DenseHybridChordToken,
+    /** Hybrid v1.4 (group tokens: m1_v4 silent / m2_v4 playing): HybridGroupReductionTransformer. */
+    DenseHybridGroup
 };
 
 [[nodiscard]] inline auto isDenseMusicArch(MusicModelArch arch) -> bool {
@@ -52,7 +54,8 @@ enum class MusicModelArch : uint8_t {
         || arch == MusicModelArch::DenseMelodyFirst
         || arch == MusicModelArch::DenseAnticipatedWait || arch == MusicModelArch::DenseHybrid
         || arch == MusicModelArch::DenseInformativeWait || arch == MusicModelArch::DenseHybridInformativeWait
-        || arch == MusicModelArch::DenseHybridEvent || arch == MusicModelArch::DenseHybridChordToken;
+        || arch == MusicModelArch::DenseHybridEvent || arch == MusicModelArch::DenseHybridChordToken
+        || arch == MusicModelArch::DenseHybridGroup;
 }
 
 /**
@@ -303,6 +306,24 @@ protected:
     auto applySympatheticWarp(int32_t &onsetCs, int32_t &durationCs) const -> void;
 
     /**
+     * Output batch (Nov 30 2026): between begin and end, delivered notes are stamped (vocsep) and kept in the output
+     * history one by one as before, but reach the playback and OT queues together at the end, so the OT pulls a
+     * step's notes (a chord) at once instead of one per vocsep call. Nested batches join the outer one.
+     */
+    auto beginOutputBatch() -> void {
+        if (outputBatchDepth.fetch_add(1) == 0)
+            outputBatchThread.store(juce::Thread::getCurrentThreadId());
+    }
+    auto endOutputBatch() -> void;
+    struct OutputBatch {
+        ReductionTransformer &rt;
+        explicit OutputBatch(ReductionTransformer &r) : rt(r) { rt.beginOutputBatch(); }
+        ~OutputBatch() { rt.endOutputBatch(); }
+        OutputBatch(const OutputBatch &) = delete;
+        auto operator=(const OutputBatch &) -> OutputBatch & = delete;
+    };
+
+    /**
      * Earliest onset the next generated note may have: currentTime, raised by the accompaniment
      * polyphony cap (generated notes still sounding at currentTime, see PolyphonyCap.h).
      */
@@ -448,4 +469,8 @@ protected:
     DurationLogitSnapshot durationLogitSnapshot;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ReductionTransformer)
+private:
+    std::atomic<int> outputBatchDepth{0};
+    std::atomic<juce::Thread::ThreadID> outputBatchThread{nullptr}; // only its deliveries are deferred
+    std::vector<Token> outputBatch; // delivered during a batch, queued at its end (that thread only)
 };

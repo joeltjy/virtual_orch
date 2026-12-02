@@ -413,3 +413,14 @@ auto IodPretrainedTD::getOutput(const std::vector<Token> &incomingTokens,
     NoteWindow::trimToLastNotes(history);
     return result;
 }
+
+auto IodPretrainedTD::recordPreOrchestrated(const Token &token, const std::vector<std::pair<int32_t, int32_t>> &gmDelta) -> void {
+    using namespace IodPretrainedTypes;
+    std::vector<int32_t> pairs;
+    for (const auto &[gmProgram, delta]: gmDelta)
+        pairs.push_back(packProgramDelta(gmProgram, delta));
+    const auto combo = comboFromPairs(pairs);
+    // keys as the model's own decode gives them (pairsFromCombo of the combo), so the ensemble compares like with like
+    auto keys = VocsepEnsemble::sortedUnique(pairsFromCombo(combo));
+    recordWithResult(token, std::move(keys), dataFromCombo(combo), historyGapClearCs);
+}

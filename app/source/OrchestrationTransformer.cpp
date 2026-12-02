@@ -1,4 +1,7 @@
 #include "VirtualOrch/OrchestrationTransformer.h"
+#include "VirtualOrch/DensitySplit.h"
+#include "VirtualOrch/reduction/GroupChord.h"
+#include "VirtualOrch/CurrentKey.h"
 #include "VirtualOrch/TemporalDensity.h"
 #include "VirtualOrch/OpLog.h"
 #include "VirtualOrch/AppTime.h"
@@ -179,15 +182,25 @@ auto OrchestrationTransformer::applyTokenUpdates() -> void {
         // note the OT made from it, whatever pitch / velocity it was given (matched by the source note id), and for
         // the post-OT TD meter (a provisional 5 s tremolo would count 40 events).
         if (update.oldNote.keyId < 0 && update.oldNote.noteId >= 0) {
+            int32_t meterCs = update.newNote.getRealDuration();
             for (auto &note: outputHistory) {
-                if (note.sourceNoteId != update.oldNote.noteId || note.token.duration == update.newNote.duration)
+                if (note.sourceNoteId != update.oldNote.noteId)
+                    continue;
+                auto duration = update.newNote.duration;
+                // released on a clash: the OFF may shorten it further, never lengthen it again
+                if (const auto it = releasedOnClash.find({note.sourceNoteId, note.localInstrumentId, note.token.getPitch(), note.token.time});
+                    it != releasedOnClash.end()) {
+                    duration = std::min(duration, static_cast<int32_t>(Vocab::DurOffset) + it->second);
+                    meterCs = std::min(meterCs, it->second);
+                }
+                if (note.token.duration == duration)
                     continue;
                 TokenUpdate own{note.token, note.token};
-                own.newNote.duration = update.newNote.duration;
-                note.token.duration = update.newNote.duration;
+                own.newNote.duration = duration;
+                note.token.duration = duration;
                 outputDurationUpdates.push(own);
             }
-            tdMeter.setDuration(update.oldNote.noteId, update.newNote.getRealDuration());
+            tdMeter.setDuration(update.oldNote.noteId, meterCs);
         }
 
         // OT midi history is retagged as piano (15); note-off updates use reduction instr 0.
@@ -477,6 +490,202 @@ auto OrchestrationTransformer::getJamOrchestrationOutput(
     return notes;
 }
 
+auto OrchestrationTransformer::setChordTemplates(std::shared_ptr<const ChordTemplates> bank) -> void {
+    const juce::SpinLock::ScopedLockType lock(chordTemplatesLock);
+    chordTemplates = std::move(bank);
+}
+
+auto OrchestrationTransformer::setTemplateGrouping(const TemplateGrouping &g) -> void { templateGrouping = g; }
+
+auto OrchestrationTransformer::similarForTemplates(const Token &a, const Token &first, const TemplateGrouping &g) -> bool {
+    if (std::abs(a.time - first.time) > g.onsetCs)
+        return false;
+    const int32_t da = a.getRealDuration(), d0 = first.getRealDuration();
+    const double tol = std::max(static_cast<double>(g.durationCs), g.durationRatio * static_cast<double>(d0));
+    return std::abs(da - d0) <= tol;
+}
+
+auto OrchestrationTransformer::groupForTemplates(const std::vector<Token> &notes, const TemplateGrouping &g)
+    -> std::vector<std::vector<Token>> {
+    std::vector<Token> sorted(notes);
+    std::stable_sort(sorted.begin(), sorted.end(), [](const Token &a, const Token &b) { return a.time < b.time; });
+    std::vector<std::vector<Token>> groups;
+    for (const auto &t: sorted) {
+        // the earliest open group it fits (onset within onsetCs of its first note, similar duration), else a new one
+        std::vector<Token> *home = nullptr;
+        for (auto &grp: groups)
+            if (similarForTemplates(t, grp.front(), g)) {
+                home = &grp;
+                break;
+            }
+        if (home != nullptr)
+            home->push_back(t);
+        else
+            groups.push_back({t});
+    }
+    return groups; // ordered by first onset (each group starts at a note no earlier than the previous group's)
+}
+
+auto OrchestrationTransformer::getJamOutputWithTemplates(const std::vector<Token> &input,
+                                                         const std::vector<int32_t> &instruments,
+                                                         const ConditioningSignal &signal,
+                                                         const std::vector<Token> &clears)
+    -> std::vector<OrchestrationNote> {
+    std::shared_ptr<const ChordTemplates> bank;
+    {
+        const juce::SpinLock::ScopedLockType lock(chordTemplatesLock);
+        bank = chordTemplates;
+    }
+    if (bank == nullptr || bank->empty() || ! chordTemplatesEnabled.load()) {
+        recentTemplateGroups.clear();
+        return getJamOrchestrationOutput(input, instruments, signal);
+    }
+    // a clear drops the recent groups it covers (their notes are gone downstream)
+    for (const auto &c: clears)
+        std::erase_if(recentTemplateGroups, [&](const TemplateGroup &grp) { return grp.first.time >= c.time; });
+    std::vector<Token> sounding, other;
+    for (const auto &t: input)
+        (t.note >= static_cast<int32_t>(Vocab::NoteOffset) && t.note < static_cast<int32_t>(Vocab::Rest) ? sounding : other).push_back(t);
+    const auto g = templateGrouping;
+    std::vector<Token> modelNotes(other);
+    std::vector<std::vector<Token>> templated;
+    for (auto &grp: groupForTemplates(sounding, g)) {
+        const bool late = std::any_of(recentTemplateGroups.begin(), recentTemplateGroups.end(),
+                                      [&](const TemplateGroup &r) { return similarForTemplates(grp.front(), r.first, g); });
+        if (late || static_cast<int32_t>(grp.size()) >= std::max(1, g.minNotes))
+            templated.push_back(std::move(grp));
+        else
+            modelNotes.insert(modelNotes.end(), grp.begin(), grp.end());
+    }
+    if (templated.empty())
+        return getJamOrchestrationOutput(modelNotes, instruments, signal);
+    std::stable_sort(modelNotes.begin(), modelNotes.end(), [](const Token &a, const Token &b) { return a.time < b.time; });
+    // in onset order, so the model's context keeps the music's order: the model notes before each group, the group
+    std::vector<OrchestrationNote> out;
+    size_t next = 0;
+    for (auto &grp: templated) {
+        std::vector<Token> before;
+        while (next < modelNotes.size() && modelNotes[next].time < grp.front().time)
+            before.push_back(modelNotes[next++]);
+        if (! before.empty()) {
+            auto notes = getJamOrchestrationOutput(before, instruments, signal);
+            out.insert(out.end(), notes.begin(), notes.end());
+        }
+        auto notes = orchestrateGroup(*bank, std::move(grp), instruments);
+        out.insert(out.end(), notes.begin(), notes.end());
+    }
+    if (next < modelNotes.size()) {
+        auto notes = getJamOrchestrationOutput(std::vector<Token>(modelNotes.begin() + static_cast<std::ptrdiff_t>(next),
+                                                                  modelNotes.end()),
+                                               instruments, signal);
+        out.insert(out.end(), notes.begin(), notes.end());
+    }
+    return out;
+}
+
+constexpr int32_t kTimpaniLocalId = 16; // InstrumentConstants: local 16 = GM 47
+
+auto OrchestrationTransformer::orchestrateGroup(const ChordTemplates &bank, std::vector<Token> group,
+                                                const std::vector<int32_t> &instruments)
+    -> std::vector<OrchestrationNote> {
+    if (group.empty() || instruments.empty())
+        return {};
+    std::sort(group.begin(), group.end(), [](const Token &a, const Token &b) { return a.getPitch() < b.getPitch(); });
+    std::vector<int> pitches;
+    int vel = 0, dur = 0;
+    int32_t seedId = group.front().noteId;
+    for (const auto &t: group) {
+        pitches.push_back(t.getPitch());
+        vel = std::max(vel, static_cast<int>(t.velocity));
+        dur = std::max(dur, static_cast<int>(t.getRealDuration()));
+        seedId = std::min(seedId, t.noteId);
+    }
+    const uint32_t allowed = bank.programMaskForLocalIds(instruments);
+    // a late part of a recent group (the RT sends a chord's notes one by one; the OT may pull them in two steps):
+    // that group's template, transferred to the new pitches, no new draw
+    TemplateGroup *recent = nullptr;
+    for (auto it = recentTemplateGroups.rbegin(); it != recentTemplateGroups.rend(); ++it)
+        if (similarForTemplates(group.front(), it->first, templateGrouping)) {
+            recent = &*it;
+            break;
+        }
+    std::vector<std::pair<int, std::vector<ChordTemplates::Hit>>> perNote;
+    ChordTemplates::Result res;
+    if (recent != nullptr) {
+        for (const int p: pitches)
+            perNote.emplace_back(p, bank.extend(recent->result, p));
+        recent->pitches.insert(recent->pitches.end(), pitches.begin(), pitches.end());
+        res = recent->result;
+    } else {
+        res = bank.orchestrate(pitches, vel, dur, static_cast<uint64_t>(static_cast<int64_t>(seedId)), &chordTemplateState,
+                               allowed);
+        perNote = res.perNote;
+        recentTemplateGroups.push_back({group.front(), pitches, res});
+        while (static_cast<int32_t>(recentTemplateGroups.size()) > std::max(1, templateGrouping.recentGroups))
+            recentTemplateGroups.erase(recentTemplateGroups.begin());
+    }
+    std::vector<OrchestrationNote> out;
+    std::set<std::pair<int32_t, int32_t>> played; // (local id, pitch): once across the group, as the reference
+    std::vector<int32_t> used;
+    for (const auto &t: group) {
+        const int p = t.getPitch();
+        const auto entry = std::find_if(perNote.begin(), perNote.end(), [&](const auto &e) { return e.first == p; });
+        std::vector<std::pair<int32_t, int32_t>> gmDelta;
+        if (entry != perNote.end()) {
+            for (const auto &hit: entry->second) {
+                const int32_t local = bank.localIds()[static_cast<size_t>(hit.program)];
+                if ((allowed & (1U << hit.program)) == 0)
+                    continue; // a late note under instruments changed since the group's draw
+                // the timpani only on the key's root or dominant (the OT's rule, Nov 29 2026)
+                if (local == kTimpaniLocalId && ! CurrentKey::timpaniAllowed(hit.pitch))
+                    continue;
+                gmDelta.emplace_back(bank.gmProgram(hit.program), (hit.pitch - p) / 12);
+                if (! played.insert({local, hit.pitch}).second)
+                    continue;
+                OrchestrationNote n;
+                n.token = t;
+                n.token.note = static_cast<int32_t>(Vocab::NoteOffset) + hit.pitch;
+                n.token.chordShape = -1;
+                n.token.keyId = -1;
+                n.localInstrumentId = local;
+                n.velocity = t.velocity;
+                n.sourceNoteId = t.noteId;
+                out.push_back(n);
+                used.push_back(local);
+            }
+        }
+        if (orchestrationModel != nullptr)
+            orchestrationModel->recordPreOrchestrated(t, gmDelta);
+    }
+    {
+        // the balance counts see the template's instruments as the model's own choices
+        std::set<int32_t> modelSnap;
+        {
+            const juce::ScopedLock lock(instrumentsLock);
+            modelSnap = modelInstruments;
+        }
+        auto &counts = modelSnap.empty() ? userBalance : modelBalance;
+        if (! used.empty())
+            counts.recordNote(used);
+    }
+    if (OpLog::on()) {
+        OpLog::Strings ids;
+        for (const auto &t: group)
+            ids.push_back(OpLog::id('r', t.noteId));
+        OpLog::Ints notes;
+        for (const auto &n: out) {
+            notes.push_back(n.localInstrumentId);
+            notes.push_back(n.token.getPitch());
+        }
+        OpLog::emit(OpLog::Src::Ot, "OT_TEMPLATE",
+                    {{"ids", std::move(ids)}, {"onset", group.front().time},
+                     {"pitches", OpLog::Ints(pitches.begin(), pitches.end())}, {"vel", vel}, {"dur", dur},
+                     {"template", res.templateIndex}, {"distance", res.distance}, {"candidates", res.candidates},
+                     {"allowed", static_cast<int>(allowed)}, {"notes", std::move(notes)}, {"late", recent != nullptr}});
+    }
+    return out;
+}
+
 auto OrchestrationTransformer::packSortAndPushOutput(const std::vector<OrchestrationNote> &notes)
     -> void {
     auto packed = notes;
@@ -515,17 +724,60 @@ auto OrchestrationTransformer::deliverOutputNote(const OrchestrationNote &noteIn
     // the orchestra's TD after the OT: the model's notes only (keyId < 0), not the pianist's orchestrated keys
     if (note.token.note == static_cast<int32_t>(Vocab::ClearQueue))
         tdMeter.clearFrom(note.token.time);
-    else if (note.token.keyId < 0)
-        tdMeter.add(note.token.time, note.token.getRealDuration(),
-                    note.localInstrumentId == OrchestraTdMeter::kTremoloLocalId, note.sourceNoteId);
+    else if (note.token.keyId < 0) {
+        const bool tremolo = note.localInstrumentId == OrchestraTdMeter::kTremoloLocalId;
+        tdMeter.add(note.token.time, note.token.getRealDuration(), tremolo, note.sourceNoteId);
+        if (! tremolo) // DensitySplit iteration 12: the per-orchestra-note tremolo share's denominator
+            DensitySplit::addPlainOrchestraNote();
+    }
     currentOTTime = note.token.time;
     SessionLog::add("OT", juce::String(note.token.toUnderstandableString()) + " instr "
                               + juce::String(note.localInstrumentId) + " vel "
                               + juce::String(note.velocity) + " voice "
                               + juce::String(note.token.voiceId));
+    if (note.token.note != static_cast<int32_t>(Vocab::ClearQueue)) {
+        ++notesSinceTremoloTick;
+        if (releaseOnClash.load())
+            releaseClashingHeldNotes(note); // before the new note goes out: its note-on follows the release
+    }
     outputTokenQueue.push(note);
     outputHistory.push_back(note);
     NoteWindow::trimToLastNotes(outputHistory);
+}
+
+auto OrchestrationTransformer::releaseClashingHeldNotes(const OrchestrationNote &incoming) -> void {
+    const int32_t at = incoming.token.time;
+    const int32_t pitch = incoming.token.getPitch();
+    std::map<int32_t, int32_t> meterCaps; // source note -> its shortest released length
+    for (auto &held: outputHistory) {
+        if (held.token.keyId >= 0 || held.sourceNoteId < 0 || held.token.note == static_cast<int32_t>(Vocab::ClearQueue))
+            continue; // the model's notes only (not the pianist's orchestrated keys)
+        const int32_t start = held.token.time;
+        const int32_t length = held.token.getRealDuration();
+        if (start >= at || start + length <= at)
+            continue; // not sounding at the new onset (same-onset notes are the new chord's own)
+        const int ic = ((held.token.getPitch() - pitch) % 12 + 12) % 12;
+        if (ic != 1 && ic != 11)
+            continue;
+        const int32_t cut = at - start;
+        TokenUpdate own{held.token, held.token};
+        own.newNote.duration = static_cast<int32_t>(Vocab::DurOffset) + cut;
+        held.token.duration = own.newNote.duration;
+        outputDurationUpdates.push(own);
+        releasedOnClash[{held.sourceNoteId, held.localInstrumentId, held.token.getPitch(), start}] = cut;
+        auto &m = meterCaps[held.sourceNoteId];
+        m = m == 0 ? cut : std::min(m, cut);
+        if (OpLog::on())
+            OpLog::emit(OpLog::Src::Ot, "OT_CLASH_RELEASE",
+                        {{"o", OpLog::id('o', held.outputId)}, {"instrument", held.localInstrumentId},
+                         {"pitch", held.token.getPitch()}, {"onset", start}, {"was", length}, {"dur", cut},
+                         {"by_pitch", pitch}, {"by_instrument", incoming.localInstrumentId}, {"at", at}});
+    }
+    for (const auto &[source, cut]: meterCaps)
+        tdMeter.setDuration(source, cut);
+    // the caps stay bounded: drop those that ended well before this onset
+    for (auto it = releasedOnClash.begin(); it != releasedOnClash.end();)
+        it = std::get<3>(it->first) + it->second < at - 3000 ? releasedOnClash.erase(it) : std::next(it);
 }
 
 auto OrchestrationTransformer::clearOutputNotes() -> void {
@@ -533,6 +785,7 @@ auto OrchestrationTransformer::clearOutputNotes() -> void {
     while (outputTokenQueue.pull(n)) {
     }
     outputHistory.clear();
+    releasedOnClash.clear();
     currentOTTime = 0;
     tdMeter.clear();
     tremoloBias.reset();
@@ -550,23 +803,36 @@ auto OrchestrationTransformer::orchestraTd() const -> std::optional<OrchestraTdM
 }
 
 auto OrchestrationTransformer::tickTremoloBias() -> void {
+    // DensitySplit (Hybrid v1.4): the RT's CD controller commands the bonus; it goes to the model at once
     const double nowMs = juce::Time::getMillisecondCounterHiRes();
+    const float command = DensitySplit::tremoloCommandAt(nowMs);
+    if (command >= 0.0f && command != tremoloBiasValue.load()) {
+        tremoloBiasValue.store(command);
+        if (orchestrationModel != nullptr)
+            orchestrationModel->setTremoloBias(command);
+    }
     if (lastTremoloTickMs >= 0.0 && nowMs - lastTremoloTickMs < TremoloBiasController::kTickMs)
         return;
     lastTremoloTickMs = nowMs;
     const bool running = ! paused.get() && (clock == nullptr || clock->isRunning());
     const auto reading = running ? orchestraTd() : std::nullopt;
-    const int32_t target = TemporalDensity::get();
-    const double bonus = tremoloBias.tick(target, reading.has_value() ? std::optional<double>(reading->td) : std::nullopt);
-    tremoloBiasValue.store(static_cast<float>(bonus));
-    if (orchestrationModel != nullptr)
-        orchestrationModel->setTremoloBias(static_cast<float>(bonus));
-    if (OpLog::on() && target != TemporalDensity::kAuto)
+    const int32_t target = DensitySplit::effectiveTd(TemporalDensity::get());
+    const bool drew = notesSinceTremoloTick.exchange(0) > 0;
+    double bonus = command;
+    if (command < 0.0f) {
+        bonus = tremoloBias.tick(target, reading.has_value() ? std::optional<double>(reading->td) : std::nullopt, drew);
+        tremoloBiasValue.store(static_cast<float>(bonus));
+        if (orchestrationModel != nullptr)
+            orchestrationModel->setTremoloBias(static_cast<float>(bonus));
+    }
+    if (OpLog::on()) // td 0 = AUTO (no target)
         OpLog::emit(OpLog::Src::Ot, "OT_TD",
                     {{"td", target}, {"measured", reading.has_value() ? reading->td : -1.0},
                      {"events", reading.has_value() ? reading->events : 0.0},
                      {"tremolo_events", reading.has_value() ? reading->tremoloEvents : 0.0},
-                     {"tremolo_bias", bonus}});
+                     {"notes", reading.has_value() ? reading->notes : 0},
+                     {"tremolo_notes", reading.has_value() ? reading->tremoloNotes : 0},
+                     {"tremolo_bias", bonus}, {"commanded", command >= 0.0f}, {"drew", drew}});
 }
 
 void OrchestrationTransformer::threadRun() {
@@ -613,6 +879,8 @@ auto OrchestrationTransformer::beginSteps() -> void {
         modelBalance.syncActive(modelInstruments);
     }
     resetOrchProfile();
+    chordTemplateState.reset();
+    recentTemplateGroups.clear();
     if (orchestrationModel != nullptr) {
         orchestrationModel->resetState();
         orchestrationModel->getOutputTimings = &getOutputAccum;
@@ -635,6 +903,8 @@ auto OrchestrationTransformer::stepOnce() -> void {
         midiUpdate = drainIncoming(midiInputIncoming);
         conditioningUpdate = drainIncoming(conditioningIncoming);
         reductionUpdate = drainIncoming(reductionIncoming);
+        // Hybrid v1.4: a chord token (a group not decoded in the RT) becomes its notes here (GroupChord::expand)
+        reductionUpdate = GroupChord::expandAll(reductionUpdate);
     }
     applyVoiceRestamps(reductionUpdate);
     const bool logging = OpLog::on();
@@ -760,8 +1030,8 @@ auto OrchestrationTransformer::stepOnce() -> void {
                 instrumentUnion.insert(userInstrumentList.begin(), userInstrumentList.end());
             const std::vector<int32_t> orchestrationInstruments(instrumentUnion.begin(),
                                                                 instrumentUnion.end());
-            toOutput = getJamOrchestrationOutput(reductionForModel, orchestrationInstruments,
-                                                 signal);
+            toOutput = getJamOutputWithTemplates(reductionForModel, orchestrationInstruments, signal,
+                                                 clearFromReduction);
             toOutput.reserve(toOutput.size() + clearFromMidi.size() + clearFromReduction.size());
         } else {
             juce::Logger::writeToLog("Invalid orchestration mode");

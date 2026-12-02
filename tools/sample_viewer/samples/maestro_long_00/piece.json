@@ -1,0 +1,11 @@
+{
+ "sample": "maestro_long_00",
+ "midi_filename": "2009/MIDI-Unprocessed_16_R2_2009_01_ORIG_MID--AUDIO_16_R2_2009_16_R2_2009_03_WAV.midi",
+ "composer": "Franz Schubert",
+ "title": "Sonata in C Major, D842",
+ "clip_start_s": 114.907,
+ "total_s": 20.0,
+ "source": "maestro_validation",
+ "seed": 20261129,
+ "n_notes": 113
+}

@@ -1,0 +1,11 @@
+{
+ "sample": "maestro_long_03",
+ "midi_filename": "2004/MIDI-Unprocessed_SMF_16_R1_2004_01-08_ORIG_MID--AUDIO_16_R1_2004_04_Track04_wav.midi",
+ "composer": "Sergei Rachmaninoff",
+ "title": "Humoresque Op. 10, No. 5",
+ "clip_start_s": 14.972,
+ "total_s": 20.0,
+ "source": "maestro_validation",
+ "seed": 20261129,
+ "n_notes": 292
+}

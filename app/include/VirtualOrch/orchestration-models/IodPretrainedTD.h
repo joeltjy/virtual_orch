@@ -59,6 +59,9 @@ public:
         lastAssignedBoundary = 0;
     }
 
+    auto recordPreOrchestrated(const Token &token, const std::vector<std::pair<int32_t, int32_t>> &gmDelta)
+        -> void override;
+
     [[nodiscard]] auto getOutput(
         const std::vector<Token> &incomingTokens,
         const std::vector<int32_t> &instruments,

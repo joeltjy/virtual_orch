@@ -8,16 +8,16 @@ namespace virtual_orch_test {
 
 using Note = OrchestraTdMeter::Note;
 
-TEST(OrchestraTdMeter, plainOnsetsCountOnceEvenAsChords) {
-    // 6 onsets in the 3 s ending at the newest (300), 3 notes each: 6 x 200 / 300 = 4 (TD 4)
+TEST(OrchestraTdMeter, everyPlainNoteIsOneEventChordsIncluded) {
+    // 6 onsets in the 3 s ending at the newest (300), 3 notes each: 18 notes x 200 / 300 = 12 (TD 12)
     std::vector<Note> notes;
     for (int i = 0; i < 6; ++i)
         for (int k = 0; k < 3; ++k)
             notes.push_back({50 * (i + 1), 40, false});
     const auto r = OrchestraTdMeter::measureNotes(notes);
     ASSERT_TRUE(r.has_value());
-    EXPECT_DOUBLE_EQ(r->events, 6.0);
-    EXPECT_DOUBLE_EQ(r->td, 4.0);
+    EXPECT_DOUBLE_EQ(r->events, 18.0);
+    EXPECT_DOUBLE_EQ(r->td, 12.0);
     EXPECT_DOUBLE_EQ(r->tremoloEvents, 0.0);
     EXPECT_EQ(r->endCs, 300);
 }
@@ -112,6 +112,23 @@ TEST(TremoloBiasController, offAtAutoLowTdOrWithoutAReading) {
     TremoloBiasController low;
     EXPECT_DOUBLE_EQ(low.tick(4, 1.0), 0.0) << "TD <= 4 never adds tremolo";
     EXPECT_DOUBLE_EQ(low.tick(16, std::nullopt), 0.0) << "no reading (paused, stale): no growth";
+}
+
+TEST(TremoloBiasController, growsSlowlyAndHoldsWhileNothingIsOrchestrated) {
+    TremoloBiasController c;
+    // the largest step: 0.2 per tick, so the cap takes at least 10 ticks (20 s)
+    EXPECT_DOUBLE_EQ(c.tick(64, 1.0), 0.2);
+    for (int i = 0; i < 8; ++i)
+        c.tick(64, 1.0);
+    EXPECT_LT(c.bonus(), TremoloBiasController::kMax);
+    // below the target but the model drew nothing since the last tick: no wind-up
+    const double held = c.bonus();
+    for (int i = 0; i < 5; ++i)
+        c.tick(64, 1.0, false);
+    EXPECT_DOUBLE_EQ(c.bonus(), held);
+    // ... though an overshoot still decays it without new notes
+    c.tick(16, 40.0, false);
+    EXPECT_DOUBLE_EQ(c.bonus(), held * TremoloBiasController::kDecay);
 }
 
 } // namespace virtual_orch_test

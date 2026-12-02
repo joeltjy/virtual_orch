@@ -602,6 +602,9 @@ TEST(InformativeWaitEngine, LineRestsDrawsItsOwnWaitWithCountOne) {
 TEST(InformativeWaitEngine, NoBatchingStillAnticipates) {
     Rig rig(Engine::Mode::Unconstrained);
     rig.model.batching = false;
+    auto s = rig.engine.settings();
+    s.minChordNoteShare = 0.0f; // the scripted pitches favour 60 and below: a stacked note would be "forced"
+    rig.engine.setSettings(s);
     rig.engine.noteOn(0, 60, 80);
     rig.run(0, 29);
     EXPECT_FALSE(rig.engine.precomputeComplete());
@@ -831,7 +834,9 @@ TEST(HybridInformativeWait, TicksOneTdControllerPerModelAndKeepsGammaOnPedalRele
     EXPECT_FALSE(views[0].state.frozen) << views[0].state.why;
     EXPECT_NE(views[0].state.gamma, start) << "model 1's controller updated";
     EXPECT_LE(views[0].state.gamma, start + 3 * TdController::kMaxStepUp + 1e-9);
-    EXPECT_GE(views[0].state.gamma, start - 3 * TdController::kMaxStep - 1e-9);
+    // down at most kMaxStepFar an update: with every note one event (Nov 26 2026) the scripted chords measure far
+    // over TD 64, where gamma drops faster
+    EXPECT_GE(views[0].state.gamma, start - 3 * TdController::kMaxStepFar - 1e-9);
     EXPECT_TRUE(views[1].state.frozen);
     EXPECT_DOUBLE_EQ(views[1].state.gamma, start);
     ASSERT_TRUE(hy.tdGamma(true).has_value());
@@ -844,8 +849,10 @@ TEST(HybridInformativeWait, TicksOneTdControllerPerModelAndKeepsGammaOnPedalRele
     hy.setGenerationPause(true, "test");
     hy.setGenerationPause(false, "test");
     hy.stepOnce();
-    EXPECT_FLOAT_EQ(*hy.tdGamma(true), m1Before);
-    EXPECT_FLOAT_EQ(*hy.tdGamma(false), m2Before);
+    // softReset: a positive gamma is kept, but never below the level's warm start
+    const auto floor = static_cast<float>(TdController::startGamma(64));
+    EXPECT_FLOAT_EQ(*hy.tdGamma(true), std::max(m1Before, floor));
+    EXPECT_FLOAT_EQ(*hy.tdGamma(false), std::max(m2Before, floor));
 }
 
 TEST(HybridInformativeWait, AModeCutKeepsTheContextAndGenerationContinuesWithoutNewInput) {

@@ -158,6 +158,21 @@ auto ActiveInstrumentsView::rebuildCells(const LaunchpadGrid &grid, uint32_t tan
         cell.onPalette = LaunchpadLighting::colourForPolyphonyPad(true, true);
         cell.lit = polyActive && polyphony == grid.getMaxPolyphony();
     }
+    // Cols 5, 6: the other simultaneous modes, HYBRID / AUTO (the selected one of the three lit).
+    for (const auto &[col, label]: {std::pair{LaunchpadGrid::kHybridCol, "Hybrid"},
+                                    std::pair{LaunchpadGrid::kSimultaneousAutoCol, "Auto"}}) {
+        auto &cell = cellAt(LaunchpadGrid::kAccompRow, col);
+        cell.label = label;
+        cell.onPalette = LaunchpadLighting::colourForPolyphonyPad(true, true);
+        cell.lit = LaunchpadGrid::simultaneousModeForPad(LaunchpadGrid::kAccompRow, col) == grid.getSimultaneousMode();
+    }
+    // Side of the preset row: NO PRESET, white while no preset is active.
+    {
+        auto &none = cellAt(LaunchpadGrid::kPresetRow, LaunchpadGrid::kCols);
+        none.label = "No preset";
+        none.onPalette = grid.sideColour(LaunchpadGrid::kPresetRow);
+        none.lit = true;
+    }
 
     // Computer-keyboard keys (UI row = pad row + 1, UI col 8 = side; UI row 0 = top buttons).
     for (int uiRow = 0; uiRow < kUiRows; ++uiRow)

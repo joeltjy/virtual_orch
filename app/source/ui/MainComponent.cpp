@@ -1,3 +1,4 @@
+#include "VirtualOrch/reduction/ChordTemplates.h"
 #include "VirtualOrch/ui/MainComponent.h"
 #include "VirtualOrch/ui/UiConstants.h"
 
@@ -40,6 +41,8 @@ MainComponent::MainComponent(AppSession &sessionIn) : session(sessionIn) {
     session.presetStore.setLogitAdjustmentsProvider([this] { return session.logitAdjustmentsToVar(); });
     session.presetStore.setReductionTypeProvider([this]() -> juce::String {
         switch (reductionTypeList.getSelectedId()) {
+            case 13:
+                return "hybridGroup";
             case 12:
                 return "hybridChordToken";
             case 11:
@@ -398,7 +401,7 @@ MainComponent::MainComponent(AppSession &sessionIn) : session(sessionIn) {
         additionalMidiList.setSelectedId(additionalIndex != -1 ? additionalIndex + 2 : 1);
     }
 
-    /* PEDAL MIDI LIST (CC64 → generationPause only) */
+    /* PEDAL MIDI LIST (the orchestra pedal, CC11 expression → generationPause; CC64 sustain → passed through) */
 
     addAndMakeVisible(pedalMidiListLabel);
     pedalMidiListLabel.setText("Pedal MIDI: ", juce::dontSendNotification);
@@ -536,6 +539,7 @@ MainComponent::MainComponent(AppSession &sessionIn) : session(sessionIn) {
     reductionTypeList.addItem("Informative WAIT (model 2: unconstrained / line A / line B)", 9);
     reductionTypeList.addItem("Hybrid v1.1 (model 1 silent / informative WAIT playing)", 10);
     reductionTypeList.addItem("Hybrid v1.2 (model 1 silent / chord-token model 2 playing)", 12);
+    reductionTypeList.addItem("Hybrid v1.4 (group tokens: m1_v4 silent / m2_v4 playing)", 13);
     reductionTypeList.addItem("Hybrid v1.3 (event models: m1e silent / m2e playing)", 11);
     reductionTypeList.setSelectedId(10, juce::dontSendNotification); // Hybrid v1.1
     reductionTypeList.onChange = [this] {
@@ -1023,7 +1027,7 @@ MainComponent::MainComponent(AppSession &sessionIn) : session(sessionIn) {
         if (safe == nullptr)
             return;
         for (int i = 0; i < safe->presetList.getNumItems(); ++i) {
-            if (safe->presetList.getItemText(i) == "version1.1_fast") {
+            if (safe->presetList.getItemText(i) == "version1.4_small") {
                 safe->presetList.setSelectedId(safe->presetList.getItemId(i), juce::sendNotificationSync);
                 break;
             }
@@ -1094,7 +1098,9 @@ void MainComponent::loadPresetFromName(const juce::String &presetName) {
     const juce::String reductionKey =
         preset.getProperty("reduction", checkpoint->isDense ? "v1" : "amt").toString().toLowerCase();
     int desiredReductionId = 1;
-    if (reductionKey == "hybridchordtoken")
+    if (reductionKey == "hybridgroup")
+        desiredReductionId = 13;
+    else if (reductionKey == "hybridchordtoken")
         desiredReductionId = 12;
     else if (reductionKey == "hybridevent")
         desiredReductionId = 11;
@@ -1229,7 +1235,7 @@ void MainComponent::clearModel() {
 
 auto MainComponent::selectedReductionIsDense() const -> bool {
     const auto id = reductionTypeList.getSelectedId();
-    return id >= 2 && id <= 12;
+    return id >= 2 && id <= 13; // 13 = Hybrid v1.4 (it was left out: its presets were "not found for selected type")
 }
 
 auto MainComponent::selectedCheckpointName() const -> juce::String {
@@ -1286,6 +1292,9 @@ auto MainComponent::selectPreferredCheckpointForCurrentReduction() -> bool {
             break;
         case 12: // Hybrid v1.2
             preferred = "hybrid_v12";
+            break;
+        case 13: // Hybrid v1.4
+            preferred = "hybrid_v14";
             break;
         case 11: // Hybrid v1.3
             preferred = "hybrid_v13";
@@ -1494,6 +1503,90 @@ void MainComponent::updateModel(const bool loadDefaultPreset) {
                     return;
                 }
                 SessionLog::add("HYBRID12", "loaded " + modelName);
+            } else if (reductionId == 13) {
+                session.setMusicModelArch(MusicModelArch::DenseHybridGroup);
+                // "onnx" = model 2 (piano playing), "silentOnnx" = model 1 (piano silent)
+                juce::String silentStem = parsedJson.getProperty("silentOnnx", {}).toString().trim();
+                if (silentStem.endsWithIgnoreCase(".onnx"))
+                    silentStem = silentStem.dropLastCharacters(5);
+                const auto silentFile = silentStem.isNotEmpty() ? modelsDir().getChildFile(silentStem + ".onnx") : juce::File();
+                auto &hy = session.reductionTransformerHybridGroup;
+                hy.setWaitMode(static_cast<GroupTokenEngine::Mode>(InformativeWaitReductionTransformer::modeFromName(
+                    parsedJson.getProperty("iwMode", "unconstrained").toString())));
+                hy.setPrecompute(static_cast<bool>(parsedJson.getProperty("precompute", true)));
+                hy.setMinWaitCs(static_cast<int32_t>(parsedJson.getProperty("minWaitCs", 0)));
+                hy.setShortWaitRedraw(static_cast<bool>(parsedJson.getProperty("shortWaitRedraw", false)));
+                // how long model 2 keeps a piano group open (default 50 ms = the training merge), Nov 30 2026
+                // model 2's longest WAIT (0 = the vocabulary's 3 s; v1.4 presets: 1000 ms), Nov 30 2026
+                hy.setMaxWaitCs(static_cast<int32_t>(parsedJson.getProperty("model2MaxWaitMs", 0)) / 10);
+                hy.setPianoGroupCloseCs(static_cast<int32_t>(parsedJson.getProperty("pianoGroupCloseMs", 50)) / 10);
+                hy.setPianoLateMerge(static_cast<bool>(parsedJson.getProperty("pianoLateMerge", false)));
+                {
+                    const int firedMs = static_cast<int>(parsedJson.getProperty("firedGroupCloseMs", -1));
+                    hy.setFiredGroupCloseCs(firedMs < 0 ? -1 : firedMs / 10);
+                    hy.setDropWait(static_cast<int>(parsedJson.getProperty("model2DropWaitOnsets", 0)),
+                                   static_cast<int>(parsedJson.getProperty("model2DropWaitMs", 500)) / 10);
+                    hy.setWaitMinimum(static_cast<int>(parsedJson.getProperty("waitMinBaseMs", 40)) / 10,
+                                      static_cast<int>(parsedJson.getProperty("waitMinPerNoteMs", 40)) / 10);
+                }
+                // model 2's start delay (default 3000 ms)
+                hy.setStartDelayMs(static_cast<int32_t>(parsedJson.getProperty("startDelayMs", 3000)));
+                // duration sampling of both models (-1 = the engine's otherTemperature / minP) and model 2's WAIT cap
+                hy.setDurationSampling(static_cast<float>(static_cast<double>(parsedJson.getProperty("durationTemperature", -1.0))),
+                                       static_cast<float>(static_cast<double>(parsedJson.getProperty("durationMinP", -1.0))));
+                hy.setWaitCeiling(static_cast<float>(static_cast<double>(parsedJson.getProperty("waitCeiling", 0.0))));
+                // the models' pitch / velocity / shape temperature (the viewer's "v1.4 model 1 / 2 temperature"; v1.4
+                // presets: 0.5 / 1.0, as the renders), Nov 30 2026
+                HybridGroupReductionTransformer::silentOtherTemperature.store(
+                    static_cast<float>(static_cast<double>(parsedJson.getProperty("model1Temperature", 0.5))));
+                HybridGroupReductionTransformer::waitOtherTemperature.store(
+                    static_cast<float>(static_cast<double>(parsedJson.getProperty("model2Temperature", 0.5))));
+                // v1.4: the voicing bank v4 the OT / playback decode groups with (voicing_bank_v4.json). An absolute
+                // path, or a file name looked up next to the ONNX exports, then next to the JSON.
+                hy.setVoicingBank(nullptr);
+                const juce::String bankPath = parsedJson.getProperty("voicingBank", {}).toString().trim();
+                if (bankPath.isNotEmpty()) {
+                    juce::File bank = juce::File::isAbsolutePath(bankPath) ? juce::File(bankPath) : modelsDir().getChildFile(bankPath);
+                    if (! bank.existsAsFile() && ! juce::File::isAbsolutePath(bankPath))
+                        bank = checkpoint->jsonFile.getSiblingFile(bankPath);
+                    if (! bank.existsAsFile() && juce::File::isAbsolutePath(bankPath))
+                        bank = modelsDir().getChildFile(juce::File(bankPath).getFileName()); // another machine's path
+                    hy.loadVoicingBank(bank.getFullPathName().toStdString());
+                }
+                // chord templates (Nov 30 2026, docs/CHORD_TEMPLATES.md): fired WAIT blocks orchestrated from the mined
+                // bank instead of the OT. JSON "chordTemplates": a path (as voicingBank), else chord_templates_v1.json.gz
+                // in virtual_orch_models, else the repo's tools/chord_templates; "chordTemplateParams" tunes it.
+                {
+                    const juce::String ctPath = parsedJson.getProperty("chordTemplates", "chord_templates_v1.json.gz").toString().trim();
+                    juce::File ct = juce::File::isAbsolutePath(ctPath) ? juce::File(ctPath) : modelsDir().getChildFile(ctPath);
+                    if (! ct.existsAsFile())
+                        ct = checkpoint->jsonFile.getSiblingFile(juce::File(ctPath).getFileName());
+                    if (! ct.existsAsFile())
+                        ct = projectModelsDir().getParentDirectory().getChildFile("tools/chord_templates").getChildFile(juce::File(ctPath).getFileName());
+                    auto bank = std::make_shared<ChordTemplates>();
+                    std::string err;
+                    if (ct.existsAsFile() && bank->loadFile(ct.getFullPathName().toStdString(), err)) {
+                        if (parsedJson.hasProperty("chordTemplateParams"))
+                            bank->setParamsFromJson(juce::JSON::toString(parsedJson["chordTemplateParams"]).toStdString(), err);
+                        SessionLog::add("HYBRID14", "chord templates: " + juce::String(static_cast<int>(bank->size())) + " chords from "
+                                                        + ct.getFullPathName());
+                        session.orchestrationTransformer.setChordTemplates(std::move(bank));
+                    } else {
+                        SessionLog::add("HYBRID14", "chord templates: not loaded (" + ct.getFullPathName() + ") " + juce::String(err));
+                        session.orchestrationTransformer.setChordTemplates(nullptr);
+                    }
+                }
+                if (! silentFile.existsAsFile()
+                    || ! hy.init(silentFile.getFullPathName().toRawUTF8(), modelPathStr.toRawUTF8())) {
+                    juce::AlertWindow::showMessageBoxAsync(
+                        juce::AlertWindow::WarningIcon, "Error",
+                        "Failed to load '" + modelName + "' for Hybrid v1.4: it needs m1_v4's export ('" + silentStem
+                            + "', vocab 12096) and m2_v4's export (vocab 12239) in virtual_orch_models. "
+                            + juce::String(hy.lastInitError));
+                    checkpointList.setSelectedId(0, juce::dontSendNotification);
+                    return;
+                }
+                SessionLog::add("HYBRID14", "loaded " + modelName);
             } else if (reductionId == 10) {
                 session.setMusicModelArch(MusicModelArch::DenseHybridInformativeWait);
                 // "onnx" = model 2 (piano playing), "silentOnnx" = model 1 (piano silent)

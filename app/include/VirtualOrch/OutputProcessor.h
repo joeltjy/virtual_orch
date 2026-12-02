@@ -37,6 +37,10 @@ public:
     virtual void relayMidi(const juce::MidiMessage &midiMessage) {
     }
 
+    /** A control change on a 1-based MIDI channel (MIDI output only; others ignore it). */
+    virtual void sendControl(int32_t channel, int32_t controller, int32_t value) {
+    }
+
     virtual void clear() {
         outputInstruments.clear();
     }

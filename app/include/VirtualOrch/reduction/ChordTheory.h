@@ -68,7 +68,10 @@ struct Inferred {
  *   4. else a major / minor triad on the lowest note (minor if its minor third is present).
  * At each step the chords with k pitch classes come first (a dyad is extended to a triad when k = 3, ...), but a
  * mismatch is accepted rather than failing.
+ * `avoid`: pitch classes the chord may not contain (a semitone against a piano key down; Nov 29 2026). Steps 1-3 skip
+ * such chords; step 4 falls back to the lowest note alone.
  */
-[[nodiscard]] auto infer(Pcs piano, int32_t lowestPitch, int k, const std::array<double, 12> &keyWeights) -> Inferred;
+[[nodiscard]] auto infer(Pcs piano, int32_t lowestPitch, int k, const std::array<double, 12> &keyWeights, Pcs avoid = 0)
+    -> Inferred;
 
 } // namespace ChordTheory

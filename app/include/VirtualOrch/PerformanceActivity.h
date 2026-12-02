@@ -281,6 +281,8 @@ struct LaunchpadAction {
         InputBlock,    // on = the user's input no longer reaches the reduction (CC107)
         Reset,         // every model instrument switched off (Edit mode)
         Preset,        // value = MoodPresets index; model = applied to the model's side
+        SimultaneousMode, // value = 0 Mono, 1 Hybrid, 2 Auto (LaunchpadGrid::SimultaneousMode)
+        NoPreset,      // the controlled side String Ensemble alone, TD / register AUTO; model = the model's side
     };
     Kind kind = Kind::Flush;
     int32_t local = 0;
@@ -307,6 +309,10 @@ template <typename NameFn>
                           ? MoodPresets::all()[static_cast<size_t>(a.value)].name
                           : "?")
                    + (a.model ? " (model)" : " (yours)");
+        case Kind::SimultaneousMode:
+            return a.value == 0 ? "Simultaneous: Mono" : (a.value == 1 ? "Simultaneous: Hybrid" : "Simultaneous: Auto");
+        case Kind::NoPreset:
+            return juce::String("No preset: String Ensemble, TD and register AUTO") + (a.model ? " (model)" : " (yours)");
         case Kind::TdLevel:
             return "Temporal density set to " + juce::String(a.value);
         case Kind::TdAuto:

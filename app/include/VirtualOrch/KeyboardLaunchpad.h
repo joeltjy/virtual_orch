@@ -15,7 +15,7 @@
  * actions, LEDs and logging are the same.
  *
  * Map, grouped by function (rows are LaunchpadGrid rows, side = LaunchpadGrid::kSideCol):
- *   1 2 3 4 5 6 7        TD 1 2 4 8 16 32 64          (row 1, cols 0-6)
+ *   1 2 3 4 5            TD 8 16 32 64 128            (row 1, cols 0-4; 6, 7 do nothing)
  *   8                    TD AUTO                       (row 1, side)
  *   9 0 -                register LOW / MEDIUM / HIGH (row 6, cols 0-2)
  *   =                    register AUTO                 (row 6, side)
@@ -27,9 +27,10 @@
  *                        in Edit, the model's (cols 4-7) in Jam / Accompaniment.
  *   Return               flush your instruments to the model (row 2, side; Edit only)
  *   Backspace            reset the model's instruments (row 3, side; Edit only)
- *   Y U I                mode Step-in (Edit) / Jam / Accompaniment (row 0, cols 0-2)
- *   N                    monophonic on / off           (row 6, col 4)
+ *   Y U I                mode Jam / Accompaniment / Step-in (Edit) (row 0, cols 0-2)
+ *   N M ,                simultaneous MONO (on / off) / HYBRID / AUTO (row 6, cols 4-6)
  *   F5 … F12             mood presets 1-8              (row 7, cols 0-7)
+ *   P                    no preset: String Ensemble, TD and register AUTO (row 7, side)
  *   F1 F2 F3 F4          top buttons: force restart, RT pause, OT pause, block input
  */
 namespace KeyboardLaunchpad {
@@ -77,7 +78,10 @@ inline auto bindings() -> const std::vector<Binding> & {
         const char modes[] = {'Y', 'U', 'I'};
         for (int i = 0; i < 3; ++i)
             b.push_back({modes[i], pad(LaunchpadGrid::kModeRow, i)});
-        b.push_back({'N', pad(LaunchpadGrid::kAccompRow, LaunchpadGrid::kPolyphonyColFirst)}); // monophonic on / off
+        b.push_back({'N', pad(LaunchpadGrid::kAccompRow, LaunchpadGrid::kMonoCol)}); // monophonic on / off
+        b.push_back({'M', pad(LaunchpadGrid::kAccompRow, LaunchpadGrid::kHybridCol)});
+        b.push_back({',', pad(LaunchpadGrid::kAccompRow, LaunchpadGrid::kSimultaneousAutoCol)});
+        b.push_back({'P', pad(LaunchpadGrid::kPresetRow, kSide)}); // no preset
         const int presetKeys[] = {juce::KeyPress::F5Key,  juce::KeyPress::F6Key,  juce::KeyPress::F7Key,
                                   juce::KeyPress::F8Key,  juce::KeyPress::F9Key,  juce::KeyPress::F10Key,
                                   juce::KeyPress::F11Key, juce::KeyPress::F12Key};

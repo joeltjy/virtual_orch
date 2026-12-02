@@ -20,6 +20,8 @@ public:
 
     void relayMidi(const juce::MidiMessage &midiMessage) override;
 
+    void sendControl(int32_t channel, int32_t controller, int32_t value) override;
+
     void clear() override;
 
     void setExpression(int channel, int level) override;

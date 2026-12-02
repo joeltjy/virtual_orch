@@ -6,6 +6,7 @@
 #include <VirtualOrch/MoodPresets.h>
 #include <VirtualOrch/RegisterRange.h>
 #include <VirtualOrch/TemporalDensity.h>
+#include <VirtualOrch/UserSettings.h>
 
 #include <map>
 #include <optional>
@@ -221,26 +222,26 @@ TEST(LaunchpadGrid, TdLevelPressTurnsAutoOffAndSelectsLevel) {
     for (int col = 0; col < LaunchpadGrid::kTdLevelCount; ++col)
         EXPECT_EQ(ledFor(leds, row, col), LaunchpadLighting::kOff);
 
-    grid.handleInput(row, 3, true, 1000);
+    grid.handleInput(row, 1, true, 1000);
     EXPECT_FALSE(TemporalDensity::isAuto());
-    EXPECT_EQ(TemporalDensity::get(), 8);
+    EXPECT_EQ(TemporalDensity::get(), 16); // pads 8..128
     EXPECT_EQ(ledFor(leds, row, LaunchpadGrid::kSideCol), LaunchpadLighting::kRed);
     for (int col = 0; col < LaunchpadGrid::kTdLevelCount; ++col)
         EXPECT_EQ(ledFor(leds, row, col),
-                  col == 3 ? LaunchpadLighting::kTdGradient[3] : LaunchpadLighting::kOff);
+                  col == 1 ? LaunchpadLighting::kTdGradient[1] : LaunchpadLighting::kOff);
 
-    grid.handleInput(row, 5, true, 1000);
-    EXPECT_EQ(TemporalDensity::get(), 32);
-    EXPECT_EQ(ledFor(leds, row, 3), LaunchpadLighting::kOff);
-    EXPECT_EQ(ledFor(leds, row, 5), LaunchpadLighting::kTdGradient[5]);
+    grid.handleInput(row, 3, true, 1000);
+    EXPECT_EQ(TemporalDensity::get(), 64);
+    EXPECT_EQ(ledFor(leds, row, 1), LaunchpadLighting::kOff);
+    EXPECT_EQ(ledFor(leds, row, 3), LaunchpadLighting::kTdGradient[3]);
 
     restoreAutoTd(grid, 2000);
 }
 
-TEST(LaunchpadGrid, theAppStartsAtTd4) {
-    EXPECT_EQ(TemporalDensity::kDefault, 4);
+TEST(LaunchpadGrid, theAppStartsAtTd8) {
+    EXPECT_EQ(TemporalDensity::kDefault, 8);
     LaunchpadGrid grid;
-    EXPECT_EQ(TemporalDensity::kLevels[static_cast<size_t>(grid.getManualTdLevelIndex())], 4);
+    EXPECT_EQ(TemporalDensity::kLevels[static_cast<size_t>(grid.getManualTdLevelIndex())], 8);
 }
 
 TEST(LaunchpadGrid, AutoTdToggleRestoresLastManualLevel) {
@@ -250,25 +251,25 @@ TEST(LaunchpadGrid, AutoTdToggleRestoresLastManualLevel) {
     restoreAutoTd(grid, 100);
     constexpr int row = LaunchpadGrid::kTdRow;
 
-    // AUTO off with no level chosen yet → the default, TD 4.
+    // AUTO off with no level chosen yet → the default, TD 8.
     grid.handleInput(row, LaunchpadGrid::kSideCol, true, 1000);
     EXPECT_EQ(TemporalDensity::get(), TemporalDensity::kDefault);
-    EXPECT_EQ(ledFor(leds, row, 2), LaunchpadLighting::kTdGradient[2]);
+    EXPECT_EQ(ledFor(leds, row, 0), LaunchpadLighting::kTdGradient[0]); // TD 8 is pad 0 (pads 8..128)
 
-    grid.handleInput(row, 3, true, 1000);
-    EXPECT_EQ(TemporalDensity::get(), 8);
+    grid.handleInput(row, 1, true, 1000);
+    EXPECT_EQ(TemporalDensity::get(), 16);
 
     grid.handleInput(row, LaunchpadGrid::kSideCol, true, 2000); // AUTO on
     EXPECT_TRUE(TemporalDensity::isAuto());
-    EXPECT_EQ(ledFor(leds, row, 3), LaunchpadLighting::kOff);
+    EXPECT_EQ(ledFor(leds, row, 1), LaunchpadLighting::kOff);
     EXPECT_EQ(ledFor(leds, row, LaunchpadGrid::kSideCol), LaunchpadLighting::kGreen);
 
     grid.handleInput(row, LaunchpadGrid::kSideCol, true, 2000 + 10); // burst: ignored
     EXPECT_TRUE(TemporalDensity::isAuto());
 
-    grid.handleInput(row, LaunchpadGrid::kSideCol, true, 3000); // AUTO off → back to 8
-    EXPECT_EQ(TemporalDensity::get(), 8);
-    EXPECT_EQ(ledFor(leds, row, 3), LaunchpadLighting::kTdGradient[3]);
+    grid.handleInput(row, LaunchpadGrid::kSideCol, true, 3000); // AUTO off → back to 16
+    EXPECT_EQ(TemporalDensity::get(), 16);
+    EXPECT_EQ(ledFor(leds, row, 1), LaunchpadLighting::kTdGradient[1]);
 
     restoreAutoTd(grid, 4000);
 }
@@ -436,7 +437,10 @@ TEST(LaunchpadGrid, PresetSetsTheControlledSideTdAndRegister) {
         }
     EXPECT_TRUE(grid.getGridState(kWinds, user(0))) << "your side is not the controlled one";
     EXPECT_EQ(TemporalDensity::get(), TemporalDensity::kLevels[static_cast<size_t>(preset.tdLevelIndex)]);
-    EXPECT_EQ(RegisterRange::get(), preset.registerValue);
+    // Nov 27 2026: a preset sets AUTO and its pitch bounds (Stormy: below C5)
+    EXPECT_EQ(RegisterRange::get(), RegisterRange::kAuto);
+    EXPECT_EQ(RegisterRange::highPitch(), preset.below > 0 ? preset.below : RegisterRange::kRtHigh);
+    EXPECT_EQ(RegisterRange::lowPitch(), preset.above > 0 ? preset.above : RegisterRange::kRtLow);
     EXPECT_EQ(grid.getActivePreset(), stormy);
     EXPECT_FALSE(grid.isActivePresetModified());
 
@@ -446,8 +450,10 @@ TEST(LaunchpadGrid, PresetSetsTheControlledSideTdAndRegister) {
     EXPECT_FALSE(grid.getGridState(kWinds, user(0)));
     EXPECT_TRUE(grid.getGridState(kStrings, user(2))); // tremolo
 
-    // Leave the process-wide TD / register as the other tests expect.
-    grid.handleInput(LaunchpadGrid::kRegisterRow, LaunchpadGrid::kSideCol, true, 3000);
+    // Leave the process-wide TD / register as the other tests expect (a preset now leaves AUTO, with its bounds)
+    if (! RegisterRange::isAuto())
+        grid.handleInput(LaunchpadGrid::kRegisterRow, LaunchpadGrid::kSideCol, true, 3000);
+    RegisterRange::setPresetBounds(0, 0);
     restoreAutoTd(grid, 4000);
     ASSERT_TRUE(RegisterRange::isAuto());
 }
@@ -491,6 +497,91 @@ TEST(LaunchpadGrid, PolyphonyPadsAreTheRightHalfOfRow6) {
         EXPECT_EQ(LaunchpadGrid::polyphonyForPad(LaunchpadGrid::kAccompRow, LaunchpadGrid::kPolyphonyColFirst + i),
                   i + 1);
     EXPECT_TRUE(LaunchpadGrid::registerForPad(LaunchpadGrid::kRegisterRow, 2).has_value());
+}
+
+TEST(LaunchpadGrid, NoPresetLeavesStringEnsembleWithTdAndRegisterAuto) {
+    LaunchpadGrid grid;
+    std::map<int, uint8_t> leds;
+    grid.set_led = [&](int note, uint8_t colour) { leds[note] = colour; };
+    mapAppInstruments(grid);
+    std::vector<int> applied;
+    grid.preset_callback = [&](int idx) { applied.push_back(idx); };
+    grid.setSelectedMode(OrchestrationMode::Jam);
+    const int stormy = 6;
+    grid.handleInput(LaunchpadGrid::kPresetRow, stormy, true, 1000);
+    ASSERT_FALSE(TemporalDensity::isAuto());
+    ASSERT_NE(RegisterRange::highPitch(), RegisterRange::kRtHigh); // Stormy's bound
+    EXPECT_EQ(ledFor(leds, LaunchpadGrid::kPresetRow, LaunchpadGrid::kSideCol), LaunchpadLighting::kGrey);
+
+    grid.handleInput(LaunchpadGrid::kPresetRow, LaunchpadGrid::kSideCol, true, 2000);
+
+    ASSERT_EQ(applied.size(), 2u);
+    EXPECT_EQ(applied[1], -1);
+    for (int row = kStrings; row <= kPerc; ++row)
+        for (int c = 0; c < LaunchpadGrid::kColsPerSide; ++c) {
+            const auto &id = grid.padInstruments[static_cast<size_t>(row)][static_cast<size_t>(model(c))];
+            if (id.has_value())
+                EXPECT_EQ(grid.getGridState(row, model(c)), *id == LaunchpadGrid::kNoPresetInstrument)
+                    << "model pad " << row << "," << c;
+        }
+    EXPECT_TRUE(TemporalDensity::isAuto());
+    EXPECT_TRUE(RegisterRange::isAuto());
+    EXPECT_EQ(RegisterRange::highPitch(), RegisterRange::kRtHigh);
+    EXPECT_EQ(RegisterRange::lowPitch(), RegisterRange::kRtLow);
+    EXPECT_EQ(DensitySplit::presetOd.load(), 0);
+    EXPECT_EQ(grid.getActivePreset(), -1);
+    EXPECT_EQ(ledFor(leds, LaunchpadGrid::kPresetRow, stormy),
+              LaunchpadLighting::dimmed(MoodPresets::all()[stormy].colour, 2));
+    EXPECT_EQ(ledFor(leds, LaunchpadGrid::kPresetRow, LaunchpadGrid::kSideCol), LaunchpadLighting::kWhite);
+}
+
+TEST(LaunchpadGrid, SimultaneousModesMonoHybridAutoAreOneChoice) {
+    const bool hybridBefore = UserSettings::simultaneousHybrid();
+    LaunchpadGrid grid;
+    std::map<int, uint8_t> leds;
+    grid.set_led = [&](int note, uint8_t colour) { leds[note] = colour; };
+    int capChanges = 0;
+    grid.accompaniment_callback = [&] { ++capChanges; };
+    using Mode = LaunchpadGrid::SimultaneousMode;
+    const auto lit = [&](int col) { return ledFor(leds, LaunchpadGrid::kAccompRow, col) != LaunchpadLighting::kOff; };
+    constexpr int mono = LaunchpadGrid::kMonoCol, hybrid = LaunchpadGrid::kHybridCol,
+                  autoCol = LaunchpadGrid::kSimultaneousAutoCol;
+    EXPECT_EQ(hybrid, mono + 1);
+    EXPECT_EQ(autoCol, mono + 2);
+
+    grid.handleInput(LaunchpadGrid::kAccompRow, autoCol, true, 1000);
+    EXPECT_EQ(grid.getSimultaneousMode(), Mode::Auto);
+    EXPECT_FALSE(UserSettings::simultaneousHybrid());
+    EXPECT_EQ(grid.effectivePolyphonyCap(), 0);
+    EXPECT_TRUE(lit(autoCol));
+    EXPECT_FALSE(lit(mono));
+    EXPECT_FALSE(lit(hybrid));
+
+    grid.handleInput(LaunchpadGrid::kAccompRow, hybrid, true, 2000);
+    EXPECT_EQ(grid.getSimultaneousMode(), Mode::Hybrid);
+    EXPECT_TRUE(UserSettings::simultaneousHybrid());
+    EXPECT_EQ(grid.effectivePolyphonyCap(), 0);
+    EXPECT_TRUE(lit(hybrid));
+    EXPECT_FALSE(lit(autoCol));
+
+    // MONO: cap 1, lit alone; it wins over the hybrid flag, which is kept for when MONO is cleared
+    grid.handleInput(LaunchpadGrid::kAccompRow, mono, true, 3000);
+    EXPECT_EQ(grid.getSimultaneousMode(), Mode::Mono);
+    EXPECT_EQ(grid.effectivePolyphonyCap(), 1);
+    EXPECT_TRUE(lit(mono));
+    EXPECT_FALSE(lit(hybrid));
+    // pressing MONO again clears the cap, as before: back to HYBRID
+    grid.handleInput(LaunchpadGrid::kAccompRow, mono, true, 4000);
+    EXPECT_EQ(grid.getSimultaneousMode(), Mode::Hybrid);
+    EXPECT_TRUE(lit(hybrid));
+    // MONO, then AUTO: the cap off
+    grid.handleInput(LaunchpadGrid::kAccompRow, mono, true, 5000);
+    grid.handleInput(LaunchpadGrid::kAccompRow, autoCol, true, 6000);
+    EXPECT_EQ(grid.getSimultaneousMode(), Mode::Auto);
+    EXPECT_EQ(grid.effectivePolyphonyCap(), 0);
+    EXPECT_EQ(capChanges, 6);
+
+    UserSettings::setSimultaneousHybrid(hybridBefore);
 }
 
 TEST(MoodPresets, InstrumentsAreMappedAndValuesValid) {
@@ -557,7 +648,9 @@ TEST(TemporalDensity, StartsAutoAndKnowsValidLevels) {
         EXPECT_TRUE(TemporalDensity::isValid(level));
     EXPECT_FALSE(TemporalDensity::isValid(3));
     EXPECT_TRUE(TemporalDensity::isValid(64));
-    EXPECT_FALSE(TemporalDensity::isValid(128));
+    EXPECT_TRUE(TemporalDensity::isValid(128));
+    EXPECT_FALSE(TemporalDensity::isValid(1)); // pads 2..128 since Nov 26 2026
+    EXPECT_FALSE(TemporalDensity::isValid(256));
 }
 
 

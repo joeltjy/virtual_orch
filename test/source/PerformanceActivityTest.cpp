@@ -94,12 +94,12 @@ TEST(ActivityLog, groupWindowClipsOldAndFutureTime) {
     EXPECT_EQ(log.groupProportions(100000), (std::array<float, 3>{0, 0, 0}));
 }
 
-TEST(TdBar, sevenLogStepsAndAuto) {
+TEST(TdBar, fiveLogStepsAndAuto) {
     EXPECT_FALSE(tdBarFraction(TemporalDensity::kAuto).has_value());
     EXPECT_FALSE(tdBarFraction(3).has_value());
-    EXPECT_NEAR(*tdBarFraction(1), 1.0f / 7.0f, 1e-6);
-    EXPECT_NEAR(*tdBarFraction(8), 4.0f / 7.0f, 1e-6);
-    EXPECT_NEAR(*tdBarFraction(64), 1.0f, 1e-6);
+    EXPECT_NEAR(*tdBarFraction(8), 1.0f / 5.0f, 1e-6); // pads 8..128
+    EXPECT_NEAR(*tdBarFraction(32), 3.0f / 5.0f, 1e-6);
+    EXPECT_NEAR(*tdBarFraction(128), 1.0f, 1e-6);
 }
 
 TEST(Console, describesActionsInWordsAndKeepsTheNewestLines) {

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <optional>
@@ -15,11 +16,14 @@
  *
  * Every tick (kTickMs):
  *   e     = clamp(log2(target / measured), -kMaxError, kMaxError)       (TD steps)
- *   gamma = gamma + clamp(K e, -kMaxStep, kMaxStepUp),
+ *   gamma = gamma + clamp(K e, -kMaxStep, kMaxStepUp),   or, far over the target (e <= -1),
+ *   gamma = gamma - min(kMaxStepFar, max(-K e, kFarGain m |e|)),   and far under it (e >= 1)
+ *   gamma = gamma + min(kMaxStepUp, max(K e, kFarGain m e)),
  *            K = (kTickMs / kTauMs) / max(S, kMinSensitivity) x N / (N + kNoiseN) x m
  *
- *  - measured: the orchestra's onsets in the 3 s ending at its newest generated note, in TD units
- *    (onsets per 2 s; at least one onset counted, so silence is a finite error).
+ *  - measured: the orchestra's notes in the 3 s ending at its newest generated note, in TD units
+ *    (events per 2 s, every note one event, a chord its notes, Nov 26 2026; at least one counted, so silence is a
+ *    finite error).
  *  - S: the model's sensitivity d log2(density) / d gamma, the mean over its onset draws in the
  *    tick (TdOnsetBias::sensitivity), smoothed.
  *  - N = 1.5 x target: the onsets expected in 3 s at the target. Counting noise is about 1 / sqrt(N),
@@ -47,6 +51,26 @@ public:
     static constexpr double kTauMs = 20000.0; // gain per update kTickMs / kTauMs = 0.1, as before
     /** The largest DECREASE of gamma in one update (thinning out stays slow: the Nov 23 burst, below). */
     static constexpr double kMaxStep = 0.25;
+    /**
+     * Far over the target (measured at least 2x the target, error <= kFarError), gamma drops faster (Nov 26 2026):
+     * by at least kFarGain x |error| and up to kMaxStepFar per update. At 0.25 per 2 s a model that fell into a
+     * repeated 13 cs chord at TD 2 (measured 16) took 10 s to get gamma to -1.3 (sample viewer, Solemn).
+     * The mirror far UNDER the target (error >= 1): gamma rises by at least kFarGain x error. With the stronger
+     * negative gamma (TdOnsetBias::kernelFor) a burst was pulled back, then the model sat near silent for 5-8 s
+     * while gamma crept up from -2 by ~0.03 an update.
+     */
+    static constexpr double kFarError = -1.0;
+    /**
+     * Tremolo first (Nov 26 2026): when the orchestra falls far UNDER the target (measured at most half of it,
+     * error >= kTremoloFirstError) after not being so, gamma is held for kTremoloFirstMs (one update) so the OT's
+     * tremolo bonus (TremoloBiasController, which rises whenever the measured TD is below the target) acts
+     * first; then gamma moves as usual. Only above TD 4, where the tremolo bonus works. Logged as why
+     * "tremolo first".
+     */
+    static constexpr double kTremoloFirstError = 1.0;
+    static constexpr double kTremoloFirstMs = 2000.0;
+    static constexpr double kFarGain = 0.5;
+    static constexpr double kMaxStepFar = 1.0;
     /**
      * The largest INCREASE of gamma in one update. At 0.25 per 2 s, TD 16 (gamma ~2-5 for model 1 in the Nov 25 2026
      * sweep) took 16-40 s of uninterrupted drawing; the pedal reset it every few seconds.
@@ -98,9 +122,33 @@ public:
         double m = 1.0;
         bool frozen = true;
         std::string why = "TD AUTO"; // why it is frozen, or "dead zone" / "at limit" / ""
+        // option B (estimated slope): the learnt correction rho and the slope rho x S the last step used
+        double rho = 1.0;
+        double slope = 0.0;
+        double predicted = 0.0; // the step's predicted change of log2(TD)
+        double observed = 0.0;  // the last update's observed change of log2(TD)
     };
 
-    /** The density measured from onsets: distinct onsets in the window, in onsets per 2 s. */
+    /**
+     * Option B (Nov 26 2026, Joel): TD = f(gamma) is an unknown, changing function; instead of a fixed gain on the
+     * model's predicted slope S, learn how far off S is. Every update compares the change of log2(measured TD)
+     * since the last one with what the last step predicted (slope x step) and keeps
+     *   rho = exp((1 - kRhoAlpha) ln rho + kRhoAlpha ln clamp(observed / predicted, kRhoMin, kRhoMax))
+     * (only when the step predicted at least kRhoMinPredicted and the signs agree: otherwise noise), then takes a
+     * damped Newton step on the estimated slope rho x S:
+     *   step = clamp(kLambda x error / max(rho x S, kMinSensitivity), +/- kMaxStepEstimated)
+     * The dead zone, the tremolo-first holds, the warm start and the gamma limits stay; the fixed gain, the
+     * overshoot rule (m) and the far-off rules are not used.
+     */
+    static inline std::atomic<bool> estimatedSlope{false}; // off here (tests, replay); the app (MainComponent) and sample_render turn it on
+    static constexpr double kLambda = 0.5;
+    static constexpr double kRhoAlpha = 0.3;
+    static constexpr double kRhoMin = 0.1;
+    static constexpr double kRhoMax = 10.0;
+    static constexpr double kRhoMinPredicted = 0.1;
+    static constexpr double kMaxStepEstimated = 1.5;
+
+    /** The density measured from a count of events (notes) in the window, in events per 2 s. */
     [[nodiscard]] static auto measure(int onsetsInWindow) -> double {
         return static_cast<double>(onsetsInWindow) * 200.0 / static_cast<double>(kWindowCs);
     }
@@ -117,6 +165,8 @@ public:
             lastCheckError.reset();
             lastUpdateError.reset();
             signChanged = false;
+            wasFarUnder = false;
+            tremoloFirstTicks = 0;
         }
         state.target = in.target;
         state.measured = in.measured.value_or(0.0);
@@ -128,6 +178,7 @@ public:
         const auto freeze = [&](const char *why) -> const State & {
             state.frozen = true;
             state.why = why;
+            lastPredicted = 0.0; // nothing to learn from the next reading
             return state;
         };
         if (in.target == TemporalDensity::kAuto || in.target < 1)
@@ -140,19 +191,37 @@ public:
             return freeze("waiting");
         if (! in.sensitivity.has_value())
             return freeze("not drawing");
+        const bool farUnder = in.target > 4 && state.error >= kTremoloFirstError;
+        if (farUnder && ! wasFarUnder)
+            tremoloFirstTicks = farUnderHoldTicks;
+        wasFarUnder = farUnder;
+        if (tremoloFirstTicks > 0) {
+            // the first held update lets the tremolo bonus act; further ones (v1.4: 2) the size bias
+            const bool first = tremoloFirstTicks == farUnderHoldTicks;
+            --tremoloFirstTicks;
+            return freeze(first ? "tremolo first" : "size first");
+        }
         state.frozen = false;
 
         const double n = 1.5 * target;
+        if (estimatedSlope.load(std::memory_order_relaxed))
+            return tickEstimated(n);
         if (std::abs(state.error) < 1.0 / std::sqrt(n)) {
             state.why = "dead zone";
             return state;
         }
         state.k = (kTickMs / kTauMs) / std::max(state.sensitivity, kMinSensitivity) * n / (n + kNoiseN) * state.m;
-        const double next = state.gamma + std::clamp(state.k * state.error, -kMaxStep, kMaxStepUp);
-        if ((state.gamma >= kMaxGamma && state.error > 0) || (state.gamma <= kMinGamma && state.error < 0)) {
+        double step = std::clamp(state.k * state.error, -kMaxStep, kMaxStepUp);
+        // far from the target: at least kFarGain x |e|, scaled by m like K, so the overshoot rule can still damp it
+        if (state.error <= kFarError)
+            step = -std::min(kMaxStepFar, std::max(-state.k * state.error, kFarGain * state.m * -state.error));
+        else if (state.error >= -kFarError) // far under (measured at most half the target): the mirror, up to kMaxStepUp
+            step = std::min(kMaxStepUp, std::max(state.k * state.error, kFarGain * state.m * state.error));
+        const double next = state.gamma + step;
+        if ((state.gamma >= kMaxGamma && state.error > 0) || (state.gamma <= minGamma && state.error < 0)) {
             state.why = "at limit"; // no further into the limit
         } else {
-            state.gamma = std::clamp(next, kMinGamma, kMaxGamma);
+            state.gamma = std::clamp(next, minGamma, kMaxGamma);
             state.why = "";
         }
 
@@ -175,10 +244,58 @@ public:
 
     [[nodiscard]] auto current() const -> const State & { return state; }
 
+    /** Option B's update (after the freezes and the holds): learn rho, then a damped Newton step. */
+    auto tickEstimated(double n) -> const State & {
+        const double measured = std::max(state.measured, kMinMeasured);
+        state.observed = lastMeasured > 0.0 ? std::log2(measured / lastMeasured) : 0.0;
+        if (std::abs(lastPredicted) >= kRhoMinPredicted && lastMeasured > 0.0 && state.observed * lastPredicted > 0.0) {
+            const double r = std::clamp(state.observed / lastPredicted, kRhoMin, kRhoMax);
+            state.rho = std::exp((1.0 - kRhoAlpha) * std::log(state.rho) + kRhoAlpha * std::log(r));
+        }
+        lastMeasured = measured;
+        lastPredicted = 0.0;
+        state.slope = std::max(state.rho * state.sensitivity, kMinSensitivity);
+        state.k = kLambda / state.slope;
+        state.predicted = 0.0;
+        if (std::abs(state.error) < 1.0 / std::sqrt(n)) {
+            state.why = "dead zone";
+            return state;
+        }
+        const double step = std::clamp(kLambda * state.error / state.slope, -kMaxStepEstimated, kMaxStepEstimated);
+        if ((state.gamma >= kMaxGamma && state.error > 0) || (state.gamma <= minGamma && state.error < 0)) {
+            state.why = "at limit";
+            return state;
+        }
+        const double next = std::clamp(state.gamma + step, minGamma, kMaxGamma);
+        lastPredicted = state.slope * (next - state.gamma); // what this step should do to log2(TD)
+        state.predicted = lastPredicted;
+        state.gamma = next;
+        state.why = "";
+        return state;
+    }
+
+    /**
+     * How many updates gamma is held when TD falls far under the target (tremolo first): 1 (kTremoloFirstMs; v1.1 /
+     * v1.2), or 2 for Hybrid v1.4 (Nov 26 2026): tremolo first, then the size bias, then gamma.
+     */
+    auto setFarUnderHoldTicks(int ticks) -> void { farUnderHoldTicks = std::max(0, ticks); }
+
+    /**
+     * The gamma floor (default kMinGamma). DensitySplit (v1.4, Nov 27 2026, CD_OD iteration 2): gamma steers OD only and
+     * the negative kernel is capped at TdOnsetBias::kNegativeGammaMaxGaps mean gaps, so the worst a deep negative gamma
+     * does is gaps of 4 target gaps (1 s at OD 8): the floor goes to kMinGammaSplit.
+     */
+    static constexpr double kMinGammaSplit = -6.0;
+    auto setMinGamma(double floor) -> void { minGamma = std::min(0.0, floor); }
+
     /** Back to the target's warm-start gamma (0 at TD <= 4 / AUTO) and m 1, as at launch (a restart). Keeps the target. */
     auto reset() -> void {
         const int32_t target = state.target;
+        const int hold = farUnderHoldTicks;
+        const double floor = minGamma;
         *this = TdController{};
+        farUnderHoldTicks = hold;
+        minGamma = floor;
         state.target = target;
         if (target != TemporalDensity::kAuto && target >= 1) {
             state.gamma = startGamma(target);
@@ -204,5 +321,11 @@ private:
     std::optional<double> lastCheckError;
     std::optional<double> lastUpdateError;
     bool signChanged = false;
+    bool wasFarUnder = false;   // the last active update was far under the target (tremolo first)
+    int tremoloFirstTicks = 0;  // updates left to hold gamma for the tremolo bonus
+    double lastMeasured = 0.0;  // option B: the reading at the last update
+    double lastPredicted = 0.0; // option B: the last step's predicted change of log2(TD) (0: none to learn from)
+    int farUnderHoldTicks = static_cast<int>(kTremoloFirstMs / kTickMs); // 1; v1.4: 2
+    double minGamma = kMinGamma;
     int32_t lastLevel = TemporalDensity::kAuto; // the last TD level warm-started (AUTO and back keeps gamma)
 };

@@ -472,12 +472,27 @@ auto ReductionTransformer::deliverOutputToken(const Token &tokenIn) -> void {
         if (orchestrationReductionIncoming != nullptr)
             OpLog::emit(OpLog::Src::Rt, "Q_PUSH", {{"queue", "rt→ot"}, {"item", item}});
     }
-    outputTokenQueue.push(token);
-    if (orchestrationReductionIncoming != nullptr)
-        orchestrationReductionIncoming->push(token);
+    if (outputBatchDepth.load() > 0 && outputBatchThread.load() == juce::Thread::getCurrentThreadId()) {
+        outputBatch.push_back(token);
+    } else {
+        outputTokenQueue.push(token);
+        if (orchestrationReductionIncoming != nullptr)
+            orchestrationReductionIncoming->push(token);
+    }
     const juce::ScopedLock lock(outputHistoryLock);
     outputHistory.push_back(token);
     NoteWindow::trimToLastNotes(outputHistory);
+}
+
+auto ReductionTransformer::endOutputBatch() -> void {
+    if (outputBatchDepth.load() <= 0 || outputBatchDepth.fetch_sub(1) > 1)
+        return;
+    for (const auto &token: outputBatch) {
+        outputTokenQueue.push(token);
+        if (orchestrationReductionIncoming != nullptr)
+            orchestrationReductionIncoming->push(token);
+    }
+    outputBatch.clear();
 }
 
 auto ReductionTransformer::recordThreadLoopMs(double loopStartHiResMs) -> void {

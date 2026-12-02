@@ -1,4 +1,5 @@
 #include "VirtualOrch/OutputPlayback.h"
+#include "VirtualOrch/reduction/GroupChord.h"
 #include "VirtualOrch/AppTime.h"
 #include "VirtualOrch/OpLog.h"
 #include "VirtualOrch/Sympathetic.h"
@@ -444,7 +445,8 @@ auto OutputPlayback::stepOnce() -> void {
             if (pedalDrop.drops(rtToken.time, time))
                 continue;
 
-            scheduleNote(reductionMonitorNote(rtToken));
+            for (const auto &note: GroupChord::expand(rtToken)) // Hybrid v1.4: a chord token plays as its notes
+                scheduleNote(reductionMonitorNote(note));
         }
     }
 
@@ -466,6 +468,26 @@ auto OutputPlayback::stepOnce() -> void {
                 it = pendingDurationUpdates.erase(it);
             } else {
                 ++it;
+            }
+        }
+    }
+
+    // CC17 on every switch between the hybrid's models (before this tick's note-ons, so they start with it)
+    {
+        std::optional<bool> model2;
+        {
+            const juce::SpinLock::ScopedLockType lock(modelSwitchLock);
+            if (simultaneousModelActive)
+                model2 = simultaneousModelActive();
+        }
+        if (model2 != lastModel2Active) {
+            lastModel2Active = model2;
+            if (model2.has_value() && outputProcessor != nullptr) {
+                for (int32_t channel = 1; channel <= 15; ++channel) // the orchestra channels (16: piano / monitor)
+                    outputProcessor->sendControl(channel, kModelSwitchCc, *model2 ? 127 : 0);
+                if (logging)
+                    OpLog::emit(OpLog::Src::Play, "MIDI_OUT", {{"kind", "cc"}, {"cc", kModelSwitchCc}, {"value", *model2 ? 127 : 0},
+                                                               {"model", *model2 ? "m2" : "m1"}, {"channels", "1-15"}});
             }
         }
     }

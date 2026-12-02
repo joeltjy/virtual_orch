@@ -442,6 +442,10 @@ auto replay(const std::vector<Line> &log, const Options &options) -> Report {
     const bool layout1 = options.layout1.value_or(launchpadLayoutOf(log) < 2);
     s.midiInputProcess.getLaunchpadGrid().layout1 = layout1;
     s.midiInputProcess.layout1PedalPolarity = layout1;
+    // Before layout 3 (Nov 30 2026) the mode pads were Step-in / Jam / Accompaniment, and every recorded session used
+    // the sustain pedal (CC64) as the orchestra pedal.
+    s.midiInputProcess.getLaunchpadGrid().oldModePadOrder = launchpadLayoutOf(log) < 3;
+    s.midiInputProcess.orchestraPedalCc = 64;
     if (! options.preset.isVoid())
         s.presetStore.applyPreset(options.preset);
     s.setMusicModelArch(MusicModelArch::DenseHybrid);
@@ -527,7 +531,7 @@ auto replay(const std::vector<Line> &log, const Options &options) -> Report {
         g.register_callback = nullptr;
         g.action_callback = nullptr;
         if (TemporalDensity::get() != TemporalDensity::kDefault)
-            g.handleInput(LaunchpadGrid::kTdRow, 2 /* TD 4 */, true, 1u);
+            g.handleInput(LaunchpadGrid::kTdRow, 0 /* TD 8, the default */, true, 1u);
         if (! RegisterRange::isAuto())
             g.handleInput(LaunchpadGrid::kRegisterRow, LaunchpadGrid::kSideCol, true, 1u);
         g.td_callback = td;

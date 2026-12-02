@@ -71,9 +71,11 @@ TEST(AccompanimentMode, isJamLikeForOrchestration) {
     EXPECT_TRUE(isJamLike(OrchestrationMode::Accompaniment));
 }
 
-TEST(AccompanimentGrid, modePadAtColumnTwoSelectsAccompaniment) {
+TEST(AccompanimentGrid, modePadsAreJamAccompanimentStepInFromTheLeft) {
     GridFixture f;
-    EXPECT_EQ(LaunchpadGrid::modeForPad(LaunchpadGrid::kModeRow, 2), OrchestrationMode::Accompaniment);
+    EXPECT_EQ(LaunchpadGrid::modeForPad(LaunchpadGrid::kModeRow, 0), OrchestrationMode::Jam);
+    EXPECT_EQ(LaunchpadGrid::modeForPad(LaunchpadGrid::kModeRow, 1), OrchestrationMode::Accompaniment);
+    EXPECT_EQ(LaunchpadGrid::modeForPad(LaunchpadGrid::kModeRow, 2), OrchestrationMode::Edit);
     f.press(LaunchpadGrid::kModeRow, LaunchpadGrid::kAccompanimentCol);
     ASSERT_EQ(f.requested.size(), 1u);
     EXPECT_EQ(f.requested[0], OrchestrationMode::Accompaniment);
@@ -92,16 +94,15 @@ TEST(AccompanimentGrid, startsWithNoCapAndTheOldToggleIsGone) {
 }
 
 TEST(AccompanimentGrid, polyphonyPadsWorkInJamAndAccompaniment) { // and Step-in (theMonoPadWorksInStepInToo)
-    // One pad (6,4): monophonic (max polyphony 1) on / off. Caps 2-4 (cols 5-7) were dropped.
+    // One pad (6,4): monophonic (max polyphony 1) on / off. Caps 2-4 (cols 5-7) were dropped; cols 5, 6 are
+    // HYBRID / AUTO since Nov 30 2026 (no cap either), col 7 does nothing.
     for (const auto mode: {OrchestrationMode::Jam, OrchestrationMode::Accompaniment}) {
         GridFixture f;
         f.grid.setMaxPolyphony(0);
         f.grid.setSelectedMode(mode);
         f.grid.setMaxPolyphony(0); // start without a cap in both modes
-        for (int col = 1; col < 4; ++col) {
-            f.press(kRow, kPoly + col); // the old caps 2-4: nothing
-            EXPECT_EQ(f.grid.getMaxPolyphony(), 0) << "col " << kPoly + col;
-        }
+        f.press(kRow, kPoly + 3); // the old cap 4: nothing
+        EXPECT_EQ(f.grid.getMaxPolyphony(), 0);
         f.press(kRow, kPoly + 0);
         EXPECT_EQ(f.grid.getMaxPolyphony(), 1);
         EXPECT_EQ(f.grid.effectivePolyphonyCap(), 1);
@@ -169,7 +170,7 @@ TEST(TdPress, everyTdLevelAndAutoPressCutsTheFuture) {
         ++cuts;
         tdAtCut = TemporalDensity::get();
     };
-    f.press(LaunchpadGrid::kTdRow, 4);
+    f.press(LaunchpadGrid::kTdRow, 1); // TD 16 (pads 8..128)
     EXPECT_EQ(cuts, 1);
     EXPECT_EQ(tdAtCut, 16) << "called after the level is set";
     f.press(LaunchpadGrid::kTdRow, LaunchpadGrid::kSideCol); // AUTO on

@@ -170,3 +170,60 @@ TEST(CommittedScratchCache, backendFailureReturnsNothingAndRecovers) {
 }
 
 } // namespace virtual_orch_test
+
+namespace virtual_orch_test {
+
+TEST(CommittedScratchCache, aShorterCommittedLengthRollsBackInsteadOfRebuilding) {
+    FakeBackend backend(64);
+    CommittedScratchCache cache(backend, 64);
+    std::vector<int32_t> t;
+    for (int i = 0; i < 30; ++i)
+        t.push_back(100 + i);
+    (void) cache.logitsAfter(t, t.size()); // all 30 committed
+    const int callsBefore = backend.calls;
+    // the last 2 tokens become mutable again (a pending WAIT): committed 28, the same tokens
+    const auto &l = cache.logitsAfter(t, 28);
+    ASSERT_FALSE(l.empty());
+    EXPECT_FLOAT_EQ(l[0], reference(t, 64)) << "the same logits as a cache built from scratch";
+    EXPECT_EQ(cache.committedFed(), 28u);
+    EXPECT_EQ(cache.rollbacks(), 1);
+    EXPECT_EQ(cache.rebuilds(), 0);
+    EXPECT_LE(backend.calls - callsBefore, 2) << "one token re-fed for C's logits, the 2 scratch tokens in W";
+}
+
+TEST(CommittedScratchCache, aChangedTailRollsBackToTheCommonPrefix) {
+    FakeBackend backend(64);
+    CommittedScratchCache cache(backend, 64);
+    std::vector<int32_t> a{1, 2, 3, 4, 5, 6, 7, 8};
+    (void) cache.logitsAfter(a, a.size());
+    std::vector<int32_t> b{1, 2, 3, 4, 5, 9, 10};
+    EXPECT_FLOAT_EQ(cache.logitsAfter(b, b.size())[0], reference(b, 64));
+    EXPECT_EQ(cache.rollbacks(), 1);
+    EXPECT_EQ(cache.committedFed(), b.size());
+}
+
+TEST(CommittedScratchCache, rollbackOffRebuildsAsBefore) {
+    FakeBackend backend(64);
+    CommittedScratchCache cache(backend, 64);
+    cache.rollbackOnMismatch = false;
+    std::vector<int32_t> t{1, 2, 3, 4, 5, 6};
+    (void) cache.logitsAfter(t, t.size());
+    EXPECT_FLOAT_EQ(cache.logitsAfter(t, 4)[0], reference(t, 64));
+    EXPECT_EQ(cache.rollbacks(), 0);
+    EXPECT_EQ(cache.rebuilds(), 1);
+}
+
+TEST(CommittedScratchCache, aRollbackPastEvictedRowsRebuilds) {
+    FakeBackend backend(16); // 4 sink rows, the rest the newest
+    CommittedScratchCache cache(backend, 1);
+    std::vector<int32_t> t;
+    for (int i = 0; i < 40; ++i)
+        t.push_back(100 + i);
+    (void) cache.logitsAfter(t, t.size());
+    std::vector<int32_t> b(t.begin(), t.begin() + 10); // the change is long gone from the window
+    b.push_back(7);
+    EXPECT_FLOAT_EQ(cache.logitsAfter(b, b.size())[0], reference(b, 16));
+    EXPECT_EQ(cache.rebuilds(), 1);
+}
+
+} // namespace virtual_orch_test

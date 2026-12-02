@@ -25,7 +25,10 @@ TEST(KeyboardLaunchpad, mapsEveryButtonTheAppUsesToItsOwnKey) {
     wanted.insert({LaunchpadGrid::kResetRow, LaunchpadGrid::kSideCol});
     for (int c = 0; c < 3; ++c) wanted.insert({LaunchpadGrid::kRegisterRow, c});
     wanted.insert({LaunchpadGrid::kRegisterRow, LaunchpadGrid::kSideCol});
-    wanted.insert({LaunchpadGrid::kAccompRow, LaunchpadGrid::kPolyphonyColFirst}); // monophonic on / off
+    wanted.insert({LaunchpadGrid::kAccompRow, LaunchpadGrid::kMonoCol}); // simultaneous MONO / HYBRID / AUTO
+    wanted.insert({LaunchpadGrid::kAccompRow, LaunchpadGrid::kHybridCol});
+    wanted.insert({LaunchpadGrid::kAccompRow, LaunchpadGrid::kSimultaneousAutoCol});
+    wanted.insert({LaunchpadGrid::kPresetRow, LaunchpadGrid::kSideCol}); // no preset
     for (int c = 0; c < LaunchpadGrid::kPresetCount; ++c) wanted.insert({LaunchpadGrid::kPresetRow, c});
 
     std::set<std::pair<int, int>> mapped;
@@ -58,14 +61,18 @@ TEST(KeyboardLaunchpad, groupedByFunctionLayout) {
               (Target{LaunchpadGrid::kFlushRow, LaunchpadGrid::kSideCol, -1}));
     EXPECT_EQ(targetFor(juce::KeyPress::backspaceKey),
               (Target{LaunchpadGrid::kResetRow, LaunchpadGrid::kSideCol, -1}));
-    EXPECT_EQ(targetFor('U'), (Target{LaunchpadGrid::kModeRow, LaunchpadGrid::kJamCol, -1}));
+    EXPECT_EQ(targetFor('Y'), (Target{LaunchpadGrid::kModeRow, LaunchpadGrid::kJamCol, -1}));
+    EXPECT_EQ(targetFor('U'), (Target{LaunchpadGrid::kModeRow, LaunchpadGrid::kAccompanimentCol, -1}));
+    EXPECT_EQ(targetFor('I'), (Target{LaunchpadGrid::kModeRow, LaunchpadGrid::kEditCol, -1}));
     EXPECT_EQ(targetFor('N'), (Target{LaunchpadGrid::kAccompRow, LaunchpadGrid::kPolyphonyColFirst, -1}));
-    EXPECT_FALSE(targetFor('.').has_value()); // caps 2-4 (M , .) were dropped
+    EXPECT_EQ(targetFor('M'), (Target{LaunchpadGrid::kAccompRow, LaunchpadGrid::kHybridCol, -1}));
+    EXPECT_EQ(targetFor(','), (Target{LaunchpadGrid::kAccompRow, LaunchpadGrid::kSimultaneousAutoCol, -1}));
+    EXPECT_FALSE(targetFor('.').has_value());
     EXPECT_EQ(targetFor(juce::KeyPress::F5Key), (Target{LaunchpadGrid::kPresetRow, 0, -1}));
     EXPECT_EQ(targetFor(juce::KeyPress::F12Key), (Target{LaunchpadGrid::kPresetRow, 7, -1}));
     EXPECT_EQ(targetFor(juce::KeyPress::F1Key), (Target{-1, -1, 0}));
     EXPECT_FALSE(targetFor('R').has_value()); // the unmapped pad after tremolo
-    EXPECT_FALSE(targetFor('P').has_value());
+    EXPECT_EQ(targetFor('P'), (Target{LaunchpadGrid::kPresetRow, LaunchpadGrid::kSideCol, -1}));
     EXPECT_EQ(KeyboardLaunchpad::labelForTarget({kStrings, 0, -1}), "Q");
     EXPECT_EQ(KeyboardLaunchpad::labelForTarget({kStrings, LaunchpadGrid::kModelColFirst, -1}), "Q")
         << "the model's pad shows the same key (it presses it in Jam)";
@@ -101,8 +108,8 @@ TEST(KeyboardLaunchpad, aKeyDoesWhatItsButtonDoes) {
     EXPECT_FALSE(grid.getGridState(kStrings, kModelEns));
     listener.keyStateChanged(false, &dummy);
 
-    // Y = Edit: now A presses your Flute pad.
-    EXPECT_TRUE(listener.keyPressed(juce::KeyPress('y'), &dummy));
+    // I = Step-in (Edit; the mode pads are Jam / Accompaniment / Step-in): now A presses your Flute pad.
+    EXPECT_TRUE(listener.keyPressed(juce::KeyPress('i'), &dummy));
     EXPECT_EQ(session.orchestrationTransformer.getMode(), OrchestrationMode::Edit);
     listener.keyStateChanged(false, &dummy);
     EXPECT_TRUE(listener.keyPressed(juce::KeyPress('a'), &dummy));
@@ -110,21 +117,21 @@ TEST(KeyboardLaunchpad, aKeyDoesWhatItsButtonDoes) {
     EXPECT_FALSE(grid.getGridState(kStrings + 1, LaunchpadGrid::kModelColFirst));
     listener.keyStateChanged(false, &dummy);
 
-    // 4 = TD 8 (manual), 8 = AUTO back on.
+    // 4 = TD 64 (manual; pads 8..128), 8 = AUTO back on.
     EXPECT_TRUE(listener.keyPressed(juce::KeyPress('4'), &dummy));
-    EXPECT_EQ(TemporalDensity::get(), 8);
+    EXPECT_EQ(TemporalDensity::get(), 64);
     listener.keyStateChanged(false, &dummy);
     EXPECT_TRUE(listener.keyPressed(juce::KeyPress('8'), &dummy));
     EXPECT_TRUE(TemporalDensity::isAuto());
     listener.keyStateChanged(false, &dummy);
 
-    // I = Accompaniment mode.
-    EXPECT_TRUE(listener.keyPressed(juce::KeyPress('i'), &dummy));
+    // U = Accompaniment mode.
+    EXPECT_TRUE(listener.keyPressed(juce::KeyPress('u'), &dummy));
     EXPECT_EQ(session.orchestrationTransformer.getMode(), OrchestrationMode::Accompaniment);
     listener.keyStateChanged(false, &dummy);
 
     // Unmapped keys and Cmd shortcuts are left to the app; nothing at all while disabled.
-    EXPECT_FALSE(listener.keyPressed(juce::KeyPress('p'), &dummy));
+    EXPECT_FALSE(listener.keyPressed(juce::KeyPress('o'), &dummy));
     EXPECT_FALSE(listener.keyPressed(juce::KeyPress('q', juce::ModifierKeys::commandModifier, 0), &dummy));
     session.keyboardLaunchpadEnabled = false;
     EXPECT_FALSE(listener.keyPressed(juce::KeyPress('w'), &dummy));

@@ -560,12 +560,12 @@ auto TwoInstrumentAnticipatedReductionTransformer::tickTdControl(int32_t now) ->
             if (t.note >= static_cast<int32_t>(Vocab::NoteOffset) && t.note < static_cast<int32_t>(Vocab::Rest))
                 frontier = std::max(frontier, t.time);
         if (frontier != INT32_MIN) {
-            std::set<int32_t> onsets;
+            int notes = 0; // every note is one event (a chord counts its notes), as OrchestraTdMeter
             for (const auto &t: history)
                 if (t.note >= static_cast<int32_t>(Vocab::NoteOffset) && t.note < static_cast<int32_t>(Vocab::Rest)
                     && t.time > frontier - TdController::kWindowCs && t.time <= frontier)
-                    onsets.insert(t.time);
-            measured = TdController::measure(static_cast<int>(onsets.size()));
+                    ++notes;
+            measured = TdController::measure(notes);
         }
     }
     const int32_t td = tdValueProvider ? tdValueProvider() : TemporalDensity::kAuto;

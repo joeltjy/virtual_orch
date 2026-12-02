@@ -217,7 +217,7 @@ auto degreeRank(int degree) -> int {
     return degree >= 0 && degree < 7 ? kRank[degree] : 7;
 }
 
-auto infer(Pcs piano, int32_t lowestPitch, int k, const std::array<double, 12> &keyWeights) -> Inferred {
+auto infer(Pcs piano, int32_t lowestPitch, int k, const std::array<double, 12> &keyWeights, Pcs avoid) -> Inferred {
     Inferred out;
     out.key = estimateKey(keyWeights);
     const auto canon = canonicalChords(out.key);
@@ -232,7 +232,7 @@ auto infer(Pcs piano, int32_t lowestPitch, int k, const std::array<double, 12> &
     {
         std::vector<std::pair<Pcs, TypeRoot>> cands;
         for (const auto &[m, c]: allChords()) {
-            if ((m & piano) != piano)
+            if ((m & piano) != piano || (m & avoid) != 0)
                 continue;
             if (n < 3 ? (m == piano || count(m) == k) : c.type >= 7)
                 cands.push_back({m, c});
@@ -256,6 +256,8 @@ auto infer(Pcs piano, int32_t lowestPitch, int k, const std::array<double, 12> &
         std::vector<int> ranks;
         for (const auto &e: canon) {
             const Pcs m = chordMask(e.chord.type, e.chord.root);
+            if ((m & avoid) != 0)
+                continue;
             const int extra = count(piano & ~m);
             const int missing = count(m & ~piano);
             if (extra <= 1 && missing <= 1 && extra + missing > 0)
@@ -280,6 +282,8 @@ auto infer(Pcs piano, int32_t lowestPitch, int k, const std::array<double, 12> &
         case 4: out.chord = {minor ? kMin7 : kDom7, b}; break;
         default: out.chord = {minor ? 8 : 7, b}; break;
     }
+    if ((chordMask(out.chord.type, out.chord.root) & avoid) != 0)
+        out.chord = {0, b}; // the lowest note alone: a piano key, never avoided
     return out;
 }
 

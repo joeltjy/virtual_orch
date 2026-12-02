@@ -2,6 +2,7 @@
 
 #include <JuceHeader.h>
 #include "VirtualOrch/AppTime.h"
+#include "VirtualOrch/DensitySplit.h"
 #include "VirtualOrch/OpLog.h"
 
 #include <algorithm>
@@ -17,18 +18,21 @@
 #include "VirtualOrch/LaunchpadLighting.h"
 #include "VirtualOrch/LaunchpadProgrammerMap.h"
 #include "VirtualOrch/MoodPresets.h"
+#include "VirtualOrch/RegisterMix.h"
 #include "VirtualOrch/OrchestrationTransformer.h"
 #include "VirtualOrch/PerformanceActivity.h"
 #include "VirtualOrch/PolyphonyCap.h"
 #include "VirtualOrch/RegisterRange.h"
 #include "VirtualOrch/TemporalDensity.h"
+#include "VirtualOrch/UserSettings.h"
 
 /** Launchpad pad state + instrument updates.
  *
  *  Grid rows (row 0 = top of the 8x8):
- *    kModeRow (0)        Edit (col 0) / Jam (col 1) / Accompaniment (col 2); the selected
+ *    kModeRow (0)        Jam (col 0) / Accompaniment (col 1) / Step-in = Edit (col 2); the selected
  *                        one is lit
- *    kTdRow (1)          TD levels 1..64 (cols 0..6); side = AUTO_TD toggle (starts off, at TD 4).
+ *    kTdRow (1)          TD levels 8..128 (cols 0..4; 5, 6 unused); side = AUTO_TD toggle (the app starts with it on,
+ *                        Nov 30 2026; tests / replay start off, at TD 8).
  *                        AUTO on: side green, levels unlit. AUTO off: side red, the
  *                        selected level lit. A level press turns AUTO off and selects it.
  *                        Only this class writes TemporalDensity.
@@ -42,13 +46,18 @@
  *                        model instrument switches off.
  *    kRegisterRow (6)    register LOW / MEDIUM / HIGH (cols 0..2) + AUTO side pad; a register
  *                        other than AUTO switches TD to AUTO (TD 4 for the model).
- *                        Same row, col 4 (kAccompRow): MONOPHONIC, max polyphony 1 (cols 5..7 are
- *                        free; caps 2-4 were dropped Nov 24 2026); works and is lit in every mode
- *                        (Step-in too); pressing it again clears the cap (unconstrained).
- *                        Entering Accompaniment leaves it as it is; kept across modes.
+ *                        Same row, cols 4..6 (kAccompRow): the simultaneous modes MONO / HYBRID / AUTO
+ *                        (Joel, Nov 30 2026), the selected one lit, in every mode (Step-in too):
+ *                        MONO = max polyphony 1 (col 4, the old Mono pad; pressing it again clears the
+ *                        cap, back to HYBRID or AUTO as before); HYBRID = model 2's free notes one mono
+ *                        line, its WAIT-fired notes anything (UserSettings::simultaneousHybrid); AUTO =
+ *                        no cap. Col 7 is free. Kept across modes.
  *    kPresetRow (7)      mood presets (MoodPresets), cols 0..7: a press sets the controlled
  *                        side's instruments, TD and register. Active preset bright, changed
  *                        since dimmer, others dimmest; pressing it again re-applies it.
+ *                        Side = NO PRESET (Nov 30 2026): the controlled side's instruments become
+ *                        String Ensemble alone, TD and register AUTO, no preset bounds / OD;
+ *                        lit white while no preset is active, grey otherwise.
  *  Instrument pads: On (1) / Off (0), toggled on press; unmapped pads ignore presses.
  *  Instrument pad press → one InstrumentUpdate for that pad.
  *  Presses within kBurstMs on the same pad are ignored.
@@ -65,7 +74,7 @@ public:
      * (input / model instrument rows); 2 = two-sided (your instruments cols 0-3, the model's 4-7,
      * presets on row 7). See NEW_LAUNCHPAD_LAYOUT.txt.
      */
-    static constexpr int kLayoutVersion = 2;
+    static constexpr int kLayoutVersion = 4; // 3: mode pads Jam / Accompaniment / Step-in; 4: HYBRID / AUTO pads, NO PRESET (Nov 30 2026)
     static constexpr int kRows = 8;
     static constexpr int kCols = 8;
     /** Right-hand side column (MIDI notes 19,29,...,89). */
@@ -83,9 +92,10 @@ public:
     static constexpr int kColsPerSide = 4;
     static constexpr int kUserColFirst = 0;
     static constexpr int kModelColFirst = kColsPerSide;
-    static constexpr int kEditCol = 0;
-    static constexpr int kJamCol = 1;
-    static constexpr int kAccompanimentCol = 2;
+    // Jam, Accompaniment, Step-in from the left (Joel, Nov 30 2026; was Step-in, Jam, Accompaniment)
+    static constexpr int kJamCol = 0;
+    static constexpr int kAccompanimentCol = 1;
+    static constexpr int kEditCol = 2;
     static constexpr int kFlushRow = kInstrumentRowFirst;
     static constexpr int kResetRow = kInstrumentRowFirst + 1;
     static constexpr int kTdLevelCount = static_cast<int>(TemporalDensity::kLevels.size());
@@ -96,6 +106,13 @@ public:
     static constexpr int kAccompRow = kRegisterRow;
     static constexpr int kPolyphonyColFirst = 4;
     static constexpr int kPolyphonyPadCount = 1;
+    /** Row 6, cols 4..6: the simultaneous modes MONO (= the polyphony pad) / HYBRID / AUTO. */
+    enum class SimultaneousMode { Mono = 0, Hybrid = 1, Auto = 2 };
+    static constexpr int kMonoCol = kPolyphonyColFirst;
+    static constexpr int kHybridCol = kPolyphonyColFirst + 1;
+    static constexpr int kSimultaneousAutoCol = kPolyphonyColFirst + 2;
+    /** The local id NO PRESET leaves on (String Ensemble, AppSession kInstrumentPads). */
+    static constexpr int32_t kNoPresetInstrument = 6;
     /** Bottom row: the mood presets. */
     static constexpr int kPresetRow = 7;
     static constexpr int kPresetCount = MoodPresets::kCount;
@@ -188,6 +205,18 @@ public:
      * works in every mode and switches your pads off afterwards. Never set in the live app.
      */
     std::atomic<bool> layout1{false};
+    /**
+     * Log replay of sessions recorded before layout 3 (Nov 30 2026): their mode pads were Step-in / Jam /
+     * Accompaniment from the left. Never set in the live app.
+     */
+    std::atomic<bool> oldModePadOrder{false};
+    /** A mode pad's column in the current order (oldModePadOrder: the recorded column translated). */
+    [[nodiscard]] auto modePadCol(int rowIdx, int colIdx) const -> int {
+        if (rowIdx != kModeRow || ! oldModePadOrder.load(std::memory_order_relaxed) || colIdx < 0 || colIdx > 2)
+            return colIdx;
+        static constexpr int kFromOld[3] = {kEditCol, kJamCol, kAccompanimentCol};
+        return kFromOld[colIdx];
+    }
 
     /**
      * The layout-2 pad with the meaning a layout-1 pad had, or nullopt for a pad that did nothing
@@ -264,6 +293,8 @@ public:
             return LaunchpadLighting::colourForEditOnlyButton(edit, LaunchpadLighting::kReset);
         if (rowIdx == kRegisterRow)
             return LaunchpadLighting::colourForAutoTd(RegisterRange::isAuto());
+        if (rowIdx == kPresetRow)
+            return getActivePreset() < 0 ? LaunchpadLighting::kWhite : LaunchpadLighting::kGrey;
         return LaunchpadLighting::kOff;
     }
 
@@ -274,7 +305,7 @@ public:
         if (! note.has_value())
             return;
 
-        if (const auto mode = modeForPad(rowIdx, colIdx)) {
+        if (const auto mode = modeForPad(rowIdx, modePadCol(rowIdx, colIdx))) {
             set_led(*note, LaunchpadLighting::colourForModePad(*mode == getSelectedMode()));
             return;
         }
@@ -294,6 +325,11 @@ public:
         if (const auto polyphony = polyphonyForPad(rowIdx, colIdx)) {
             set_led(*note, LaunchpadLighting::colourForPolyphonyPad(
                                isPolyphonyActive(), *polyphony == getMaxPolyphony()));
+            return;
+        }
+
+        if (const auto sim = simultaneousModeForPad(rowIdx, colIdx)) {
+            set_led(*note, LaunchpadLighting::colourForPolyphonyPad(true, *sim == getSimultaneousMode()));
             return;
         }
 
@@ -322,6 +358,9 @@ public:
         // The pads now control the other side: relight both sides, Flush / Reset; a preset
         // applied to the old side is no longer the active one.
         activePreset.store(-1, std::memory_order_relaxed);
+        DensitySplit::presetOd.store(0);
+        RegisterMix::Target::set(std::nullopt);
+        RegisterRange::setPresetBounds(0, 0);
         refreshInstrumentLeds();
         refreshPresetLeds();
         refreshSideLed(kFlushRow);
@@ -372,6 +411,34 @@ public:
     auto setMaxPolyphony(int cap) -> void {
         maxPolyphony.store(std::clamp(cap, 0, PolyphonyCap::kMaxCap), std::memory_order_relaxed);
         refreshAccompanimentLeds();
+    }
+
+    /** HYBRID / AUTO pads (cols 5, 6 of row 6); MONO is the polyphony pad (col 4). */
+    [[nodiscard]] static auto simultaneousModeForPad(int rowIdx, int colIdx) -> std::optional<SimultaneousMode> {
+        if (rowIdx != kAccompRow)
+            return std::nullopt;
+        if (colIdx == kHybridCol)
+            return SimultaneousMode::Hybrid;
+        if (colIdx == kSimultaneousAutoCol)
+            return SimultaneousMode::Auto;
+        return std::nullopt;
+    }
+
+    /** MONO while the cap is 1 (it wins over the hybrid flag), else HYBRID or AUTO by the flag. */
+    [[nodiscard]] auto getSimultaneousMode() const -> SimultaneousMode {
+        if (getMaxPolyphony() == 1)
+            return SimultaneousMode::Mono;
+        return UserSettings::simultaneousHybrid() ? SimultaneousMode::Hybrid : SimultaneousMode::Auto;
+    }
+
+    /** HYBRID or AUTO: the cap off and the hybrid flag set; MONO: cap 1 (the flag kept for when MONO is cleared). */
+    auto setSimultaneousMode(SimultaneousMode mode) -> void {
+        if (mode == SimultaneousMode::Mono) {
+            setMaxPolyphony(1);
+            return;
+        }
+        UserSettings::setSimultaneousHybrid(mode == SimultaneousMode::Hybrid);
+        setMaxPolyphony(0); // refreshes the three pads
     }
 
     /** Register value (RegisterRange::kLow..kHigh) of the first pads of the register row. */
@@ -473,7 +540,7 @@ public:
             colIdx = pad->second;
         }
 
-        if (const auto mode = modeForPad(rowIdx, colIdx)) {
+        if (const auto mode = modeForPad(rowIdx, modePadCol(rowIdx, colIdx))) {
             auto &lastMs = gridLastAcceptMs[static_cast<size_t>(rowIdx)][static_cast<size_t>(colIdx)];
             if (acceptPress(lastMs, now) && mode_callback)
                 mode_callback(*mode);
@@ -510,6 +577,8 @@ public:
             auto &lastMs = gridLastAcceptMs[static_cast<size_t>(rowIdx)][static_cast<size_t>(colIdx)];
             if (acceptPress(lastMs, now)) {
                 markPresetModified();
+                RegisterMix::Target::set(std::nullopt); // a register picked by hand replaces the preset's mix
+                RegisterRange::setPresetBounds(0, 0); // and its pitch bounds
                 selectRegister(*reg);
                 emitAction({PerformanceActivity::LaunchpadAction::Kind::Register, 0, *reg, false, false});
                 if (register_callback)
@@ -523,6 +592,8 @@ public:
             auto &lastMs = sideLastAcceptMs[static_cast<size_t>(rowIdx)];
             if (acceptPress(lastMs, now)) {
                 markPresetModified();
+                RegisterMix::Target::set(std::nullopt); // a register picked by hand replaces the preset's mix
+                RegisterRange::setPresetBounds(0, 0); // and its pitch bounds
                 setRegisterAuto(! RegisterRange::isAuto());
                 emitAction({PerformanceActivity::LaunchpadAction::Kind::RegisterAuto, 0, 0,
                             RegisterRange::isAuto(), false});
@@ -543,6 +614,30 @@ public:
                             false});
                 if (accompaniment_callback)
                     accompaniment_callback();
+            }
+            return;
+        }
+
+        if (const auto sim = simultaneousModeForPad(rowIdx, colIdx)) {
+            auto &lastMs = gridLastAcceptMs[static_cast<size_t>(rowIdx)][static_cast<size_t>(colIdx)];
+            if (acceptPress(lastMs, now)) {
+                setSimultaneousMode(*sim);
+                emitAction({PerformanceActivity::LaunchpadAction::Kind::SimultaneousMode, 0, static_cast<int32_t>(*sim),
+                            false, false});
+                if (accompaniment_callback)
+                    accompaniment_callback();
+            }
+            return;
+        }
+
+        if (colIdx == kSideCol && rowIdx == kPresetRow) {
+            auto &lastMs = sideLastAcceptMs[static_cast<size_t>(rowIdx)];
+            if (acceptPress(lastMs, now)) {
+                applyNoPreset();
+                emitAction({PerformanceActivity::LaunchpadAction::Kind::NoPreset, 0, -1, false,
+                            controlledTarget() == InstrumentUpdateTarget::Model});
+                if (preset_callback)
+                    preset_callback(-1);
             }
             return;
         }
@@ -623,6 +718,9 @@ public:
             scene_callback(idx);
     }
 
+    /** AUTO_TD on / off as its pad does, without the press (the app starts with AUTO on, Nov 30 2026). */
+    auto setTdAutoOn(bool on) -> void { setTdAuto(on); }
+
 private:
     auto selectTdLevel(int levelIndex) -> void {
         manualTdLevelIndex.store(levelIndex, std::memory_order_relaxed);
@@ -690,15 +788,32 @@ private:
         forEachSidePad(controlledTarget(), [this, &preset](int row, int col, int32_t localId) {
             setPadOn(row, col, MoodPresets::contains(preset, localId));
         });
-        if (preset.registerValue == RegisterRange::kAuto)
-            setRegisterAuto(true);
-        else
-            selectRegister(preset.registerValue);
+        // Nov 27 2026 (Joel): a preset's register is just its pitch bounds ("below X" / "above X"), a mask on every
+        // generated note within AUTO's C4 +/- 2.5 octaves; no register value, no register mix
+        RegisterMix::Target::set(std::nullopt);
+        setRegisterAuto(true);
+        RegisterRange::setPresetBounds(preset.above, preset.below);
         if (preset.tdLevelIndex < 0)
             setTdAuto(true);
         else
             selectTdLevel(preset.tdLevelIndex);
         activePreset.store(presetIndex, std::memory_order_relaxed);
+        DensitySplit::presetOd.store(preset.odTarget); // the TD pad then sets the total: CD = TD / OD
+        activePresetModified.store(false, std::memory_order_relaxed);
+        refreshPresetLeds();
+    }
+
+    /** NO PRESET: the controlled side's instruments String Ensemble alone, TD and register AUTO, no preset bounds / OD. */
+    auto applyNoPreset() -> void {
+        forEachSidePad(controlledTarget(), [this](int row, int col, int32_t localId) {
+            setPadOn(row, col, localId == kNoPresetInstrument);
+        });
+        RegisterMix::Target::set(std::nullopt);
+        setRegisterAuto(true);
+        RegisterRange::setPresetBounds(0, 0);
+        setTdAuto(true);
+        activePreset.store(-1, std::memory_order_relaxed);
+        DensitySplit::presetOd.store(0);
         activePresetModified.store(false, std::memory_order_relaxed);
         refreshPresetLeds();
     }
@@ -713,6 +828,7 @@ private:
     auto refreshPresetLeds() -> void {
         for (int col = 0; col < kPresetCount; ++col)
             refreshPadLed(kPresetRow, col);
+        refreshSideLed(kPresetRow);
     }
 
     auto refreshInstrumentLeds() -> void {
@@ -754,7 +870,7 @@ private:
     }
 
     auto refreshAccompanimentLeds() -> void {
-        for (int col = kPolyphonyColFirst; col < kPolyphonyColFirst + kPolyphonyPadCount; ++col)
+        for (int col = kMonoCol; col <= kSimultaneousAutoCol; ++col)
             refreshPadLed(kAccompRow, col);
     }
 
@@ -798,7 +914,7 @@ private:
     std::array<std::array<bool, kCols>, kRows> gridState{};
     std::atomic<OrchestrationMode> selectedMode{OrchestrationMode::Jam};
 
-    std::atomic<int> manualTdLevelIndex{2}; // TD 4, the default (TemporalDensity::kDefault)
+    std::atomic<int> manualTdLevelIndex{0}; // TD 8, the default (TemporalDensity::kDefault)
     std::atomic<int> manualRegister{RegisterRange::kMedium};
     std::atomic<int> maxPolyphony{0}; // 0 = no cap
     std::atomic<int> activePreset{-1};

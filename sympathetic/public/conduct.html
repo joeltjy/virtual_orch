@@ -31,6 +31,7 @@
     <select id="cameraSelect" class="control-button" aria-label="Conducting camera">
       <option value="">Default camera</option>
     </select>
+    <select id="gestureMode" class="control-button" aria-label="Gesture recognition"><option value="depth">3D gestures</option><option value="standard">Standard gestures</option></select>
     <button id="enableCameraButton" class="control-button" disabled>Loading Models...</button>
     <button id="cameraPreviewButton" class="control-button">Camera Preview</button>
     <button id="resetButton" class="control-button">Reset (uncue all)</button>
@@ -38,7 +39,7 @@
   </div>
   <div id="help">
     Open palm height = overall volume · point + other palm = part volume<br>
-    Point = cue, then select · conduct = tempo · fist = stop · relax = play<br>
+    Point up = cue, then select · index toward camera = select (3D) · conduct = tempo · fist = stop · relax = play<br>
     no camera: click a part · B/space beat · S stop · P play · R reset
   </div>
   <div id="cameraStatus" role="status"></div>

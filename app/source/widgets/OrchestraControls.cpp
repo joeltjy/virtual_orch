@@ -164,10 +164,6 @@ private:
         }
         controller = std::make_unique<OSCController>(*socket);
         controller->onSympatheticGesture = [this] { receivedGesture = true; };
-        controller->onSympatheticPedal = [this](bool down) {
-            stoppedByGesture = down;
-            session.midiInputProcess.setPedal(down, down ? "Sympathetic stop" : "Sympathetic play");
-        };
 
         token = juce::Uuid().toString();
         const auto script = resourceDirectory().getChildFile("sym_server.js");
@@ -201,15 +197,13 @@ private:
         openBrowser.setVisible(false);
         status.setVisible(true);
         resized();
-        if (stoppedByGesture)
-            session.midiInputProcess.setPedal(false, "Conducting closed");
         if (receivedGesture) {
             auto &state = Sympathetic::state();
+            state.outputMuted.store(false);
             state.enabled.store(false);
             state.reset();
         }
         receivedGesture = false;
-        stoppedByGesture = false;
     }
 
     void publishActivity() {
@@ -289,7 +283,6 @@ private:
     uint32_t startTime = 0;
     bool wasSelected = false;
     bool receivedGesture = false;
-    bool stoppedByGesture = false;
 };
 
 class OrchestraControls::TangiblePage final : public juce::Component, private juce::Timer {
@@ -312,11 +305,18 @@ public:
         markerSize.setTitle("Marker size in millimetres");
         markerSize.setTooltip("Width of the black square, in millimetres.");
         prepareStatus(status);
-        prepareStatus(parts);
         status.setText("Start the camera to enable marker control.", juce::dontSendNotification);
-        parts.setJustificationType(juce::Justification::topLeft);
-        parts.setText("No markers detected", juce::dontSendNotification);
-        markerList.setViewedComponent(&parts, false);
+        prepareStatus(listHeading);
+        listHeading.setFont(listHeading.getFont().boldened());
+        listContent.addAndMakeVisible(listHeading);
+        for (auto &row : markerRows) {
+            for (auto &field : row) {
+                prepareStatus(field);
+                listContent.addAndMakeVisible(field);
+            }
+        }
+        markerList.setViewedComponent(&listContent, false);
+        showMarkers({});
         markerList.setScrollBarsShown(true, false);
 
         for (auto *component: std::initializer_list<juce::Component *>{
@@ -544,18 +544,38 @@ private:
             });
     }
 
+    using MarkerDetails = std::array<std::array<String, 3>, Sympathetic::kMarkerParts.size()>;
+
     void resizeMarkerList() {
-        const int rowHeight = juce::roundToInt(parts.getFont().getHeight()) + 4;
-        const int contentHeight = markerLineCount * rowHeight + parts.getBorderSize().getTopAndBottom();
-        const int scrollbar = contentHeight > markerList.getHeight() ? markerList.getScrollBarThickness() : 0;
-        parts.setSize(juce::jmax(0, markerList.getWidth() - scrollbar), contentHeight);
+        const int width = juce::jmax(0, markerList.getWidth() - markerList.getScrollBarThickness());
+        int y = 26;
+        listHeading.setBounds(0, 0, width, y);
+        for (auto &row : markerRows) {
+            for (auto &field : row) {
+                field.setBounds(0, y, width, 20);
+                y += 20;
+            }
+            y += 4;
+        }
+        listContent.setSize(width, y);
     }
 
-    void showMarkers(const juce::StringArray &lines) {
-        markerLineCount = juce::jmax(1, lines.size());
-        parts.setText(lines.isEmpty() ? "No markers detected" : lines.joinIntoString("\n"),
-                      juce::dontSendNotification);
-        resizeMarkerList();
+    void showMarkers(const MarkerDetails &details, const String &handStatus = {}) {
+        int visible = 0;
+        for (size_t i = 0; i < markerRows.size(); ++i) {
+            auto &row = markerRows[i];
+            const bool live = details[i][0].isNotEmpty();
+            visible += live;
+            row[0].setAlpha(live ? 1.0f : 0.65f);
+            row[0].setText(String(static_cast<int>(i + 1)) + "   " + Sympathetic::kMarkerParts[i].name.data(),
+                           juce::dontSendNotification);
+            for (size_t j = 0; j < details[i].size(); ++j) {
+                row[j + 1].setText(details[i][j], juce::dontSendNotification);
+                row[j + 1].setTooltip(details[i][j]);
+            }
+        }
+        listHeading.setText("Parts   " + String(visible) + " visible", juce::dontSendNotification);
+        listHeading.setTooltip(handStatus);
     }
 
     void readTracking() {
@@ -598,10 +618,9 @@ private:
         }
         auto &gestures = Sympathetic::state();
         uint32_t tremolo = 0, staccato = 0, accent = 0;
-        juce::StringArray markerLines;
+        MarkerDetails markerDetails;
         const auto handStatus = frame.getProperty("hand_status", {}).toString();
-        if (handStatus.isNotEmpty())
-            markerLines.add(handStatus);
+
         const auto markers = frame.getProperty("markers", {});
         if (const auto *array = markers.getArray()) {
             for (const auto &marker: *array) {
@@ -666,22 +685,22 @@ private:
                     staccato |= part.localIds;
                 if (previous.close)
                     accent |= part.localIds;
-                markerLines.add(String(id) + "  " + String(part.name.data()));
-                markerLines.add(String(angle) + String::charToString(0x00b0)
-                                + "  |  " + String(juce::roundToInt(previous.level * 100.0f)) + "%"
-                                + (shaking ? "  |  Tremolo" : String()));
-                if (shortNotes || previous.close)
-                    markerLines.add(shortNotes && previous.close ? "Short  |  Accent"
-                                                                      : shortNotes ? "Short" : "Accent");
-                if (hand.isNotEmpty())
-                    markerLines.add(hand);
+                auto &markerLines = markerDetails[static_cast<size_t>(id - 1)];
+                markerLines[0] = String(angle) + String::charToString(0x00b0)
+                                + "  |  " + String(juce::roundToInt(previous.level * 100.0f)) + "%";
+                juce::StringArray effects;
+                if (shaking) effects.add("Tremolo");
+                if (shortNotes) effects.add("Short");
+                if (previous.close) effects.add("Accent");
+                markerLines[1] = effects.joinIntoString("  |  ");
+                markerLines[2] = hand;
             }
         }
         gestures.tremoloParts.store(tremolo);
         gestures.staccatoParts.store(staccato);
         gestures.accentParts.store(accent);
         gestures.tangibleMask.store(mask);
-        showMarkers(markerLines);
+        showMarkers(markerDetails, handStatus);
 
         juce::MemoryOutputStream decoded;
         if (juce::Base64::convertFromBase64(decoded, frame.getProperty("preview", {}).toString()))
@@ -719,9 +738,11 @@ private:
     std::unique_ptr<juce::ChildProcess> tracking, printing, scanning;
     std::unique_ptr<juce::FileChooser> chooser;
     juce::ImageComponent preview;
-    juce::Label cameraLabel{{}, "Camera"}, sizeLabel{{}, "mm"}, status, parts;
+    juce::Label cameraLabel{{}, "Camera"}, sizeLabel{{}, "mm"}, status, listHeading;
+    juce::Component listContent;
+    std::array<std::array<juce::Label, 4>, Sympathetic::kMarkerParts.size()> markerRows;
     juce::Viewport markerList;
-    int markerLineCount = 1;
+
     juce::TextEditor markerSize;
     struct MarkerMotion {
         juce::Point<float> position, direction;

@@ -13,7 +13,7 @@
 
   const DEFAULTS = {
     staleMs: 250,          // a hand not seen for this long counts as absent
-    fistHoldMs: 150,       // fist must be held this long to Stop
+    fistHoldMs: 240,       // fist must be held this long to Stop
     relaxHoldMs: 300,      // no fist for this long after a Stop -> Play
     pointDwellMs: 400,     // finger point must rest on a part this long
     releaseDwellMs: 700,   // ... or on empty space this long to release the selection
@@ -27,6 +27,35 @@
     beatMinDrop: 0.04,     // the hand must fall at least this far (normalised height) per beat
     beatSmoothing: 0.5,
   };
+
+  function forwardGesture(points, fallback) {
+    if (!points || points.length < 21) return fallback;
+    const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+    const fingers = [5, 9, 13, 17].map(i => {
+      const tip = points[i + 3], base = points[i];
+      const chord = distance(base, tip);
+      const path = distance(base, points[i + 1]) + distance(points[i + 1], points[i + 2]) + distance(points[i + 2], tip);
+      return { straight: chord / path, depth: (base.z - tip.z) / chord };
+    });
+    const forward = f => f.straight > 0.86 && f.depth > 0.45;
+    if (forward(fingers[0]) && fingers.slice(1).every(f => f.straight < 0.78)) return "Pointing_Forward";
+    if (fingers.filter(forward).length >= 2) return "Open_Palm";
+    return fallback;
+  }
+
+  const isPointer = h => h?.gesture === "Pointing_Up" || h?.gesture === "Pointing_Forward";
+
+  function closedFist(hand) {
+    if (hand?.gesture !== "Closed_Fist" || !(hand.score >= 0.8)) return false;
+    const p = hand.worldLandmarks;
+    if (!p || p.length < 21) return false;
+    const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+    return [5, 9, 13, 17].every((mcp) => {
+      const length = distance(p[mcp], p[mcp + 1]) + distance(p[mcp + 1], p[mcp + 2])
+                     + distance(p[mcp + 2], p[mcp + 3]);
+      return length > 0 && distance(p[mcp], p[mcp + 3]) / length < 0.78;
+    });
+  }
 
   /** Palm spread 0..1 from 21 MediaPipe hand landmarks, or null. */
   function palmSpread(landmarks, opts = DEFAULTS) {
@@ -112,7 +141,7 @@
       this.emit = emit;
       this.beats = new BeatDetector(this.opts);
       this.stopped = false;
-      this.fistSince = null;
+      this.fistSince = new Map();
       this.noFistSince = null;
       this.pointTarget = undefined; // undefined = not pointing; null = pointing at nothing
       this.pointSince = 0;
@@ -124,18 +153,21 @@
     update(frame) {
       const { nowMs } = frame;
       const hands = (frame.hands || []).filter(Boolean);
-      const has = (g) => hands.some((h) => h.gesture === g);
+      const fists = new Map();
+      for (const h of hands) {
+        if (closedFist(h))
+          fists.set(h.side, this.fistSince.get(h.side) ?? nowMs);
+      }
+      this.fistSince = fists;
 
-      // Stop (fist) / Play (relax)
-      if (has("Closed_Fist")) {
+      // Stop (confirmed fist) / Play (relax).
+      if (fists.size > 0) {
         this.noFistSince = null;
-        if (this.fistSince == null) this.fistSince = nowMs;
-        if (!this.stopped && nowMs - this.fistSince >= this.opts.fistHoldMs) {
+        if (!this.stopped && [...fists.values()].some((since) => nowMs - since >= this.opts.fistHoldMs)) {
           this.stopped = true;
           this.emit("stop");
         }
       } else {
-        this.fistSince = null;
         if (this.noFistSince == null) this.noFistSince = nowMs;
         if (this.stopped && nowMs - this.noFistSince >= this.opts.relaxHoldMs) {
           this.stopped = false;
@@ -144,10 +176,11 @@
       }
 
       // Select / Cue (finger point with dwell)
-      const pointer = hands.find((h) => h.gesture === "Pointing_Up");
+      const pointer = hands.find(isPointer);
       if (pointer) {
         const target = this.partAt(pointer.x, pointer.y);
-        if (target !== this.pointTarget) {
+        if (target !== this.pointTarget || this.pointGesture !== pointer.gesture) {
+          this.pointGesture = pointer.gesture;
           this.pointTarget = target;
           this.pointSince = nowMs;
           this.pointFired = false;
@@ -156,7 +189,7 @@
         if (!this.pointFired && nowMs - this.pointSince >= dwell) {
           this.pointFired = true;
           if (target == null) this.emit("release");
-          else this.emit("point", target);
+          else this.emit(pointer.gesture === "Pointing_Forward" ? "select" : "point", target);
         }
       } else {
         this.pointTarget = undefined;
@@ -184,7 +217,7 @@
     }
   }
 
-  const api = { DEFAULTS, palmSpread, BeatDetector, GestureInterpreter };
+  const api = { DEFAULTS, forwardGesture, isPointer, closedFist, palmSpread, BeatDetector, GestureInterpreter };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.ConductLogic = api;
 })(typeof window !== "undefined" ? window : globalThis);

@@ -3,7 +3,7 @@
 #include "VirtualOrch/Sympathetic.h"
 
 namespace {
-constexpr const char *kSymAddresses[] = {"/sym/point",  "/sym/release", "/sym/expression",
+constexpr const char *kSymAddresses[] = {"/sym/point", "/sym/select",  "/sym/release", "/sym/expression",
                                          "/sym/beat",   "/sym/stop",    "/sym/play",
                                          "/sym/reset",  "/sym/enable",  "/sym/warp", "/sym/level", "/sym/partLevel"};
 
@@ -81,6 +81,8 @@ auto OSCController::handleSympathetic(const juce::OSCMessage &message) -> void {
     if (address == "/sym/enable") {
         const bool on = numberArg(message, 0).value_or(1.0) != 0.0;
         sym.enabled.store(on);
+        if (! on)
+            sym.reset();
         SessionLog::add("SYM", juce::String("enable ") + (on ? "1" : "0"));
         return;
     }
@@ -102,11 +104,7 @@ auto OSCController::handleSympathetic(const juce::OSCMessage &message) -> void {
         }
         return;
     }
-    // Any other gesture message turns the layer on (from then on only cued parts play).
-    if (! sym.enabled.exchange(true))
-        SessionLog::add("SYM", "enable 1 (first gesture)");
-
-    if (address == "/sym/point") {
+    if (address == "/sym/point" || address == "/sym/select") {
         if (message.size() < 1 || ! message[0].isString())
             return;
         const auto name = message[0].getString();
@@ -115,7 +113,11 @@ auto OSCController::handleSympathetic(const juce::OSCMessage &message) -> void {
             SessionLog::add("SYM", "point " + name + " (no counterpart)");
             return;
         }
-        const bool cued = sym.point(*part);
+        const bool cued = sym.point(*part) && address != "/sym/select";
+        if (address == "/sym/select")
+            sym.selectedPart.store(*part);
+        if (! sym.enabled.exchange(true))
+            SessionLog::add("SYM", "enable 1 (first cue)");
         SessionLog::add("SYM", juce::String(cued ? "cue " : "select ") + name);
     } else if (address == "/sym/release") {
         sym.selectedPart.store(-1);
@@ -140,13 +142,11 @@ auto OSCController::handleSympathetic(const juce::OSCMessage &message) -> void {
             SessionLog::add("SYM", "warp " + juce::String(sym.warp.load(), 3));
         }
     } else if (address == "/sym/stop") {
-        SessionLog::add("SYM", "stop");
-        if (onSympatheticPedal)
-            onSympatheticPedal(true);
+        sym.outputMuted.store(true);
+        SessionLog::add("SYM", "stop (output muted)");
     } else if (address == "/sym/play") {
-        SessionLog::add("SYM", "play");
-        if (onSympatheticPedal)
-            onSympatheticPedal(false);
+        sym.outputMuted.store(false);
+        SessionLog::add("SYM", "play (output unmuted)");
     } else if (address == "/sym/reset") {
         sym.reset();
         SessionLog::add("SYM", "reset");

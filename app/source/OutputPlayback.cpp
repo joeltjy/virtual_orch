@@ -488,7 +488,12 @@ auto OutputPlayback::stepOnce() -> void {
         }
     }
     const auto staccato = gestures.activeMarkerEffect(gestures.staccatoParts);
-    if (! reductionMonitor && tangibleMask != Sympathetic::kTangibleInactive) {
+    const bool muted = gestures.outputMuted.load();
+    if (muted) {
+        for (const auto &note: currentlyPlaying)
+            handleNoteForOutput(note, TokenNoteType::TokenNoteOff);
+        currentlyPlaying.clear();
+    } else if (! reductionMonitor && tangibleMask != Sympathetic::kTangibleInactive) {
         for (auto it = currentlyPlaying.begin(); it != currentlyPlaying.end();) {
             if (Sympathetic::State::tangibleAllows(tangibleMask, it->localInstrumentId, it->token.getPitch())) {
                 ++it;
@@ -514,7 +519,7 @@ auto OutputPlayback::stepOnce() -> void {
                 note.onsetDelay = time - note.token.time;
                 note.token.time = time;
             }
-            if (handleNoteForOutput(note, TokenNoteType::TokenNoteOn, reductionMonitor))
+            if (! muted && handleNoteForOutput(note, TokenNoteType::TokenNoteOn, reductionMonitor))
                 currentlyPlaying.insert(note);
             it = nextTokens.erase(it);
         } else {

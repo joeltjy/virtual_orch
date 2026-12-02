@@ -1,11 +1,17 @@
 // node --test sympathetic/test
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { palmSpread, BeatDetector, GestureInterpreter } = require("../public/conduct_logic.js");
+const { forwardGesture, palmSpread, BeatDetector, GestureInterpreter } = require("../public/conduct_logic.js");
 const { encodeOsc } = require("../sym_server.js");
 
 function hand(gesture, x = 0, y = 0, landmarks = null) {
-  return { gesture, x, y, landmarks };
+  const worldLandmarks = Array.from({ length: 21 }, () => ({x: 0, y: 0, z: 0}));
+  for (const mcp of [5, 9, 13, 17]) {
+    worldLandmarks[mcp + 1] = {x: 0, y: 1, z: 0};
+    worldLandmarks[mcp + 2] = {x: 0, y: 1, z: 1};
+    worldLandmarks[mcp + 3] = {x: 0, y: 0, z: 1};
+  }
+  return { gesture, x, y, landmarks, worldLandmarks, score: 0.95, side: "left" };
 }
 
 function run(frames, partAt = () => null) {
@@ -29,6 +35,39 @@ test("short fist flicker does not stop", () => {
     { nowMs: 90, hands: [hand("None")] },
   ];
   assert.deepEqual(run(frames), []);
+});
+
+test("a finger pointing down the camera axis cannot trigger Stop", () => {
+  const pointing = hand("Closed_Fist");
+  for (let i = 5; i <= 8; i++)
+    pointing.worldLandmarks[i] = {x: 0, y: 0, z: i - 5};
+  const frames = Array.from({ length: 20 }, (_, i) => ({nowMs: i * 30, hands: [pointing]}));
+  assert.deepEqual(run(frames), []);
+});
+
+test("index toward camera selects once; open fingers toward camera do not stop", () => {
+  const h = hand("Closed_Fist");
+  function extend(base) {
+    for (let j = 0; j < 4; j++) h.worldLandmarks[base + j] = {x: 0, y: 0, z: -j};
+  }
+  function events() {
+    const gesture = forwardGesture(h.worldLandmarks, h.gesture);
+    return run(Array.from({length: 25}, (_, i) => ({nowMs: i * 30, hands: [{...h, gesture}]})), () => "Oboe");
+  }
+  extend(5);
+  assert.deepEqual(events(), [["select", "Oboe"]]);
+  [1, 9, 13, 17].forEach(extend);
+  assert.equal(forwardGesture(h.worldLandmarks, h.gesture), "Open_Palm");
+  assert.deepEqual(events(), []);
+});
+
+test("a low confidence fist or alternating hands cannot complete the Stop hold", () => {
+  const weak = {...hand("Closed_Fist"), score: 0.75};
+  const frames = Array.from({ length: 20 }, (_, i) => ({nowMs: i * 30, hands: [weak]}));
+  assert.deepEqual(run(frames), []);
+  assert.deepEqual(run(frames.map((f, i) => ({
+    ...f, hands: [{...hand("Closed_Fist"), side: i % 2 ? "left" : "right"}],
+  }))), []);
 });
 
 test("point dwell on a part sends it once; empty space releases", () => {

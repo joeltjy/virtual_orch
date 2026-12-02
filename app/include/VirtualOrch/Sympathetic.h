@@ -262,6 +262,7 @@ private:
 
 struct State {
     std::atomic<bool> enabled{false};
+    std::atomic<bool> outputMuted{false};
     std::atomic<uint32_t> tangibleMask{kTangibleInactive};
     std::atomic<float> warp{1.0f};
     std::atomic<uint32_t> cuedMask{0};
@@ -405,7 +406,7 @@ struct State {
     }
 
     [[nodiscard]] auto currentWarp() const -> float {
-        return enabled.load(std::memory_order_relaxed) ? warp.load(std::memory_order_relaxed) : 1.0f;
+        return warp.load(std::memory_order_relaxed);
     }
 };
 

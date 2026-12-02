@@ -20,7 +20,7 @@ const OSC_PORT = Number(process.env.OSC_PORT || 9001);
 const PUBLIC_DIR = path.join(__dirname, "public");
 
 const ALLOWED = new Set([
-  "/sym/point", "/sym/release", "/sym/expression", "/sym/beat",
+  "/sym/point", "/sym/select", "/sym/release", "/sym/expression", "/sym/beat",
   "/sym/level", "/sym/partLevel",
   "/sym/stop", "/sym/play", "/sym/reset", "/sym/enable", "/sym/warp",
 ]);

@@ -4,6 +4,7 @@
 #include <VirtualOrch/AppTime.h>
 #include <VirtualOrch/Metrics.h>
 #include <VirtualOrch/OutputPlayback.h>
+#include <VirtualOrch/OSCController.h>
 #include <VirtualOrch/Sympathetic.h>
 
 namespace {
@@ -133,6 +134,59 @@ TEST(OutputPlayback, MarkerGesturesModulateLevelShortenNotesAndAccentAttacks) {
     gestures.tangibleMask = Sympathetic::kTangibleInactive;
     playback.stepOnce();
     EXPECT_EQ(recording.levels[5], 63);
+}
+
+TEST(OutputPlayback, ConductingStopMutesWithoutClearingFutureNotesOrEnablingCues) {
+    struct Restore {
+        ~Restore() {
+            Sympathetic::state().outputMuted = false;
+            AppTime::setSimulatedMs(-1);
+        }
+    } restore;
+    AppTime::setSimulatedMs(1000);
+    auto &gestures = Sympathetic::state();
+    ASSERT_FALSE(gestures.enabled.load());
+
+    Metrics metrics;
+    Clock clock(metrics);
+    OrchestrationTransformer orchestra;
+    std::unique_ptr<OutputProcessor> output = std::make_unique<RecordingOutput>();
+    auto &recording = static_cast<RecordingOutput &>(*output);
+    std::unique_ptr<OSCBufferOutputProcessor> buffer;
+    int32_t bufferSize = 0;
+    std::atomic source{PlaybackSource::Orchestration};
+    OutputPlayback playback(clock, orchestra, output, buffer, bufferSize, source);
+    playback.beginSteps();
+
+    OrchestrationNote note{
+        .token = Token{10, static_cast<int32_t>(Vocab::DurOffset) + 50,
+                       static_cast<int32_t>(Vocab::NoteOffset) + 72},
+        .velocity = 100,
+        .localInstrumentId = 7,
+    };
+    clock.startAtTime(10);
+    orchestra.outputTokenQueue.push(note);
+    playback.stepOnce();
+    ASSERT_EQ(recording.noteOns, 1);
+
+    juce::DatagramSocket socket;
+    OSCController gesturesReceiver(socket);
+    gesturesReceiver.oscMessageReceived(juce::OSCMessage("/sym/stop"));
+    EXPECT_FALSE(gestures.enabled.load());
+    note.token.time = 20;
+    orchestra.outputTokenQueue.push(note);
+    note.token.time = 30;
+    orchestra.outputTokenQueue.push(note);
+    clock.setTime(20);
+    playback.stepOnce();
+    EXPECT_EQ(recording.noteOffs, 1);
+    EXPECT_EQ(recording.noteOns, 1);
+
+    gesturesReceiver.oscMessageReceived(juce::OSCMessage("/sym/play"));
+    EXPECT_FALSE(gestures.enabled.load());
+    clock.setTime(30);
+    playback.stepOnce();
+    EXPECT_EQ(recording.noteOns, 2);
 }
 
 } // namespace

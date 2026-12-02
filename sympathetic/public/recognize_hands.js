@@ -6,7 +6,6 @@
 
 import {
   GestureRecognizer,
-  HandLandmarker,
   FilesetResolver,
 } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.3";
 
@@ -29,13 +28,14 @@ window.sharedData = {
   // each hand was last seen (performance.now() ms), so stale gestures can be ignored.
   leftLandmarks: null,
   rightLandmarks: null,
+  leftWorldLandmarks: null,
+  rightWorldLandmarks: null,
   leftSeenMs: -1,
   rightSeenMs: -1
 };
 
 document.addEventListener("DOMContentLoaded", () => {
   let gestureRecognizer;
-  let handLandmarker;
   let cameraTimer;
   let lastVideoTime = -1;
 
@@ -61,11 +61,8 @@ document.addEventListener("DOMContentLoaded", () => {
       numHands: 2,
       runningMode: "VIDEO"
     });
-    // Enable button when models are loaded
-    if (gestureRecognizer && handLandmarker) {
-      enableCameraButton.innerText = "Enable Camera";
-      enableCameraButton.disabled = false;
-    }
+    enableCameraButton.innerText = "Enable Camera";
+    enableCameraButton.disabled = false;
   };
   const reportModelError = (error) => {
     enableCameraButton.innerText = "Hand models unavailable";
@@ -73,27 +70,6 @@ document.addEventListener("DOMContentLoaded", () => {
   };
   createGestureRecognizer().catch(reportModelError);
 
-  // Initialize the hand landmarker
-  const createHandLandmarker = async () => {
-    const vision = await FilesetResolver.forVisionTasks(
-      "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.3/wasm"
-    );
-    handLandmarker = await HandLandmarker.createFromOptions(vision, {
-      baseOptions: {
-        modelAssetPath: `https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task`,
-        delegate: "GPU",
-      },
-      runningMode: "VIDEO",
-      numHands: 2,
-    });
-    // Enable button when models are loaded
-    if (gestureRecognizer && handLandmarker) {
-      enableCameraButton.innerText = "Enable Camera";
-      enableCameraButton.disabled = false;
-    }
-  };
-  createHandLandmarker().catch(reportModelError);
-  
   // Camera Preview toggle functionality
   cameraPreviewButton.addEventListener("click", () => {
     cameraPreviewVisible = !cameraPreviewVisible;
@@ -187,51 +163,28 @@ document.addEventListener("DOMContentLoaded", () => {
     lastVideoTime = video.currentTime;
     try {
       const results = gestureRecognizer.recognizeForVideo(video, nowInMs);
-      const handLandmarkerResults = handLandmarker.detectForVideo(
-        video,
-        nowInMs
-      );
-
-      if (handLandmarkerResults.landmarks && handLandmarkerResults.landmarks.length > 0) {
-        handLandmarkerResults.landmarks.forEach((landmarks, index) => {
-
-          const eighthLandmark = landmarks[8];
-          if (handLandmarkerResults.handednesses[index][0].categoryName === "Right") {
-            window.sharedData.leftHandCursorX = eighthLandmark.x;
-            window.sharedData.leftHandCursorY = eighthLandmark.y;
-            window.sharedData.leftLandmarks = landmarks;
-            window.sharedData.leftSeenMs = performance.now();
-          } else {
-            window.sharedData.rightHandCursorX = eighthLandmark.x;
-            window.sharedData.rightHandCursorY = eighthLandmark.y;
-            window.sharedData.rightLandmarks = landmarks;
-            window.sharedData.rightSeenMs = performance.now();
-          }
-        });
+      const shared = window.sharedData;
+      for (const side of ["left", "right"]) {
+        shared[side + "SeenMs"] = -1;
+        shared[side + "GestureData"] = { gestureName: "", gestureScore: 0, handedness: "" };
       }
-      //console.log(results);
-
-      if (results.gestures.length > 0) {
-        results.gestures.forEach((gesture, index) => {
-          const categoryName = gesture[0].categoryName;
-          const categoryScore = parseFloat(
-            gesture[0].score * 100
-          ).toFixed(2);
-          const handedness = results.handednesses[index][0].displayName;
-          
-          // Gesture output element removed - no longer displaying gesture info on screen
-
-          if (handedness == "Right") {
-            window.sharedData.leftGestureData.gestureName = categoryName;
-            window.sharedData.leftGestureData.gestureScore = categoryScore;
-            window.sharedData.leftGestureData.handedness = handedness;
-          } else if (handedness=="Left") {
-            window.sharedData.rightGestureData.gestureName = categoryName;
-            window.sharedData.rightGestureData.gestureScore = categoryScore;
-            window.sharedData.rightGestureData.handedness = handedness;
-          }
-        });
-      }
+      results.landmarks.forEach((landmarks, index) => {
+        const hand = results.handednesses[index]?.[0];
+        const handedness = hand?.categoryName || hand?.displayName;
+        if (handedness !== "Right" && handedness !== "Left") return;
+        const side = handedness === "Right" ? "left" : "right";
+        const gesture = results.gestures[index]?.[0];
+        shared[side + "HandCursorX"] = landmarks[8].x;
+        shared[side + "HandCursorY"] = landmarks[8].y;
+        shared[side + "Landmarks"] = landmarks;
+        shared[side + "WorldLandmarks"] = results.worldLandmarks[index];
+        shared[side + "SeenMs"] = nowInMs;
+        shared[side + "GestureData"] = {
+          gestureName: gesture?.categoryName || "",
+          gestureScore: (gesture?.score || 0) * 100,
+          handedness,
+        };
+      });
       window.onConductingHands?.(nowInMs);
     } catch (error) {
       stopCamera();

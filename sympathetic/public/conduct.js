@@ -76,7 +76,11 @@ function send(name, ...args) {
 
 // Same rule as the engine (Sympathetic::State::point): uncued -> cue, cued -> select.
 function onEvent(name, ...args) {
-  if (name === "point") {
+  if (name === "select") {
+    mirror.selected = args[0];
+    mirror.cued.add(instrumentKey(args[0]));
+    lastEvent = "select " + args[0];
+  } else if (name === "point") {
     const part = args[0];
     const key = instrumentKey(part);
     if (!mirror.cued.has(key)) {
@@ -150,18 +154,28 @@ function handFrame(side, nowMs) {
   if (!d) return null;
   const seen = d[side + "SeenMs"];
   if (seen < 0 || nowMs - seen > ConductLogic.DEFAULTS.staleMs) return null;
+  const landmarks = d[side + "Landmarks"];
+  const rawGesture = d[side + "GestureData"].gestureName;
+  const gesture = document.getElementById("gestureMode").value === "depth"
+    ? ConductLogic.forwardGesture(d[side + "WorldLandmarks"], rawGesture) : rawGesture;
+  const palm = gesture === "Open_Palm";
+  const x = palm ? (landmarks[0].x + landmarks[9].x) / 2 : d[side + "HandCursorX"];
+  const y = palm ? (landmarks[0].y + landmarks[9].y) / 2 : d[side + "HandCursorY"];
   return {
-    gesture: d[side + "GestureData"].gestureName,
-    x: (1 - d[side + "HandCursorX"]) * windowWidth, // mirrored, as in Bob's sketch
-    y: d[side + "HandCursorY"] * windowHeight,
-    landmarks: d[side + "Landmarks"],
+    side,
+    gesture,
+    score: d[side + "GestureData"].gestureScore / 100,
+    worldLandmarks: d[side + "WorldLandmarks"],
+    x: (1 - x) * windowWidth, // mirrored, as in Bob's sketch
+    y: y * windowHeight,
+    landmarks,
   };
 }
 
 function conductingY(hands) {
   // The conducting hand: right if it is free (not pointing / fist), else left.
   for (const h of [hands[1], hands[0]]) {
-    if (h && h.landmarks && h.gesture !== "Pointing_Up" && h.gesture !== "Closed_Fist" && h.gesture !== "Open_Palm")
+    if (h && h.landmarks && !ConductLogic.isPointer(h) && h.gesture !== "Closed_Fist" && h.gesture !== "Open_Palm")
       return h.landmarks[0].y; // wrist
   }
   return null;
@@ -169,13 +183,13 @@ function conductingY(hands) {
 
 window.onConductingHands = (nowMs) => {
   const hands = [handFrame("left", nowMs), handFrame("right", nowMs)];
-  const pointer = hands.find((h) => h?.gesture === "Pointing_Up");
+  const pointer = hands.find(ConductLogic.isPointer);
   const palm = hands.find((h) => h?.gesture === "Open_Palm");
   const target = pointer && partAt(pointer.x, pointer.y);
   const gestureHands = target && palm ? hands.filter((hand) => hand !== pointer) : hands;
   interpreter?.update({ nowMs, hands: gestureHands, conductY: conductingY(gestureHands) });
 
-  if (!palm || (pointer && !target) || hands.some((h) => h?.gesture === "Closed_Fist")
+  if (!palm || (pointer && !target) || hands.some(ConductLogic.closedFist)
       || nowMs - lastVolumeMs < 65) return;
   const level = Math.max(0, Math.min(1, (0.94 - palm.y / windowHeight) / 0.88));
   const key = target && instrumentKey(target);
@@ -192,7 +206,7 @@ window.onConductingHands = (nowMs) => {
 };
 
 window.onConductingCameraStopped = () => {
-  if (interpreter?.stopped) onEvent("play");
+  if (mirror.stopped) onEvent("play");
   if (mirror.selected !== null) onEvent("release");
   interpreter = new ConductLogic.GestureInterpreter(partAt, onEvent);
 };
@@ -201,7 +215,7 @@ function draw() {
   const nowMs = performance.now();
   background(200);
   const hands = [handFrame("left", nowMs), handFrame("right", nowMs)];
-  const pointer = hands.find((h) => h?.gesture === "Pointing_Up");
+  const pointer = hands.find(ConductLogic.isPointer);
   drawParts(pointer && partAt(pointer.x, pointer.y));
   drawHands(hands);
   drawStatus(nowMs);
@@ -256,13 +270,13 @@ function drawHands(hands) {
   noStroke();
   for (const h of hands) {
     if (!h) continue;
-    if (h.gesture === "Pointing_Up") {
+    if (ConductLogic.isPointer(h)) {
       fill("green");
       triangle(h.x, h.y, h.x + 25, h.y + 26, h.x + 1, h.y + 35);
     } else if (h.gesture === "Open_Palm") {
       fill(255, 165, 0);
       rect(h.x - 25, h.y - 7, 45, 15);
-    } else if (h.gesture === "Closed_Fist") {
+    } else if (ConductLogic.closedFist(h)) {
       fill("red");
       circle(h.x, h.y, 12);
     } else {

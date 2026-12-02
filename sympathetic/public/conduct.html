@@ -7,44 +7,75 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Sympathetic Virtual Orchestra</title>
+  <title>Sympathetic Orchestra</title>
   <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600&display=swap" rel="stylesheet">
   <script src="https://cdn.jsdelivr.net/npm/p5@1.9.4/lib/p5.min.js"></script>
   <style>
     html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; background: #c8c8c8; }
     * { font-family: 'Manrope', sans-serif; }
-    #title { position: absolute; top: 10px; left: 12px; font-size: 15px; font-weight: 500; color: #333; z-index: 1000; }
-    #buttonContainer { position: absolute; bottom: 10px; left: 10px; display: flex; flex-wrap: wrap; gap: 6px; z-index: 1000; }
+    #header { position: absolute; inset: 0 0 auto; display: flex;
+      align-items: center; gap: 12px; padding: 8px 12px; color: #333; z-index: 1000; }
+    #title { font-size: 15px; font-weight: 600; white-space: nowrap; }
+    #status { font-size: 12px; }
+    #status.beat { color: #854200; }
+    #footer { position: absolute; inset: auto 0 0; display: flex; flex-wrap: wrap; align-items: center;
+      justify-content: space-between; gap: 4px 12px; padding: 4px 8px 8px; z-index: 1000; }
+    #buttonContainer { display: flex; flex-wrap: wrap; gap: 6px; }
     .control-button { font-size: 12px; padding: 5px 10px; border-radius: 999px; background: white; color: black; border: none; cursor: pointer; }
     .control-button:disabled { opacity: 0.6; cursor: default; }
-    #videoContainer { opacity: 0; pointer-events: none; position: absolute; top: 10px; right: 10px; z-index: 999; }
-    #videoContainer.visible { opacity: 1; }
+    body { --preview-width: clamp(92px, 20vw, 200px); }
+    body:has(#videoContainer:not([hidden])) #header { right: calc(var(--preview-width) + 12px); }
+    body:has(#showPreviewButton:not([hidden])) #header { right: 109px; }
+    #previewControls { position: absolute; top: 8px; right: 8px; z-index: 1001; }
+    #videoContainer { position: relative; }
+    #webcam { display: block; width: var(--preview-width); max-height: 25vh; object-fit: cover;
+      border-radius: 8px; border: 2px solid white; transform: scaleX(-1); }
+    #closePreviewButton { position: absolute; top: 4px; right: 4px; width: 24px; height: 24px;
+      padding: 0; font-size: 16px; color: white; background: transparent; text-shadow: 0 1px 3px #000; }
+    #closePreviewButton:hover, #closePreviewButton:focus-visible { background: rgb(0 0 0 / 55%); }
+    #footerActions { display: flex; align-items: center; gap: 6px; margin-left: auto; }
+    #helpToggle > summary { list-style: none; }
+    #helpToggle > summary::-webkit-details-marker { display: none; }
+    #help { position: absolute; bottom: 100%; right: 8px; padding: 8px 10px; border-radius: 8px;
+      width: max-content; max-width: calc(100vw - 36px); background: white; line-height: 1.5; }
+    #cameraStatus { flex-basis: 100%; }
     #cameraSelect { max-width: 170px; }
-    #cameraStatus { position: absolute; top: 10px; right: 12px; font-size: 12px; color: #333; z-index: 1000; }
-    #help { position: absolute; bottom: 52px; right: 12px; font-size: 12px; color: #333; z-index: 1000; text-align: right; }
-    @media (max-width: 520px) { #help { bottom: 78px; } }
+    #cameraStatus, #help { font-size: 11px; color: #333; }
+    #cameraStatus:empty { display: none; }
   </style>
 </head>
 <body>
-  <div id="title">Sympathetic Virtual Orchestra</div>
-  <div id="buttonContainer">
-    <select id="cameraSelect" class="control-button" aria-label="Conducting camera">
-      <option value="">Default camera</option>
-    </select>
-    <select id="gestureMode" class="control-button" aria-label="Gesture recognition"><option value="depth">3D gestures</option><option value="standard">Standard gestures</option></select>
-    <button id="enableCameraButton" class="control-button" disabled>Loading Models...</button>
-    <button id="cameraPreviewButton" class="control-button">Camera Preview</button>
-    <button id="resetButton" class="control-button">Reset (uncue all)</button>
-    <button id="openBrowserButton" class="control-button" hidden>Open in Browser</button>
-  </div>
-  <div id="help">
-    Open palm height = overall volume · point + other palm = part volume<br>
-    Point up = cue, then select · index toward camera = select (3D) · conduct = tempo · fist = stop · relax = play<br>
-    no camera: click a part · B/space beat · S stop · P play · R reset
-  </div>
-  <div id="cameraStatus" role="status"></div>
-  <div id="videoContainer">
-    <video id="webcam" style="width: 200px; border-radius: 10px; border: 3px solid white; transform: scaleX(-1);" autoplay muted playsinline></video>
+  <header id="header">
+    <div id="title">Sympathetic Orchestra</div>
+    <div id="status"></div>
+  </header>
+  <footer id="footer">
+    <div id="buttonContainer">
+      <select id="cameraSelect" class="control-button" aria-label="Conducting camera">
+        <option value="">Default camera</option>
+      </select>
+      <button id="enableCameraButton" class="control-button" disabled>Loading Models...</button>
+      <button id="resetButton" class="control-button">Reset (uncue all)</button>
+    </div>
+    <div id="footerActions">
+      <button id="openBrowserButton" class="control-button" hidden>Open in Browser</button>
+      <details id="helpToggle">
+        <summary class="control-button" aria-label="Conducting controls help">?</summary>
+        <div id="help">
+          Open palm height = overall volume · point + other palm = part volume<br>
+          Point up = cue, then select · index toward camera = select · conduct = tempo · fist = stop · relax = play<br>
+          no camera: click a part · B/space beat · S stop · P play · R reset
+        </div>
+      </details>
+    </div>
+    <div id="cameraStatus" role="status"></div>
+  </footer>
+  <div id="previewControls">
+    <div id="videoContainer" hidden>
+      <video id="webcam" autoplay muted playsinline></video>
+      <button id="closePreviewButton" class="control-button" aria-label="Hide preview">×</button>
+    </div>
+    <button id="showPreviewButton" class="control-button" hidden>Show Preview</button>
   </div>
   <script src="conduct_logic.js"></script>
   <script src="conduct.js"></script>

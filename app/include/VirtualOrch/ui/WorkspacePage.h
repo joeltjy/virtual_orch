@@ -65,6 +65,7 @@ private:
     juce::TextButton saveButton{"Save"};
     juce::TextButton saveAsButton{"Save As"};
     juce::TextButton setDefaultButton{"Set Default"};
+    juce::TextButton defaultLayoutButton{"Default Layout"};
 
     ViewStore viewStore;
     WorkspaceCanvas canvas;

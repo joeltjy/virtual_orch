@@ -5,7 +5,9 @@
 #include <cstdint>
 #include <optional>
 
+#include "VirtualOrch/InstrumentConstants.h"
 #include "VirtualOrch/LaunchpadLighting.h"
+#include "VirtualOrch/ui/UiConstants.h"
 
 /**
  * On-screen approximations of the Launchpad palette colours, so UI instrument colours
@@ -62,6 +64,16 @@ namespace InstrumentUiColours {
     if (const auto family = LaunchpadLighting::familyForLocalInstrument(localId))
         return fromPalette(LaunchpadLighting::colourForFamily(*family));
     return juce::Colour(0xff9aa0a6);
+}
+
+[[nodiscard]] inline auto forActiveInstrument(int32_t localId) -> juce::Colour {
+    if (localId < InstrumentConstants::kWoodwindLocalIdFirst)
+        return UiConstants::stringsColour;
+    if (localId <= InstrumentConstants::kWoodwindLocalIdLast)
+        return UiConstants::woodwindsColour;
+    if (localId <= InstrumentConstants::kBrassLocalIdLast)
+        return UiConstants::brassColour;
+    return UiConstants::percussionColour;
 }
 
 } // namespace InstrumentUiColours

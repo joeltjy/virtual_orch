@@ -229,32 +229,30 @@ inline constexpr int workspaceInputViewGenerationHeight = 190;
 inline constexpr int workspaceInputViewPianoRollWidth = 640;
 inline constexpr int workspaceInputViewPianoRollHeight = 280;
 
-/** PerformanceView: labelled Launchpad grid filling the top of the 1020 design canvas. */
-inline constexpr int workspacePerformanceViewLaunchpadX = 530;
-inline constexpr int workspacePerformanceViewLaunchpadY = 20;
-inline constexpr int workspacePerformanceViewLaunchpadWidth = 470;
-inline constexpr int workspacePerformanceViewLaunchpadHeight = 705;
-/** Below the Launchpad: seating plan (image aspect 1832:859), then bars + TD, then the console. */
-inline constexpr int workspacePerformanceViewScoreX = 20;
-inline constexpr int workspacePerformanceViewScoreY = 745;
-inline constexpr int workspacePerformanceViewScoreWidth = 980;
-inline constexpr int workspacePerformanceViewScoreHeight = 400;
-inline constexpr int workspacePerformanceViewSeatingX = 20;
-inline constexpr int workspacePerformanceViewSeatingY = 20;
+inline constexpr int workspaceLayoutReferenceWidth = 1020;
+inline constexpr int workspaceLayoutReferenceHeight = 1440;
+
+/** Performance View on the 1020-unit design canvas. */
+inline constexpr int workspacePerformanceViewGap = 12;
+inline constexpr int workspacePerformanceViewSeatingX = workspacePerformanceViewGap;
+inline constexpr int workspacePerformanceViewSeatingY = workspacePerformanceViewGap;
 inline constexpr int workspacePerformanceViewSeatingWidth = 490;
 inline constexpr int workspacePerformanceViewSeatingHeight = 705;
-inline constexpr int workspacePerformanceViewGroupsX = 20;
-inline constexpr int workspacePerformanceViewGroupsY = 1165;
-inline constexpr int workspacePerformanceViewGroupsWidth = 310;
-inline constexpr int workspacePerformanceViewGroupsHeight = 255;
-inline constexpr int workspacePerformanceViewTdX = 350;
-inline constexpr int workspacePerformanceViewTdY = 1165;
-inline constexpr int workspacePerformanceViewTdWidth = 310;
-inline constexpr int workspacePerformanceViewTdHeight = 255;
-inline constexpr int workspacePerformanceViewConsoleX = 680;
-inline constexpr int workspacePerformanceViewConsoleY = 1165;
-inline constexpr int workspacePerformanceViewConsoleWidth = 320;
-inline constexpr int workspacePerformanceViewConsoleHeight = 255;
+inline constexpr int workspacePerformanceViewLaunchpadX =
+    workspacePerformanceViewSeatingX + workspacePerformanceViewSeatingWidth + workspacePerformanceViewGap;
+inline constexpr int workspacePerformanceViewLaunchpadY = workspacePerformanceViewSeatingY;
+inline constexpr int workspacePerformanceViewLaunchpadHeight = workspacePerformanceViewSeatingHeight;
+inline constexpr int workspacePerformanceViewScoreX = workspacePerformanceViewSeatingX;
+inline constexpr int workspacePerformanceViewScoreY =
+    workspacePerformanceViewSeatingY + workspacePerformanceViewSeatingHeight + workspacePerformanceViewGap;
+inline constexpr int workspacePerformanceViewScoreWidth = workspaceLayoutReferenceWidth - 2 * workspacePerformanceViewGap;
+inline constexpr int workspacePerformanceViewScoreHeight = 400;
+inline constexpr int workspacePerformanceViewLaunchpadWidth =
+    workspacePerformanceViewScoreWidth - workspacePerformanceViewSeatingWidth - workspacePerformanceViewGap;
+inline constexpr int workspacePerformanceViewBottomY =
+    workspacePerformanceViewScoreY + workspacePerformanceViewScoreHeight + workspacePerformanceViewGap;
+inline constexpr int workspacePerformanceViewBottomHeight =
+    workspaceLayoutReferenceHeight - workspacePerformanceViewBottomY - workspacePerformanceViewGap;
 inline constexpr int workspaceOrchestrationDebugMidiX = 20;
 inline constexpr int workspaceOrchestrationDebugMidiY = 40;
 inline constexpr int workspaceOrchestrationDebugReductionX = 20;
@@ -310,12 +308,9 @@ inline constexpr int workspaceOrchestrationDebugReductionModelInputX = 520;
 inline constexpr int workspaceOrchestrationDebugReductionModelInputY = 1230;
 inline constexpr int workspaceOrchestrationDebugReductionModelInputWidth = 480;
 inline constexpr int workspaceOrchestrationDebugReductionModelInputHeight = 180;
-inline constexpr int workspaceGenerationButtonWidth = 100;
 inline constexpr int workspaceGenerationButtonHeight = 28;
 inline constexpr int workspaceGenerationControlGap = 8;
-inline constexpr int workspaceGenerationProgressHeight = 24;
 inline constexpr int workspaceGenerationContentPadding = 8;
-inline constexpr int workspaceGenerationClockHeight = 28;
 inline constexpr int workspaceGenerationClockTimerIntervalMs = 100; // 0.1s
 inline constexpr float workspaceGenerationClockFontHeight = 18.0f;
 inline constexpr int workspaceTransportTimerIntervalMs = 10;
@@ -410,8 +405,6 @@ inline const juce::Colour percussionColour{0xffe6ba70};
 inline constexpr int workspaceWidgetCascadeOffsetX = 28;
 inline constexpr int workspaceWidgetCascadeOffsetY = 28;
 /** Design-space size for built-in / saved views; scaled to the live canvas. */
-inline constexpr int workspaceLayoutReferenceWidth = 1020;
-inline constexpr int workspaceLayoutReferenceHeight = 1440;
 inline constexpr const char *workspaceStubWidgetTitle = "Stub Widget";
 inline constexpr const char *workspaceWidgetCloseButtonText = "X";
 

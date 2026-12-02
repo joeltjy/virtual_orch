@@ -275,17 +275,8 @@ auto ActiveInstrumentsView::paint(juce::Graphics &g) -> void {
             }
 
             auto onColour = colourForPalette(cell.onPalette);
-            if (cell.instrument >= 0) {
-                const auto id = cell.instrument;
-                if (id < InstrumentConstants::kWoodwindLocalIdFirst)
-                    onColour = UiConstants::stringsColour;
-                else if (id <= InstrumentConstants::kWoodwindLocalIdLast)
-                    onColour = UiConstants::woodwindsColour;
-                else if (id <= InstrumentConstants::kBrassLocalIdLast)
-                    onColour = UiConstants::brassColour;
-                else
-                    onColour = UiConstants::percussionColour;
-            }
+            if (cell.instrument >= 0)
+                onColour = InstrumentUiColours::forActiveInstrument(cell.instrument);
             const auto offColour = colourForPalette(LaunchpadLighting::kOff);
             const bool labelled = cell.label.isNotEmpty();
             // Unlit buttons keep a faint tint of their lit colour so groups stay readable.

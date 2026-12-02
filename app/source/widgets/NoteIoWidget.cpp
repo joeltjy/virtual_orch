@@ -40,6 +40,13 @@ NoteIoWidget::~NoteIoWidget() {
 auto NoteIoWidget::resized() -> void {
     WorkspaceWidget::resized();
     auto area = getContentComponent().getLocalBounds();
+    if (getWidgetType() == UiConstants::workspaceWidgetTypeOrchestrationOutputVisualizer
+        && area.getWidth() < 360) {
+        pianoRoll.setBounds(area.removeFromTop(area.getHeight() * 2 / 3));
+        table.setBounds(area);
+        return;
+    }
+
     // Strict 1/3–2/3 split so the roll never collapses to zero width.
     const int tableWidth = juce::jmax(1, static_cast<int>(area.getWidth() * noteIoTableWidthFraction));
     table.setBounds(area.removeFromLeft(tableWidth));

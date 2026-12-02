@@ -25,6 +25,7 @@ WorkspacePage::WorkspacePage(AppSession &sessionIn) : session(sessionIn) {
     viewCombo.onChange = [this] {
         if (ignoreViewComboCallbacks)
             return;
+        defaultLayoutButton.setEnabled(getSelectedViewName() == UiConstants::workspacePerformanceViewName);
         loadSelectedView();
     };
 
@@ -173,6 +174,10 @@ WorkspacePage::WorkspacePage(AppSession &sessionIn) : session(sessionIn) {
     saveButton.onClick = [this] { saveCurrentView(); };
     saveAsButton.onClick = [this] { promptSaveAs(); };
     setDefaultButton.onClick = [this] { setCurrentViewAsDefault(); };
+    defaultLayoutButton.onClick = [this] {
+        canvas.addPerformanceViewWidgets();
+        markDirty();
+    };
 
     toolbar.addAndMakeVisible(addButton);
     toolbar.addAndMakeVisible(viewCombo);
@@ -180,6 +185,7 @@ WorkspacePage::WorkspacePage(AppSession &sessionIn) : session(sessionIn) {
     toolbar.addAndMakeVisible(saveButton);
     toolbar.addAndMakeVisible(saveAsButton);
     toolbar.addAndMakeVisible(setDefaultButton);
+    toolbar.addAndMakeVisible(defaultLayoutButton);
 
     addAndMakeVisible(canvas);
 
@@ -200,8 +206,14 @@ WorkspacePage::WorkspacePage(AppSession &sessionIn) : session(sessionIn) {
 
     refreshViewCombo(initialName);
 
-    if (initialName.isNotEmpty())
+    if (initialName == UiConstants::workspacePerformanceViewName) {
+        canvas.addPerformanceViewWidgets();
+        canvas.setPerformanceControlsEnabled(true);
+        canvas.setTextScale(UiConstants::performanceTextScale);
+        clearDirty();
+    } else if (initialName.isNotEmpty()) {
         loadSelectedView();
+    }
 }
 
 auto WorkspacePage::getStartupViewName() const -> juce::String {
@@ -307,6 +319,7 @@ auto WorkspacePage::refreshViewCombo(const juce::String &selectName) -> void {
     }
 
     currentViewName = getSelectedViewName();
+    defaultLayoutButton.setEnabled(currentViewName == UiConstants::workspacePerformanceViewName);
     saveButton.setEnabled(currentViewName.isNotEmpty());
     ignoreViewComboCallbacks = false;
 }
@@ -337,6 +350,7 @@ auto WorkspacePage::loadSelectedView() -> void {
             bool oldDefault = true;
             bool previousDefault = true;
             bool widerControlsDefault = true;
+            bool balancedDefault = true;
             for (int i = 0; i < items->size(); ++i) {
                 const auto &item = items->getReference(i);
                 const juce::Rectangle<int> bounds{int(item.getProperty("x", 0)), int(item.getProperty("y", 0)),
@@ -347,8 +361,11 @@ auto WorkspacePage::loadSelectedView() -> void {
                 const auto widerControlsBounds = i == 0 ? juce::Rectangle<int>(600, 20, 400, 705)
                     : (i == 2 ? juce::Rectangle<int>(20, 20, 560, 705) : previousBounds[i]);
                 widerControlsDefault &= typeMatches && bounds == widerControlsBounds;
+                const auto balancedBounds = i == 0 ? juce::Rectangle<int>(530, 20, 470, 705)
+                    : (i == 2 ? juce::Rectangle<int>(20, 20, 490, 705) : previousBounds[i]);
+                balancedDefault &= typeMatches && bounds == balancedBounds;
             }
-            if (oldDefault || previousDefault || widerControlsDefault) {
+            if (oldDefault || previousDefault || widerControlsDefault || balancedDefault) {
                 canvas.addPerformanceViewWidgets();
                 currentViewName = name;
                 canvas.setPerformanceControlsEnabled(true);
@@ -581,8 +598,9 @@ auto WorkspacePage::resized() -> void {
     const int newWidth = UiConstants::workspaceToolbarNewViewButtonWidth;
     const int saveAsWidth = UiConstants::workspaceToolbarSaveAsButtonWidth;
     const int defaultWidth = UiConstants::workspaceToolbarSetDefaultButtonWidth;
+    constexpr int defaultLayoutWidth = 124;
     const int singleRowWidth = labelWidth + labelGap + buttonWidth * 2 + viewWidth + newWidth
-                             + saveAsWidth + defaultWidth + gap * 5
+                             + saveAsWidth + defaultWidth + defaultLayoutWidth + gap * 6
                              + UiConstants::workspaceToolbarPaddingX * 2;
     const bool wrap = bounds.getWidth() < singleRowWidth;
     toolbar.setBounds(bounds.removeFromTop(rowHeight * (wrap ? 2 : 1)));
@@ -607,5 +625,6 @@ auto WorkspacePage::resized() -> void {
     place(newViewButton, newWidth);
     place(saveButton, buttonWidth);
     place(saveAsButton, saveAsWidth);
-    setDefaultButton.setBounds(row.removeFromLeft(defaultWidth));
+    place(setDefaultButton, defaultWidth);
+    defaultLayoutButton.setBounds(row.removeFromLeft(defaultLayoutWidth));
 }

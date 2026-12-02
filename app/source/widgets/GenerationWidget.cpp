@@ -22,6 +22,7 @@ GenerationWidget::GenerationWidget(AppSession &sessionIn)
     timeLabel.setJustificationType(juce::Justification::centredLeft);
     timeLabel.setColour(juce::Label::textColourId, UiConstants::workspaceTransportTimeColour);
     timeLabel.setFont(juce::Font(UiConstants::workspaceGenerationClockFontHeight));
+    timeLabel.setMinimumHorizontalScale(0.65f);
     timeLabel.setInterceptsMouseClicks(false, false);
     body.addAndMakeVisible(timeLabel);
 
@@ -48,19 +49,23 @@ auto GenerationWidget::resized() -> void {
     auto area = getContentComponent().getLocalBounds().reduced(
         UiConstants::workspaceGenerationContentPadding);
 
-    auto buttons = area.removeFromTop(UiConstants::workspaceGenerationButtonHeight);
-    startButton.setBounds(buttons.removeFromLeft(UiConstants::workspaceGenerationButtonWidth));
-    buttons.removeFromLeft(UiConstants::workspaceGenerationControlGap);
-    stopButton.setBounds(buttons.removeFromLeft(UiConstants::workspaceGenerationButtonWidth));
+    constexpr int gap = UiConstants::workspaceGenerationControlGap;
+    const int rowHeight = juce::jlimit(0, UiConstants::workspaceGenerationButtonHeight,
+                                        (area.getHeight() - gap) / 2);
+    auto top = area.removeFromTop(rowHeight);
+    area.removeFromTop(gap);
+    auto bottom = area.removeFromTop(rowHeight);
 
-    area.removeFromTop(UiConstants::workspaceGenerationControlGap);
-    if (progressBar != nullptr)
-        progressBar->setBounds(area.removeFromTop(UiConstants::workspaceGenerationProgressHeight));
+    const int buttonWidth = juce::jmin(72, juce::jmax(0, (top.getWidth() - 2 * gap) / 4));
+    startButton.setBounds(top.removeFromLeft(buttonWidth));
+    top.removeFromLeft(gap);
+    stopButton.setBounds(top.removeFromLeft(buttonWidth));
+    top.removeFromLeft(gap);
+    timeLabel.setBounds(top);
 
-    area.removeFromTop(UiConstants::workspaceGenerationControlGap);
-    timeLabel.setBounds(area.removeFromTop(
-        juce::roundToInt(static_cast<float>(UiConstants::workspaceGenerationClockHeight) * getTextScale())));
-    playLateNotes.setBounds(area.removeFromTop(UiConstants::workspaceGenerationButtonHeight));
+    playLateNotes.setBounds(bottom.removeFromLeft(juce::jmin(104, bottom.getWidth() * 2 / 3)));
+    bottom.removeFromLeft(gap);
+    progressBar->setBounds(bottom.withSizeKeepingCentre(bottom.getWidth(), juce::jmin(12, rowHeight)));
 }
 
 auto GenerationWidget::textScaleChanged() -> void {

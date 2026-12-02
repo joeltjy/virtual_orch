@@ -41,11 +41,12 @@ document.addEventListener("DOMContentLoaded", () => {
 
   const video = document.getElementById("webcam");
   const enableCameraButton = document.getElementById("enableCameraButton");
-  const cameraPreviewButton = document.getElementById("cameraPreviewButton");
+  const closePreviewButton = document.getElementById("closePreviewButton");
+  const showPreviewButton = document.getElementById("showPreviewButton");
   const videoContainer = document.getElementById("videoContainer");
   const cameraSelect = document.getElementById("cameraSelect");
   const cameraStatus = document.getElementById("cameraStatus");
-  let cameraPreviewVisible = false;
+  let cameraPreviewVisible = true;
 
   // Initialize the gesture recognizer
   const createGestureRecognizer = async () => {
@@ -70,16 +71,17 @@ document.addEventListener("DOMContentLoaded", () => {
   };
   createGestureRecognizer().catch(reportModelError);
 
-  // Camera Preview toggle functionality
-  cameraPreviewButton.addEventListener("click", () => {
-    cameraPreviewVisible = !cameraPreviewVisible;
-    if (cameraPreviewVisible) {
-      videoContainer.classList.add("visible");
-      cameraPreviewButton.innerText = "Hide Preview";
-    } else {
-      videoContainer.classList.remove("visible");
-      cameraPreviewButton.innerText = "Camera Preview";
-    }
+  const updatePreview = () => {
+    videoContainer.hidden = !video.srcObject || !cameraPreviewVisible;
+    showPreviewButton.hidden = !video.srcObject || cameraPreviewVisible;
+  };
+  closePreviewButton.addEventListener("click", () => {
+    cameraPreviewVisible = false;
+    updatePreview();
+  });
+  showPreviewButton.addEventListener("click", () => {
+    cameraPreviewVisible = true;
+    updatePreview();
   });
 
   const reportCameraStatus = (text) => {
@@ -109,6 +111,7 @@ document.addEventListener("DOMContentLoaded", () => {
     clearInterval(cameraTimer);
     video.srcObject?.getTracks().forEach((track) => track.stop());
     video.srcObject = null;
+    updatePreview();
     window.sharedData.leftSeenMs = window.sharedData.rightSeenMs = -1;
     if (cameraSelect) cameraSelect.disabled = false;
     enableCameraButton.innerText = "Enable Camera";
@@ -136,6 +139,7 @@ document.addEventListener("DOMContentLoaded", () => {
       video.srcObject = stream;
       video.muted = true;
       await video.play();
+      updatePreview();
       lastVideoTime = -1;
       enableCameraButton.innerText = "Disable Camera";
       stream.getVideoTracks()[0].addEventListener("ended", () => {

@@ -6,6 +6,8 @@ import json
 import math
 import sys
 import time
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 
@@ -68,13 +70,87 @@ def open_camera(cv2, camera_id):
     return cv2.VideoCapture(device["source"], cv2.CAP_V4L2)
 
 
+MARKER_GRACE = 0.28
+PUBLISH_INTERVAL = 1 / 30
+PREVIEW_INTERVAL = 1 / 15
+HAND_INTERVAL = 1 / 8
+
+
+class MarkerMotion:
+    def __init__(self):
+        self.position = None
+        self.direction = None
+        self.last_move = 0
+        self.reversals = deque()
+
+    def observe(self, position, now, frame):
+        if self.position is None:
+            self.position = position
+            return
+        dx, dy = (current - previous for current, previous in zip(position, self.position))
+        distance = math.hypot(dx, dy)
+        if distance < 0.025:
+            return
+
+        direction = (dx / distance, dy / distance)
+        if self.direction is not None and now - self.last_move < 0.34:
+            if sum(a * b for a, b in zip(direction, self.direction)) < -0.5:
+                self.reversals.append((frame, now))
+        self.position = position
+        self.direction = direction
+        self.last_move = now
+
+    def recent_reversals(self, now):
+        while self.reversals and now - self.reversals[0][1] > 0.75:
+            self.reversals.popleft()
+        return [{"frame": frame, "age_ms": round((now - timestamp) * 1000)}
+                for frame, timestamp in self.reversals]
+
+
+def hand_actions(cv2, tracker, frame, corners):
+    actions = {}
+    for marker_id, action, _ in tracker.matches(cv2, frame, corners):
+        actions.setdefault(marker_id, set()).add(action)
+    return {marker_id: ", ".join(sorted(labels)) for marker_id, labels in actions.items()}, tracker.status
+
+
+def draw_preview(cv2, parts, frame, corners):
+    frame = frame.copy()
+    height, width = frame.shape[:2]
+    for marker_id, outline in corners.items():
+        entry = parts[marker_id]
+        rgb = bytes.fromhex(entry["colour"])
+        bgr = tuple(reversed(rgb))
+        points = outline.astype("int32")
+        cv2.polylines(frame, [points], True, bgr, 2, cv2.LINE_AA)
+        label = entry["name"]
+        font = cv2.FONT_HERSHEY_SIMPLEX
+        (text_width, text_height), baseline = cv2.getTextSize(label, font, 0.5, 1)
+        x = max(0, min(int(points[:, 0].min()), width - text_width - 8))
+        y = max(text_height + 4, min(int(points[:, 1].min()) - 6, height - baseline - 4))
+        cv2.rectangle(frame, (x, y - text_height - 4), (x + text_width + 8, y + baseline + 2), bgr, -1)
+        luminance = sum(channel * weight for channel, weight in zip(rgb, (0.299, 0.587, 0.114)))
+        ink = (0, 0, 0) if luminance >= 140 else (255, 255, 255)
+        cv2.putText(frame, label, (x + 4, y), font, 0.5, ink, 1, cv2.LINE_AA)
+    ok, jpeg = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 70])
+    return base64.b64encode(jpeg).decode("ascii") if ok else ""
+
+
 def track(cv2, dictionary, parts, camera_id, output):
     from hand_markers import HandTracker
 
     detector = cv2.aruco.ArucoDetector(dictionary)
     camera = open_camera(cv2, camera_id)
     last_seen = {}
-    frame_number = 0
+    marker_motion = {}
+    latest_markers = {}
+    frame_number = preview_number = 0
+    next_publish = next_preview = next_hand = 0
+    preview_job = hand_job = None
+    preview = ""
+    actions = {}
+    hand_status = "Loading hand tracker…"
+    background = ThreadPoolExecutor(max_workers=2)
     last_frame_time = time.monotonic()
     restarted = False
     hands = HandTracker()
@@ -97,6 +173,9 @@ def track(cv2, dictionary, parts, camera_id, output):
                 if not camera.isOpened():
                     raise RuntimeError("Could not reconnect to the selected camera.")
                 last_seen.clear()
+                latest_markers.clear()
+                marker_motion.clear()
+                actions = {}
                 last_frame_time = time.monotonic()
                 restarted = True
                 continue
@@ -110,16 +189,16 @@ def track(cv2, dictionary, parts, camera_id, output):
             height, width = frame.shape[:2]
             corners, ids, _ = detector.detectMarkers(frame)
             now = time.monotonic()
-            detected = []
+            frame_number += 1
             marker_corners = {}
-            marker_ids = {}
             if ids is not None:
                 for i, outline in enumerate(corners):
                     marker_id = int(ids[i, 0])
                     if marker_id in parts:
+                        if now - last_seen.get(marker_id, -math.inf) >= MARKER_GRACE:
+                            marker_motion[marker_id] = MarkerMotion()
                         last_seen[marker_id] = now
                         marker_corners[marker_id] = outline.reshape(4, 2)
-                        marker_ids[marker_id] = ids[i:i + 1]
                         top_left, top_right = marker_corners[marker_id][:2]
                         dx, dy = top_right - top_left
                         angle = round(math.degrees(math.atan2(dy, dx))) % 360
@@ -134,38 +213,39 @@ def track(cv2, dictionary, parts, camera_id, output):
                         skew = min(1.0, abs(float(u @ v)) / adjacent) if adjacent else 1.0
                         aspect = min(horizontal, vertical) / size if size else 0.0
                         aspect = min(aspect, math.sqrt((1 - skew) / (1 + skew)))
-                        detected.append({"id": marker_id, "angle": angle,
-                                         "x": float(x) / width, "y": float(y) / height,
-                                         "size": size / max(width, height),
-                                         "aspect": aspect})
+                        position = (float(x) / width, float(y) / height)
+                        marker_motion[marker_id].observe(position, now, frame_number)
+                        latest_markers[marker_id] = {"id": marker_id, "sample": frame_number,
+                                                     "angle": angle, "x": position[0], "y": position[1],
+                                                     "size": size / max(width, height), "aspect": aspect}
 
-            associations = hands.matches(cv2, frame, marker_corners)
-            actions = {}
-            for marker_id, action, origin in associations:
-                actions.setdefault(marker_id, set()).add(action)
-                if action == "Pointing":
-                    cv2.line(frame, tuple(origin.astype(int)), tuple(marker_corners[marker_id].mean(axis=0).astype(int)),
-                             (255, 200, 100), 2, cv2.LINE_AA)
-            for marker in detected:
-                marker_id = marker["id"]
-                marker["hand"] = ", ".join(sorted(actions.get(marker_id, ())))
-                color = (255, 200, 100) if marker["hand"] else (60, 255, 60)
-                cv2.aruco.drawDetectedMarkers(frame, [marker_corners[marker_id].reshape(1, 4, 2)],
-                                              ids=marker_ids[marker_id], borderColor=color)
+            if preview_job is not None and preview_job.done():
+                preview = preview_job.result()
+                preview_number += 1
+                preview_job = None
+            if hand_job is not None and hand_job.done():
+                actions, hand_status = hand_job.result()
+                hand_job = None
+            if preview_job is None and now >= next_preview:
+                preview_job = background.submit(draw_preview, cv2, parts, frame, marker_corners)
+                next_preview = now + PREVIEW_INTERVAL
+            if hand_job is None and now >= next_hand:
+                hand_job = background.submit(hand_actions, cv2, hands, frame, marker_corners)
+                next_hand = now + HAND_INTERVAL
 
-            # Tolerate a brief detection miss without repeatedly muting a visible section.
-            visible = [marker_id for marker_id, seen in last_seen.items() if now - seen < 0.16]
-            ok, jpeg = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 70])
-            frame_number += 1
-            publish(output, {
-                "frame": frame_number,
-                "ids": visible,
-                "markers": sorted(detected, key=lambda marker: marker["id"]),
-                "hand_status": hands.status,
-                "preview": base64.b64encode(jpeg).decode("ascii") if ok else "",
-            })
-            time.sleep(0.045)
+            if now >= next_publish:
+                visible = sorted(marker_id for marker_id, seen in last_seen.items()
+                                 if now - seen < MARKER_GRACE)
+                markers = [dict(latest_markers[marker_id], hand=actions.get(marker_id, ""),
+                                reversals=marker_motion[marker_id].recent_reversals(now))
+                           for marker_id in visible]
+                publish(output, {"frame": frame_number, "ids": visible, "markers": markers,
+                                 "hand_status": hand_status, "preview_frame": preview_number,
+                                 "preview": preview})
+                next_publish = now + PUBLISH_INTERVAL
+
     finally:
+        background.shutdown(wait=True, cancel_futures=True)
         hands.close()
         if camera is not None:
             camera.release()
@@ -179,7 +259,7 @@ def main():
     parser.add_argument("--camera", default="")
     parser.add_argument("--pdf", type=Path)
     parser.add_argument("--paper", default="US Letter")
-    parser.add_argument("--size", default="45")
+    parser.add_argument("--size", default="25")
     args = parser.parse_args()
 
     try:
@@ -189,7 +269,7 @@ def main():
 
         import cv2
 
-        parts = {entry["id"]: entry["part"] for entry in json.loads(args.manifest.read_text(encoding="utf-8"))}
+        parts = {entry["id"]: entry for entry in json.loads(args.manifest.read_text(encoding="utf-8"))}
         dictionary = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
         if args.mode == "track":
             track(cv2, dictionary, parts, args.camera, args.status)
@@ -197,7 +277,7 @@ def main():
             from marker_pdf import PAPER_SIZES, layout_markers, write_pdf
 
             paper = PAPER_SIZES[args.paper]
-            marks = [(marker_id, part, args.size) for marker_id, part in parts.items()]
+            marks = [(marker_id, entry["name"], entry["colour"], args.size) for marker_id, entry in parts.items()]
             write_pdf(args.pdf, paper, dictionary, layout_markers(marks, paper, dictionary))
             publish(args.status, {"ok": True})
     except ModuleNotFoundError as error:

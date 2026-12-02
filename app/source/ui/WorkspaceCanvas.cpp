@@ -83,6 +83,10 @@ auto WorkspaceCanvas::scaleDesignToCanvas(juce::Rectangle<int> design) const
     if (canvasW <= 0 || canvasH <= 0)
         return design;
 
+    if (performanceControlsEnabled)
+        if (const auto fitted = views::PerformanceView::fitDefaultPanel(design, canvasW, canvasH))
+            return *fitted;
+
     const float sx = (float) canvasW / (float) UiConstants::workspaceLayoutReferenceWidth;
     const float sy = (float) canvasH / (float) UiConstants::workspaceLayoutReferenceHeight;
 
@@ -578,7 +582,10 @@ auto WorkspaceCanvas::setTextScale(float scale) -> void {
 }
 
 void WorkspaceCanvas::setPerformanceControlsEnabled(bool enabled) {
+    const bool layoutChanged = performanceControlsEnabled != enabled;
     performanceControlsEnabled = enabled;
+    if (layoutChanged)
+        applyDesignLayoutToCanvas();
     for (auto &widget: widgets)
         if (auto *orchestra = dynamic_cast<InstrumentActiveLightWidget *>(widget.get()))
             orchestra->setPerformanceControls(enabled);

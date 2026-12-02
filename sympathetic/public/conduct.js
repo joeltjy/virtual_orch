@@ -25,7 +25,7 @@ const texts = ["Flute", "Oboe", "Clarinet", "Bassoon", "French Horns", "Trumpets
                "Bass", "Harp", "Conductor"];
 
 // Parts with no virtual_orch counterpart (see README.md).
-const NO_COUNTERPART = new Set(["Harp", "Conductor"]);
+const NO_COUNTERPART = new Set(["Harp", "Percussion", "Conductor"]);
 // Parts that share one virtual_orch instrument cue together.
 const instrumentKey = (part) => (part === "Violin 1" || part === "Violin 2" ? "violin" : part);
 
@@ -55,7 +55,12 @@ function partAt(x, y) {
 }
 
 // ---- engine link -----------------------------------------------------------------------------
-const mirror = { cued: new Set(), selected: null, stopped: false, expression: null };
+const mirror = { cued: new Set(), selected: null, stopped: false };
+const partLevels = new Map();
+let masterLevel = 1;
+let activityLevels = {};
+const animatedLevels = texts.map(() => 0);
+let lastVolumeMs = -Infinity;
 let lastEvent = "", lastEventMs = 0, linkOk = true;
 const beatTimes = [];
 
@@ -91,7 +96,7 @@ function onEvent(name, ...args) {
     mirror.stopped = false;
     lastEvent = "play";
   } else if (name === "expression") {
-    mirror.expression = args[0];
+    return;
   } else if (name === "beat") {
     beatTimes.push(args[0]);
     while (beatTimes.length > 5) beatTimes.shift();
@@ -100,6 +105,8 @@ function onEvent(name, ...args) {
     mirror.cued.clear();
     mirror.selected = null;
     beatTimes.length = 0;
+    partLevels.clear();
+    masterLevel = 1;
     lastEvent = "reset";
   }
   if (name !== "expression") lastEventMs = performance.now();
@@ -113,6 +120,17 @@ function setup() {
   createCanvas(windowWidth, windowHeight);
   layout();
   interpreter = new ConductLogic.GestureInterpreter(partAt, onEvent);
+  const readActivity = async () => {
+    try {
+      const response = await fetch("activity");
+      if (response.status === 204) return;
+      activityLevels = await response.json();
+    } catch {
+      activityLevels = {};
+    }
+    setTimeout(readActivity, 33);
+  };
+  readActivity();
   const reset = document.getElementById("resetButton");
   if (reset) reset.addEventListener("click", () => onEvent("reset"));
   const openBrowser = document.getElementById("openBrowserButton");
@@ -143,7 +161,7 @@ function handFrame(side, nowMs) {
 function conductingY(hands) {
   // The conducting hand: right if it is free (not pointing / fist), else left.
   for (const h of [hands[1], hands[0]]) {
-    if (h && h.landmarks && h.gesture !== "Pointing_Up" && h.gesture !== "Closed_Fist")
+    if (h && h.landmarks && h.gesture !== "Pointing_Up" && h.gesture !== "Closed_Fist" && h.gesture !== "Open_Palm")
       return h.landmarks[0].y; // wrist
   }
   return null;
@@ -151,7 +169,26 @@ function conductingY(hands) {
 
 window.onConductingHands = (nowMs) => {
   const hands = [handFrame("left", nowMs), handFrame("right", nowMs)];
-  interpreter?.update({ nowMs, hands, conductY: conductingY(hands) });
+  const pointer = hands.find((h) => h?.gesture === "Pointing_Up");
+  const palm = hands.find((h) => h?.gesture === "Open_Palm");
+  const target = pointer && partAt(pointer.x, pointer.y);
+  const gestureHands = target && palm ? hands.filter((hand) => hand !== pointer) : hands;
+  interpreter?.update({ nowMs, hands: gestureHands, conductY: conductingY(gestureHands) });
+
+  if (!palm || (pointer && !target) || hands.some((h) => h?.gesture === "Closed_Fist")
+      || nowMs - lastVolumeMs < 65) return;
+  const level = Math.max(0, Math.min(1, (0.94 - palm.y / windowHeight) / 0.88));
+  const key = target && instrumentKey(target);
+  const previous = target ? partLevels.get(key) ?? 1 : masterLevel;
+  if (level === previous || (level > 0 && level < 1 && Math.abs(level - previous) < 0.015)) return;
+  lastVolumeMs = nowMs;
+  if (target) {
+    partLevels.set(key, level);
+    send("partLevel", target, level);
+  } else {
+    masterLevel = level;
+    send("level", level);
+  }
 };
 
 window.onConductingCameraStopped = () => {
@@ -164,28 +201,54 @@ function draw() {
   const nowMs = performance.now();
   background(200);
   const hands = [handFrame("left", nowMs), handFrame("right", nowMs)];
-  drawParts();
+  const pointer = hands.find((h) => h?.gesture === "Pointing_Up");
+  drawParts(pointer && partAt(pointer.x, pointer.y));
   drawHands(hands);
   drawStatus(nowMs);
 }
 
-function drawParts() {
+function drawParts(pointedPart) {
   noStroke();
   textAlign(CENTER, CENTER);
   for (let i = 0; i < units.length; i++) {
     const [x, y, w, h] = boxes[i];
     const part = texts[i];
-    const none = NO_COUNTERPART.has(part);
-    const cued = mirror.cued.has(instrumentKey(part));
-    if (none) fill(170);
-    else if (mirror.selected === part) fill(169, 213, 175); // selected: green (Bob's colour)
-    else if (cued) fill(255);
-    else fill(140); // not cued yet: silent
+    const selected = mirror.selected === part || pointedPart === part;
+    if (part === "Conductor") fill(100);
+    else if (selected) fill(169, 213, 175);
+    else fill(255);
     rect(x, y, w, h, Math.min(bigRectRad * gridScale, w / 2, h / 2));
 
-    fill(mirror.selected === part || cued ? 30 : 235);
-    textSize(14 * Math.max(0.7, gridScale));
-    text(part + (none ? " (n/a)" : cued ? "" : " (cue)"), x + w / 2, y + h / 2);
+    const target = (activityLevels[part] || 0) / 127;
+    const current = animatedLevels[i];
+    const smoothing = 1 - Math.exp(-Math.min(deltaTime, 100) / (target > current ? 20 : 100));
+    animatedLevels[i] = current + (target - current) * smoothing;
+    if (part !== "Conductor") {
+      fill(255 * (1 - animatedLevels[i]));
+      const [row, col, rows, cols] = units[i];
+      for (let j = 0; j < rows; ++j)
+        for (let k = 0; k < cols; ++k)
+          rect(globalX + ((col + k) * unitX + smallSquareOffset) * gridScale,
+               globalY + ((row + j) * unitY + smallSquareOffset) * gridScale,
+               smallSquareSize * gridScale, smallSquareSize * gridScale, smallRectRad * gridScale);
+    }
+
+    push();
+    textFont("Manrope");
+    textSize(15 * Math.max(0.7, gridScale));
+    fill(part === "Conductor" ? 255 : 0);
+    if (part !== "Conductor") {
+      stroke(255);
+      strokeWeight(2);
+      drawingContext.lineJoin = "round";
+    }
+    text(part, x + w / 2, y + h / 2);
+    pop();
+    const level = partLevels.get(instrumentKey(part));
+    if (level != null) {
+      fill(35, 100, 185);
+      rect(x + w * 0.2, y + h * 0.8, w * 0.6 * level, 3 * gridScale, 2);
+    }
   }
 }
 
@@ -217,9 +280,9 @@ function drawStatus(nowMs) {
     if (gaps.length) bpm = Math.round(60000 / (gaps.reduce((a, b) => a + b, 0) / gaps.length)).toString();
   }
   const parts = [
-    mirror.stopped ? "STOPPED (fist)" : "playing",
+    mirror.stopped ? "STOPPED (fist)" : Object.keys(activityLevels).length + " active",
     "beat " + bpm + " BPM",
-    "expression " + (mirror.expression == null ? "–" : mirror.expression.toFixed(2)),
+    "volume " + Math.round(masterLevel * 100) + "%",
     "cued " + mirror.cued.size,
     linkOk ? "" : "engine relay unreachable",
   ].filter(Boolean);

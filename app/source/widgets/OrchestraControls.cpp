@@ -179,7 +179,7 @@ private:
             return;
         }
         startTime = juce::Time::getMillisecondCounter();
-        startTimer(100);
+        startTimer(33);
     }
 
     void stop() {
@@ -194,6 +194,8 @@ private:
         controller.reset();
         socket.reset();
         ready.deleteFile();
+        activityFile.deleteFile();
+        lastActivity.clear();
         ready.withFileExtension(".port.tmp").deleteFile();
         page.clear();
         openBrowser.setVisible(false);
@@ -210,6 +212,31 @@ private:
         stoppedByGesture = false;
     }
 
+    void publishActivity() {
+        const auto now = juce::Time::currentTimeMillis();
+        const auto &gestures = Sympathetic::state();
+        const auto tremolo = gestures.activeMarkerEffect(gestures.tremoloParts);
+        const bool reduction = session.getPlaybackSource() == PlaybackSource::Reduction;
+        const auto levels = session.activityLog.conductingLevels(now, [&](int instrument, int pitch) {
+            if (reduction)
+                return 127;
+            const auto id = Sympathetic::soundingLocalId(instrument, pitch);
+            const auto level = gestures.levelFor(id);
+            return Sympathetic::inMask(tremolo, id) ? Sympathetic::State::tremoloLevel(level, now) : level;
+        });
+        constexpr std::array<const char *, PerformanceActivity::kSectorCount + 1> names{
+            "French Horns", "Violin 1", "Flute", "Violin 2", "Oboe", "Viola", "Clarinet",
+            "Cello", "Bassoon", "Bass", "Trumpets", "Trombones", "Tuba", "Piano", "Timpani"
+        };
+        juce::DynamicObject::Ptr parts = new juce::DynamicObject();
+        for (size_t i = 0; i < levels.size(); ++i)
+            if (levels[i] > 0)
+                parts->setProperty(names[i], levels[i]);
+        const auto snapshot = juce::JSON::toString(juce::var(parts.get()), true);
+        if (snapshot != lastActivity && activityFile.replaceWithText(snapshot))
+            lastActivity = snapshot;
+    }
+
     void timerCallback() override {
         if (! relay.isRunning() || (page.isEmpty() && juce::Time::getMillisecondCounter() - startTime > 8000)) {
             stop();
@@ -217,6 +244,7 @@ private:
                            juce::dontSendNotification);
             return;
         }
+        publishActivity();
         if (page.isNotEmpty())
             return;
 
@@ -247,6 +275,8 @@ private:
     AppSession &session;
     SessionDirectory scratch{".conducting"};
     const File ready = scratch.directory.getChildFile("ready.port");
+    const File activityFile = scratch.directory.getChildFile("activity.json");
+    String lastActivity;
     juce::ChildProcess relay;
     std::unique_ptr<juce::DatagramSocket> socket;
     std::unique_ptr<OSCController> controller;
@@ -272,6 +302,11 @@ public:
         paper.addItem("A4", 2);
         paper.setSelectedId(1);
         paper.setTitle("Paper");
+        volumeMode.addItem("Slide Volume", 1);
+        volumeMode.addItem("Turn Volume", 2);
+        volumeMode.setSelectedId(1);
+        volumeMode.setTitle("Marker volume mode");
+        volumeMode.setTooltip("Slide up for louder, or turn clockwise for louder. Shake once for short notes, shake repeatedly for tremolo, or bring the marker closer to accent new notes.");
         markerSize.setText("45");
         markerSize.setInputRestrictions(5, "0123456789.");
         markerSize.setTitle("Marker size in millimetres");
@@ -286,7 +321,7 @@ public:
 
         for (auto *component: std::initializer_list<juce::Component *>{
                  &preview, &cameraLabel, &camera, &refreshCameras, &cameraButton, &paper, &markerSize, &sizeLabel,
-                 &printButton, &status, &markerList})
+                 &printButton, &volumeMode, &status, &markerList})
             addAndMakeVisible(component);
         cameraButton.onClick = [this] {
             if (tracking != nullptr)
@@ -315,7 +350,14 @@ public:
         if (tracking == nullptr)
             return;
 
-        Sympathetic::state().tangibleMask.store(Sympathetic::kTangibleInactive);
+        auto &gestures = Sympathetic::state();
+        gestures.tangibleMask.store(Sympathetic::kTangibleInactive);
+        gestures.tremoloParts.store(0);
+        gestures.staccatoParts.store(0);
+        gestures.accentParts.store(0);
+        for (auto &level: gestures.markerLevels)
+            level.store(127);
+        motion.fill({});
         finish(tracking);
         frameFile.deleteFile();
         frameFile.withFileExtension(".tmp").deleteFile();
@@ -354,6 +396,7 @@ public:
         markerSize.setBounds(sizeField.removeFromLeft(44));
         sizeLabel.setBounds(sizeField);
         printButton.setBounds(take(116));
+        volumeMode.setBounds(take(116));
 
         area.removeFromTop(gap);
         auto details = area.removeFromRight(juce::jmin(228, area.getWidth() * 2 / 5));
@@ -553,7 +596,8 @@ private:
             for (const auto &value: *array)
                 mask |= Sympathetic::markerMask(static_cast<int>(value));
         }
-        Sympathetic::state().tangibleMask.store(mask);
+        auto &gestures = Sympathetic::state();
+        uint32_t tremolo = 0, staccato = 0, accent = 0;
         juce::StringArray markerLines;
         const auto handStatus = frame.getProperty("hand_status", {}).toString();
         if (handStatus.isNotEmpty())
@@ -567,11 +611,76 @@ private:
                 const auto &part = Sympathetic::kMarkerParts[static_cast<size_t>(id - 1)];
                 const int angle = marker.getProperty("angle", 0);
                 const auto hand = marker.getProperty("hand", {}).toString();
+                const auto position = juce::Point<float>(static_cast<float>(marker.getProperty("x", 0.5)),
+                                                        static_cast<float>(marker.getProperty("y", 0.0)));
+                auto &previous = motion[static_cast<size_t>(id - 1)];
+                const bool turn = volumeMode.getSelectedId() == 2;
+                const auto size = static_cast<float>(marker.getProperty("size", 0.0));
+                const auto aspect = static_cast<float>(marker.getProperty("aspect", 1.0));
+                const bool frontFacing = aspect >= 0.85f;
+                if (previous.time != 0 && now - previous.time < 220) {
+                    const auto delta = position - previous.position;
+                    if (delta.getDistanceFromOrigin() > 0.025f) {
+                        if (now - previous.lastMove < Sympathetic::MarkerShake::kGroupMs
+                            && delta.x * previous.direction.x + delta.y * previous.direction.y < -0.0006f)
+                            previous.shake.reversal(now);
+                        previous.direction = delta;
+                        previous.lastMove = now;
+                    }
+                    if (turn && frontFacing && previous.wasTurning) {
+                        const int change = (angle - previous.angle + 540) % 360 - 180;
+                        previous.level = juce::jlimit(0.0f, 1.0f, previous.level + change / 270.0f);
+                    }
+                } else {
+                    previous.direction = {};
+                }
+                if (! turn) {
+                    const float target = juce::jlimit(0.0f, 1.0f, (0.94f - position.y) / 0.88f);
+                    previous.level = previous.time == 0 || now - previous.time >= 220
+                                         ? target : previous.level + 0.4f * (target - previous.level);
+                }
+                const bool reacquired = previous.time == 0 || now - previous.time >= 350;
+                if (reacquired) {
+                    previous.referenceSize = frontFacing ? size : 0.0f;
+                    previous.close = false;
+                    previous.shake = {};
+                }
+                if (frontFacing && previous.referenceSize <= 0.0f)
+                    previous.referenceSize = size;
+                previous.close = frontFacing && previous.referenceSize > 0.0f
+                                 && size > previous.referenceSize * (previous.close ? 1.16f : 1.25f);
+                previous.time = now;
+                previous.angle = angle;
+                previous.position = position;
+                previous.wasTurning = turn && frontFacing;
+                const int level = juce::roundToInt(previous.level * 127.0f);
+                for (size_t i = 0; i < gestures.markerLevels.size(); ++i)
+                    if (Sympathetic::inMask(part.localIds, static_cast<int>(i)))
+                        gestures.markerLevels[i].store(level);
+                previous.shake.update(now);
+                const bool shaking = previous.shake.tremolo(now);
+                const bool shortNotes = previous.shake.shortNotes(now);
+                if (shaking)
+                    tremolo |= part.localIds;
+                if (shortNotes)
+                    staccato |= part.localIds;
+                if (previous.close)
+                    accent |= part.localIds;
                 markerLines.add(String(id) + "  " + String(part.name.data()));
                 markerLines.add(String(angle) + String::charToString(0x00b0)
-                                + (hand.isEmpty() ? String() : "  |  " + hand));
+                                + "  |  " + String(juce::roundToInt(previous.level * 100.0f)) + "%"
+                                + (shaking ? "  |  Tremolo" : String()));
+                if (shortNotes || previous.close)
+                    markerLines.add(shortNotes && previous.close ? "Short  |  Accent"
+                                                                      : shortNotes ? "Short" : "Accent");
+                if (hand.isNotEmpty())
+                    markerLines.add(hand);
             }
         }
+        gestures.tremoloParts.store(tremolo);
+        gestures.staccatoParts.store(staccato);
+        gestures.accentParts.store(accent);
+        gestures.tangibleMask.store(mask);
         showMarkers(markerLines);
 
         juce::MemoryOutputStream decoded;
@@ -614,7 +723,16 @@ private:
     juce::Viewport markerList;
     int markerLineCount = 1;
     juce::TextEditor markerSize;
-    juce::ComboBox camera, paper;
+    struct MarkerMotion {
+        juce::Point<float> position, direction;
+        Sympathetic::MarkerShake shake;
+        uint32_t time = 0, lastMove = 0;
+        int angle = 0;
+        float level = 1.0f, referenceSize = 0.0f;
+        bool wasTurning = false, close = false;
+    };
+    std::array<MarkerMotion, Sympathetic::kMarkerParts.size()> motion{};
+    juce::ComboBox camera, paper, volumeMode;
     juce::TextButton cameraButton{"Start Camera"}, refreshCameras{"Refresh"}, printButton{"Save Marker PDF"};
     juce::StringArray cameraIds;
     bool wasSelected = false;

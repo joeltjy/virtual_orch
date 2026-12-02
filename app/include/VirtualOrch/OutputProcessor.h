@@ -32,6 +32,8 @@ public:
 
     virtual void send(NoteOffEvent event) = 0;
 
+    virtual void setExpression(int, int) {}
+
     virtual void relayMidi(const juce::MidiMessage &midiMessage) {
     }
 

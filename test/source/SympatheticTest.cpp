@@ -204,3 +204,27 @@ TEST(SympatheticVelocity, DisabledLeavesVelocityAlone) {
     EXPECT_EQ(state.playbackVelocity(80, 8, 70), 80);
     EXPECT_TRUE(state.maySound(8, 70));
 }
+
+TEST(SympatheticMarkerShake, SingleShakeWaitsForTheSecondAndThenShortens) {
+    Sympathetic::MarkerShake shake;
+    shake.reversal(1000);
+    shake.update(1339);
+    EXPECT_FALSE(shake.shortNotes(1339));
+    EXPECT_FALSE(shake.tremolo(1339));
+    shake.update(1340);
+    EXPECT_TRUE(shake.shortNotes(1340));
+    EXPECT_FALSE(shake.shortNotes(1890));
+}
+
+TEST(SympatheticMarkerShake, RepeatedShakesStartAndExtendTremoloWithoutShortening) {
+    Sympathetic::MarkerShake shake;
+    shake.reversal(1000);
+    shake.reversal(1170);
+    EXPECT_TRUE(shake.tremolo(1170));
+    EXPECT_FALSE(shake.shortNotes(1170));
+    shake.reversal(1400);
+    shake.update(1740);
+    EXPECT_TRUE(shake.tremolo(1740));
+    EXPECT_FALSE(shake.shortNotes(1740));
+    EXPECT_FALSE(shake.tremolo(1950));
+}

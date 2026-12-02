@@ -226,6 +226,40 @@ inline constexpr int32_t kDefaultSelectBoost = 20;
 // ---------------------------------------------------------------------------------------------
 // Shared state (written by the OSC thread, read by the model and playback threads)
 
+struct MarkerShake {
+    static constexpr uint32_t kGroupMs = 340;
+    static constexpr uint32_t kEffectMs = 550;
+
+    void reversal(uint32_t now) {
+        update(now);
+        ++count;
+        lastReversal = now;
+        if (count >= 2) {
+            shortUntil = 0;
+            tremoloUntil = now + kEffectMs;
+        }
+    }
+
+    void update(uint32_t now) {
+        if (count == 0 || now - lastReversal < kGroupMs)
+            return;
+        if (count == 1)
+            shortUntil = now + kEffectMs;
+        count = 0;
+    }
+
+    [[nodiscard]] bool shortNotes(uint32_t now) const { return active(shortUntil, now); }
+    [[nodiscard]] bool tremolo(uint32_t now) const { return active(tremoloUntil, now); }
+
+private:
+    static bool active(uint32_t until, uint32_t now) {
+        return until != 0 && static_cast<int32_t>(until - now) > 0;
+    }
+
+    uint32_t lastReversal = 0, shortUntil = 0, tremoloUntil = 0;
+    unsigned count = 0;
+};
+
 struct State {
     std::atomic<bool> enabled{false};
     std::atomic<uint32_t> tangibleMask{kTangibleInactive};
@@ -234,6 +268,40 @@ struct State {
     std::atomic<int32_t> selectedPart{-1};
     std::atomic<float> expressionScale{1.0f};
     std::atomic<int32_t> selectBoost{kDefaultSelectBoost};
+
+    std::atomic<int> masterLevel{127};
+    std::array<std::atomic<int>, 20> partLevels{};
+    std::array<std::atomic<int>, 20> markerLevels{};
+    std::atomic<uint32_t> tremoloParts{0};
+    std::atomic<uint32_t> staccatoParts{0};
+    std::atomic<uint32_t> accentParts{0};
+
+    [[nodiscard]] auto activeMarkerEffect(const std::atomic<uint32_t> &effect) const -> uint32_t {
+        const auto mask = tangibleMask.load();
+        return mask == kTangibleInactive ? 0 : effect.load() & mask;
+    }
+
+    [[nodiscard]] static auto tremoloLevel(int level, int64_t nowMs) -> int {
+        // A 6.25 Hz triangle wave leaves the player's set level as the peak.
+        const int phase = static_cast<int>((nowMs % 160) / 20 * 20);
+        const int depth = 80 - std::abs(phase - 80);
+        return level - (level * depth + 100) / 200;
+    }
+
+    State() {
+        for (auto &level: partLevels)
+            level.store(127);
+        for (auto &level: markerLevels)
+            level.store(127);
+    }
+
+    [[nodiscard]] auto levelFor(int id) const -> int {
+        const int master = masterLevel.load();
+        const int part = partLevels[static_cast<size_t>(id)].load();
+        const int marker = inMask(tangibleMask.load() & ~kTangibleInactive, id)
+                           ? markerLevels[static_cast<size_t>(id)].load() : 127;
+        return (master * part * marker + 8064) / 16129;
+    }
 
     std::mutex beatLock;
     BeatTracker beats;
@@ -244,6 +312,9 @@ struct State {
         cuedMask.store(0);
         selectedPart.store(-1);
         expressionScale.store(1.0f);
+        masterLevel.store(127);
+        for (auto &level: partLevels)
+            level.store(127);
         const std::lock_guard lock(beatLock);
         beats.reset();
     }

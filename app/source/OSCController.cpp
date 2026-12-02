@@ -5,7 +5,7 @@
 namespace {
 constexpr const char *kSymAddresses[] = {"/sym/point",  "/sym/release", "/sym/expression",
                                          "/sym/beat",   "/sym/stop",    "/sym/play",
-                                         "/sym/reset",  "/sym/enable",  "/sym/warp"};
+                                         "/sym/reset",  "/sym/enable",  "/sym/warp", "/sym/level", "/sym/partLevel"};
 
 auto numberArg(const juce::OSCMessage &message, int index) -> std::optional<double> {
     if (message.size() <= index)
@@ -82,6 +82,24 @@ auto OSCController::handleSympathetic(const juce::OSCMessage &message) -> void {
         const bool on = numberArg(message, 0).value_or(1.0) != 0.0;
         sym.enabled.store(on);
         SessionLog::add("SYM", juce::String("enable ") + (on ? "1" : "0"));
+        return;
+    }
+    if (address == "/sym/level" || address == "/sym/partLevel") {
+        const bool master = address == "/sym/level";
+        const auto value = numberArg(message, master ? 0 : 1);
+        if (! value || ! std::isfinite(*value))
+            return;
+        const int level = static_cast<int>(std::lround(127.0 * std::clamp(*value, 0.0, 1.0)));
+        if (master) {
+            sym.masterLevel.store(level);
+        } else if (message[0].isString()) {
+            if (const auto part = Sympathetic::partIndex(message[0].getString().toStdString())) {
+                const auto mask = Sympathetic::kParts[static_cast<size_t>(*part)].localIds;
+                for (size_t i = 0; i < sym.partLevels.size(); ++i)
+                    if (Sympathetic::inMask(mask, static_cast<int>(i)))
+                        sym.partLevels[i].store(level);
+            }
+        }
         return;
     }
     // Any other gesture message turns the layer on (from then on only cued parts play).

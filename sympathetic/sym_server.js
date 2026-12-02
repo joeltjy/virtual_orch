@@ -21,6 +21,7 @@ const PUBLIC_DIR = path.join(__dirname, "public");
 
 const ALLOWED = new Set([
   "/sym/point", "/sym/release", "/sym/expression", "/sym/beat",
+  "/sym/level", "/sym/partLevel",
   "/sym/stop", "/sym/play", "/sym/reset", "/sym/enable", "/sym/warp",
 ]);
 
@@ -125,7 +126,16 @@ function start() {
     }
     pathname = pathname.slice(sessionPrefix.length);
     if (req.method === "POST" && pathname === "/sym") handleSym(req, res);
-    else if (req.method === "GET") serveStatic(pathname, res);
+    else if (req.method === "GET" && pathname === "/activity") {
+      if (!embeddedSession) {
+        res.writeHead(204).end();
+        return;
+      }
+      fs.readFile(path.join(path.dirname(process.argv[5]), "activity.json"), (error, data) => {
+        res.writeHead(200, { "Content-Type": TYPES[".json"], "Cache-Control": "no-store" });
+        res.end(error ? "{}" : data);
+      });
+    } else if (req.method === "GET") serveStatic(pathname, res);
     else res.writeHead(405).end();
   });
   return server.listen(embeddedSession ? 0 : HTTP_PORT, "127.0.0.1", () => {

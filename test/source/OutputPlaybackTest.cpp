@@ -4,14 +4,24 @@
 #include <VirtualOrch/AppTime.h>
 #include <VirtualOrch/Metrics.h>
 #include <VirtualOrch/OutputPlayback.h>
+#include <VirtualOrch/Sympathetic.h>
 
 namespace {
 
 class RecordingOutput : public OutputProcessor {
 public:
-    void send(NoteOnEvent) override { ++noteOns; }
+    void send(NoteOnEvent event) override {
+        velocity = event.velocity;
+        ++noteOns;
+    }
     void send(NoteOffEvent) override { ++noteOffs; }
 
+    void setExpression(int channel, int level) override {
+        levels[static_cast<size_t>(channel - 1)] = level;
+    }
+
+    std::array<int, 16> levels{};
+    float velocity = 0;
     int noteOns = 0;
     int noteOffs = 0;
 };
@@ -58,6 +68,71 @@ TEST(OutputPlayback, ExpiredNoteCanPlayForItsOriginalDuration) {
     clock.setTime(60);
     playback.stepOnce();
     EXPECT_EQ(recording.noteOffs, 2);
+}
+
+TEST(OutputPlayback, MarkerGesturesModulateLevelShortenNotesAndAccentAttacks) {
+    auto &gestures = Sympathetic::state();
+    struct Restore {
+        ~Restore() {
+            auto &state = Sympathetic::state();
+            state.masterLevel = 127;
+            state.partLevels[7] = 127;
+            state.markerLevels[7] = 127;
+            state.tremoloParts = 0;
+            state.staccatoParts = 0;
+            state.accentParts = 0;
+            state.tangibleMask = Sympathetic::kTangibleInactive;
+            AppTime::setSimulatedMs(-1);
+        }
+    } restore;
+    AppTime::setSimulatedMs(1000);
+    gestures.masterLevel = 100;
+    gestures.partLevels[7] = 80;
+    gestures.markerLevels[7] = 64;
+    gestures.tangibleMask = Sympathetic::bit(7);
+    gestures.staccatoParts = Sympathetic::bit(7);
+    gestures.accentParts = Sympathetic::bit(7);
+
+    Metrics metrics;
+    Clock clock(metrics);
+    OrchestrationTransformer orchestra;
+    std::unique_ptr<OutputProcessor> output = std::make_unique<RecordingOutput>();
+    auto &recording = static_cast<RecordingOutput &>(*output);
+    std::unique_ptr<OSCBufferOutputProcessor> buffer;
+    int32_t bufferSize = 0;
+    std::atomic source{PlaybackSource::Orchestration};
+    OutputPlayback playback(clock, orchestra, output, buffer, bufferSize, source);
+    playback.beginSteps();
+
+    clock.startAtTime(10);
+    orchestra.outputTokenQueue.push({
+        .token = Token{10, static_cast<int32_t>(Vocab::DurOffset) + 20,
+                       static_cast<int32_t>(Vocab::NoteOffset) + 72},
+        .velocity = 100,
+        .localInstrumentId = 7,
+    });
+    playback.stepOnce();
+    EXPECT_EQ(recording.noteOns, 1);
+    EXPECT_EQ(recording.levels[5], 32);
+    EXPECT_EQ(recording.levels[6], 100);
+    EXPECT_FLOAT_EQ(recording.velocity, 125.0f / 127.0f);
+
+    gestures.tremoloParts = Sympathetic::bit(7);
+    AppTime::setSimulatedMs(1040);
+    playback.stepOnce();
+    EXPECT_EQ(recording.levels[5], 19);
+    EXPECT_EQ(recording.levels[6], 100);
+
+    clock.setTime(19);
+    playback.stepOnce();
+    EXPECT_EQ(recording.noteOffs, 0);
+    clock.setTime(20);
+    playback.stepOnce();
+    EXPECT_EQ(recording.noteOffs, 1);
+
+    gestures.tangibleMask = Sympathetic::kTangibleInactive;
+    playback.stepOnce();
+    EXPECT_EQ(recording.levels[5], 63);
 }
 
 } // namespace

@@ -107,6 +107,7 @@ def track(cv2, dictionary, parts, camera_id, output):
             if max(height, width) > 640:
                 scale = 640 / max(height, width)
                 frame = cv2.resize(frame, (round(width * scale), round(height * scale)))
+            height, width = frame.shape[:2]
             corners, ids, _ = detector.detectMarkers(frame)
             now = time.monotonic()
             detected = []
@@ -122,7 +123,21 @@ def track(cv2, dictionary, parts, camera_id, output):
                         top_left, top_right = marker_corners[marker_id][:2]
                         dx, dy = top_right - top_left
                         angle = round(math.degrees(math.atan2(dy, dx))) % 360
-                        detected.append({"id": marker_id, "angle": angle})
+                        points = marker_corners[marker_id]
+                        x, y = points.mean(axis=0)
+                        edges = [math.dist(points[j], points[(j + 1) % 4]) for j in range(4)]
+                        horizontal = (edges[0] + edges[2]) / 2
+                        vertical = (edges[1] + edges[3]) / 2
+                        size = max(horizontal, vertical)
+                        u, v = points[1] - points[0], points[3] - points[0]
+                        adjacent = edges[0] * edges[3]
+                        skew = min(1.0, abs(float(u @ v)) / adjacent) if adjacent else 1.0
+                        aspect = min(horizontal, vertical) / size if size else 0.0
+                        aspect = min(aspect, math.sqrt((1 - skew) / (1 + skew)))
+                        detected.append({"id": marker_id, "angle": angle,
+                                         "x": float(x) / width, "y": float(y) / height,
+                                         "size": size / max(width, height),
+                                         "aspect": aspect})
 
             associations = hands.matches(cv2, frame, marker_corners)
             actions = {}

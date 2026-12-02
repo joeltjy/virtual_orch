@@ -6,6 +6,7 @@
 #include <array>
 #include <cstdint>
 #include <deque>
+#include <map>
 #include <optional>
 #include <set>
 #include <vector>
@@ -89,9 +90,11 @@ public:
     static constexpr int64_t kGroupWindowMs = 5000;
 
     /** A note that starts sounding at nowMs and lasts durationMs. */
-    auto noteOn(int64_t nowMs, int32_t localId, int32_t pitch, int64_t durationMs) -> void {
+    auto noteOn(int64_t nowMs, int32_t localId, int32_t pitch, int64_t durationMs, int velocity = 100) -> void {
         const juce::ScopedLock lock(mutex);
         const int64_t end = nowMs + std::max<int64_t>(durationMs, 0);
+        std::erase_if(notes, [nowMs](const auto &entry) { return entry.second.until <= nowMs; });
+        notes[{localId, pitch}] = {velocity, nowMs + 55, std::max(end, nowMs + 55)};
         for (const auto sector: sectorsFor(localId, pitch)) {
             auto &until = soundingUntil[static_cast<size_t>(sector)];
             until = std::max(until, end);
@@ -104,10 +107,16 @@ public:
         prune(nowMs);
     }
 
-    /** MIDI keyboard: the piano sector is lit while a key is down. */
-    auto keyboardNoteOn(int64_t nowMs, int32_t pitch) -> void {
+    void noteOff(int64_t nowMs, int32_t localId, int32_t pitch) {
         const juce::ScopedLock lock(mutex);
-        keysDown.insert(pitch);
+        if (auto it = notes.find({localId, pitch}); it != notes.end())
+            it->second.until = std::max(nowMs, it->second.attackUntil);
+    }
+
+    /** MIDI keyboard: the piano sector is lit while a key is down. */
+    auto keyboardNoteOn(int64_t nowMs, int32_t pitch, int velocity = 100) -> void {
+        const juce::ScopedLock lock(mutex);
+        keysDown[pitch] = velocity;
         pianoReleasedMs = nowMs;
     }
 
@@ -139,6 +148,29 @@ public:
         return active;
     }
 
+    template <typename GainForNote>
+    [[nodiscard]] auto conductingLevels(int64_t nowMs, GainForNote gainForNote) const
+        -> std::array<int, kSectorCount + 1> {
+        const juce::ScopedLock lock(mutex);
+        std::array<int, kSectorCount + 1> levels{};
+        for (const auto &[key, note]: notes) {
+            if (nowMs >= note.until)
+                continue;
+            const auto [localId, pitch] = key;
+            const int level = (note.velocity * gainForNote(localId, pitch) + 63) / 127;
+            if (localId == 16)
+                levels.back() = std::max(levels.back(), level);
+            for (const auto sector: sectorsFor(localId, pitch)) {
+                auto &peak = levels[static_cast<size_t>(sector)];
+                peak = std::max(peak, level);
+            }
+        }
+        auto &piano = levels[static_cast<size_t>(Sector::Piano)];
+        for (const auto &[pitch, velocity]: keysDown)
+            piano = std::max(piano, (velocity * gainForNote(15, pitch) + 63) / 127);
+        return levels;
+    }
+
     /** Sounding time per family (strings, woodwinds, brass) over the last kGroupWindowMs. */
     [[nodiscard]] auto groupSoundingMs(int64_t nowMs) const -> std::array<double, 3> {
         const juce::ScopedLock lock(mutex);
@@ -167,6 +199,7 @@ public:
         const juce::ScopedLock lock(mutex);
         soundingUntil.fill(kNever);
         intervals.clear();
+        notes.clear();
         keysDown.clear();
         pianoReleasedMs = kNever;
     }
@@ -197,7 +230,12 @@ private:
         return a;
     }();
     std::deque<Interval> intervals;
-    std::set<int32_t> keysDown;
+    struct NoteLevel {
+        int velocity;
+        int64_t attackUntil, until;
+    };
+    std::map<std::pair<int32_t, int32_t>, NoteLevel> notes;
+    std::map<int32_t, int> keysDown;
     int64_t pianoReleasedMs = kNever;
 };
 

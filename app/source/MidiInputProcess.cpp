@@ -570,7 +570,7 @@ void MidiInputProcess::handleMidiFrom(const juce::String &sourceId, const juce::
 
     if (activityLog != nullptr) {
         if (message.isNoteOn())
-            activityLog->keyboardNoteOn(AppTime::nowMs(), message.getNoteNumber());
+            activityLog->keyboardNoteOn(AppTime::nowMs(), message.getNoteNumber(), message.getVelocity());
         else if (message.isNoteOff())
             activityLog->keyboardNoteOff(AppTime::nowMs(), message.getNoteNumber());
     }

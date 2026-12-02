@@ -126,3 +126,24 @@ TEST(Console, describesActionsInWordsAndKeepsTheNewestLines) {
 }
 
 } // namespace virtual_orch_test
+
+TEST(PerformanceActivity, ConductingUsesVelocityAndReleasesBeforeTheSeatingLight) {
+    PerformanceActivity::ActivityLog log;
+    using Sector = PerformanceActivity::Sector;
+    const auto flute = static_cast<size_t>(Sector::Flutes);
+    const auto piano = static_cast<size_t>(Sector::Piano);
+    const auto gain = [](int, int) { return 64; };
+
+    log.noteOn(100, 7, 72, 1000, 80);
+    log.keyboardNoteOn(100, 60, 100);
+    auto levels = log.conductingLevels(150, gain);
+    EXPECT_EQ(levels[flute], 40);
+    EXPECT_EQ(levels[piano], 50);
+
+    log.noteOff(200, 7, 72);
+    log.keyboardNoteOff(200, 60);
+    levels = log.conductingLevels(201, gain);
+    EXPECT_EQ(levels[flute], 0);
+    EXPECT_EQ(levels[piano], 0);
+    EXPECT_TRUE(log.activeSectors(201)[flute]);
+}

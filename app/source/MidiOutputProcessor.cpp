@@ -53,6 +53,14 @@ void MidiOutputProcessor::relayMidi(const juce::MidiMessage &midiMessage) {
     SessionLog::add("MIDI_OUT", "thru | " + SessionLog::describeMidi(newMessage));
 }
 
+void MidiOutputProcessor::setExpression(int channel, int level) {
+    auto &previous = expressionLevels[static_cast<size_t>(channel - 1)];
+    if (midiOutput != nullptr && level != previous) {
+        midiOutput->sendMessageNow(juce::MidiMessage::controllerEvent(channel, 11, level));
+        previous = level;
+    }
+}
+
 void MidiOutputProcessor::clear() {
     OutputProcessor::clear();
     if (midiOutput == nullptr)
@@ -60,6 +68,7 @@ void MidiOutputProcessor::clear() {
     SessionLog::add("MIDI_OUT", "clear: note off on every channel and pitch");
     // TODO Potentially use allNotesOff if supported by Omnisphere
     for (int32_t i = 0; i < 16; i++) {
+        setExpression(i + 1, 127);
         for (int32_t j = 0; j < 128; j++) {
             midiOutput->sendMessageNow(juce::MidiMessage::noteOff(i + 1, j));
         }

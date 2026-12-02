@@ -24,6 +24,8 @@ auto orchestrationNoteOnsetLess(const OrchestrationNote &a, const OrchestrationN
 
 struct PlayingNote : OrchestrationNote {
     int32_t onsetDelay = 0;
+    int32_t unshapedDuration = 0;
+    bool shortened = false;
 };
 
 auto orchestrationNoteEndLess(const OrchestrationNote &a, const OrchestrationNote &b) -> bool {
@@ -109,6 +111,9 @@ bool OutputPlayback::handleNoteForOutput(const OrchestrationNote &note, TokenNot
         if (! sym.maySound(instrument, pitch, reductionMonitor))
             return false;
         played.velocity = sym.playbackVelocity(note.velocity > 0 ? note.velocity : 100, instrument, pitch);
+        const auto sounding = Sympathetic::soundingLocalId(instrument, pitch);
+        if (! reductionMonitor && Sympathetic::inMask(sym.activeMarkerEffect(sym.accentParts), sounding))
+            played.velocity = std::min(127, (played.velocity * 5 + 2) / 4);
     }
     if (OpLog::on()) {
         const auto channel = outputProcessor->channelForInstrument(instrument, pitch);
@@ -132,6 +137,8 @@ bool OutputPlayback::handleNoteForOutput(const OrchestrationNote &note, TokenNot
         case TokenNoteOff: {
             NoteOffEvent noteOffEvent = {.instrument = instrument, .note = pitch};
             outputProcessor->send(noteOffEvent);
+            if (activityLog != nullptr)
+                activityLog->noteOff(AppTime::nowMs(), instrument, pitch);
             break;
         }
     }
@@ -150,7 +157,7 @@ auto OutputPlayback::recordNoteOn(const OrchestrationNote &note, int32_t channel
     record.keyId = note.token.keyId;
     if (activityLog != nullptr)
         activityLog->noteOn(AppTime::nowMs(), record.localInstrumentId,
-                            record.pitch, static_cast<int64_t>(record.durationCs) * 10);
+                            record.pitch, static_cast<int64_t>(record.durationCs) * 10, record.velocity);
     const juce::ScopedLock lock(noteOnHistoryLock);
     noteOnHistory.push_back(record);
     NoteWindow::trimToLastNotes(noteOnHistory);
@@ -295,12 +302,18 @@ auto OutputPlayback::stepOnce() -> void {
         for (auto it = currentlyPlaying.begin(); it != currentlyPlaying.end();) {
             auto original = it->token;
             original.time -= it->onsetDelay;
+            if (it->shortened)
+                original.duration = it->unshapedDuration;
             if (! tokenMatchesUpdateSource(original, durationUpdate.oldNote)) {
                 ++it;
                 continue;
             }
             ++matched;
-            const auto revised = revise(*it, durationUpdate);
+            auto revised = revise(*it, durationUpdate);
+            if (revised.shortened) {
+                revised.unshapedDuration = revised.token.duration;
+                revised.token.duration = Vocab::DurOffset + std::max(1, revised.token.getRealDuration() / 2);
+            }
             if (logging)
                 OpLog::emit(OpLog::Src::Play, "PLAY_LENGTH", {{"o", playId(revised)}, {"dur", revised.token.getRealDuration()}, {"sounding", true}});
             it = currentlyPlaying.erase(it);
@@ -458,7 +471,23 @@ auto OutputPlayback::stepOnce() -> void {
     }
 
     const bool reductionMonitor = lastSource == PlaybackSource::Reduction;
-    const auto tangibleMask = Sympathetic::state().tangibleMask.load(std::memory_order_relaxed);
+    const auto &gestures = Sympathetic::state();
+    const auto tangibleMask = gestures.tangibleMask.load(std::memory_order_relaxed);
+    if (outputProcessor != nullptr) {
+        const auto tremolo = gestures.activeMarkerEffect(gestures.tremoloParts);
+        const auto nowMs = AppTime::nowMs();
+        for (size_t id = 0; id < InstrumentConstants::kLocalInstrumentOutputChannels.size(); ++id) {
+            const auto channel = InstrumentConstants::kLocalInstrumentOutputChannels[id];
+            if (channel == InstrumentConstants::kNoOutputChannel)
+                continue;
+            const auto localId = static_cast<int>(id);
+            int level = reductionMonitor ? 127 : gestures.levelFor(localId);
+            if (! reductionMonitor && Sympathetic::inMask(tremolo, localId))
+                level = Sympathetic::State::tremoloLevel(level, nowMs);
+            outputProcessor->setExpression(channel, level);
+        }
+    }
+    const auto staccato = gestures.activeMarkerEffect(gestures.staccatoParts);
     if (! reductionMonitor && tangibleMask != Sympathetic::kTangibleInactive) {
         for (auto it = currentlyPlaying.begin(); it != currentlyPlaying.end();) {
             if (Sympathetic::State::tangibleAllows(tangibleMask, it->localInstrumentId, it->token.getPitch())) {
@@ -473,6 +502,12 @@ auto OutputPlayback::stepOnce() -> void {
     for (auto it = nextTokens.begin(); it != nextTokens.end();) {
         if (it->token.time <= time) {
             PlayingNote note{*it};
+            const auto sounding = Sympathetic::soundingLocalId(note.localInstrumentId, note.token.getPitch());
+            if (! reductionMonitor && note.token.getRealDuration() > 1 && Sympathetic::inMask(staccato, sounding)) {
+                note.shortened = true;
+                note.unshapedDuration = note.token.duration;
+                note.token.duration = Vocab::DurOffset + note.token.getRealDuration() / 2;
+            }
             const auto duration = note.token.getRealDuration();
             if (playLateNotes.load(std::memory_order_relaxed) && duration > 0
                 && note.token.time + duration <= time) {

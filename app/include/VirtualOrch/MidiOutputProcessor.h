@@ -22,7 +22,14 @@ public:
 
     void clear() override;
 
+    void setExpression(int channel, int level) override;
+
 private:
+    std::array<int, 16> expressionLevels = [] {
+        std::array<int, 16> levels{};
+        levels.fill(127);
+        return levels;
+    }();
     MidiOutputType outputType;
     std::unique_ptr<juce::MidiOutput> midiOutput;
 };

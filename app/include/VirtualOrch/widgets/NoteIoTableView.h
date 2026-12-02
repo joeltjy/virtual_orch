@@ -11,7 +11,7 @@
  */
 class NoteIoTableView : public juce::Component, private juce::TableListBoxModel {
 public:
-    explicit NoteIoTableView(bool showChannel);
+    explicit NoteIoTableView(bool showChannel, bool fitColumns = false);
 
     auto setRows(std::vector<NoteIoRow> rows) -> void;
 
@@ -33,6 +33,8 @@ private:
         channelColumn = 6
     };
 
+    void fitColumnsToViewport();
+
     auto getNumRows() -> int override;
 
     auto paintRowBackground(juce::Graphics &g,
@@ -53,6 +55,7 @@ private:
     static auto programNameForLocalId(int32_t localInstrumentId) -> juce::String;
 
     bool showChannel = false;
+    const bool fitColumns;
     bool programColumnAsVoiceId = false;
     juce::TableListBox table;
     std::vector<NoteIoRow> rows;

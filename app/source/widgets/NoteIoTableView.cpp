@@ -6,40 +6,19 @@
 #include "VirtualOrch/ui/UiConstants.h"
 #include "VirtualOrch/widgets/VoiceIdUiColours.h"
 
-NoteIoTableView::NoteIoTableView(bool showChannelIn)
-    : showChannel(showChannelIn) {
+NoteIoTableView::NoteIoTableView(bool showChannelIn, bool fitColumnsIn)
+    : showChannel(showChannelIn), fitColumns(fitColumnsIn) {
     table.setModel(this);
     table.setColour(juce::ListBox::backgroundColourId, UiConstants::pianoRollBackground);
-    table.getHeader().addColumn(UiConstants::workspaceNoteIoOnsetColumn,
-                                onsetColumn,
-                                70,
-                                40,
-                                140,
-                                juce::TableHeaderComponent::notSortable);
-    table.getHeader().addColumn(UiConstants::workspaceNoteIoDurColumn,
-                                durColumn,
-                                70,
-                                40,
-                                140,
-                                juce::TableHeaderComponent::notSortable);
-    table.getHeader().addColumn(UiConstants::workspaceNoteIoPitchColumn,
-                                pitchColumn,
-                                60,
-                                40,
-                                100,
-                                juce::TableHeaderComponent::notSortable);
-    table.getHeader().addColumn(UiConstants::workspaceNoteIoVelocityColumn,
-                                velocityColumn,
-                                60,
-                                40,
-                                100,
-                                juce::TableHeaderComponent::notSortable);
-    table.getHeader().addColumn(UiConstants::workspaceNoteIoProgramColumn,
-                                programColumn,
-                                140,
-                                80,
-                                400,
-                                juce::TableHeaderComponent::notSortable);
+    const auto addColumn = [this](const char *name, int id, int width, int minWidth, int maxWidth) {
+        table.getHeader().addColumn(name, id, width, fitColumns ? 1 : minWidth,
+                                    fitColumns ? -1 : maxWidth, juce::TableHeaderComponent::notSortable);
+    };
+    addColumn(UiConstants::workspaceNoteIoOnsetColumn, onsetColumn, 70, 40, 140);
+    addColumn(UiConstants::workspaceNoteIoDurColumn, durColumn, 70, 40, 140);
+    addColumn(UiConstants::workspaceNoteIoPitchColumn, pitchColumn, 60, 40, 100);
+    addColumn(UiConstants::workspaceNoteIoVelocityColumn, velocityColumn, 60, 40, 100);
+    addColumn(UiConstants::workspaceNoteIoProgramColumn, programColumn, 140, 80, 400);
     if (showChannel) {
         table.getHeader().addColumn(UiConstants::workspaceNoteIoChannelColumn,
                                     channelColumn,
@@ -48,6 +27,8 @@ NoteIoTableView::NoteIoTableView(bool showChannelIn)
                                     100,
                                     juce::TableHeaderComponent::notSortable);
     }
+    if (fitColumns)
+        table.getViewport()->setScrollBarsShown(true, false);
     table.setHeaderHeight(22);
     table.setRowHeight(20);
     addAndMakeVisible(table);
@@ -56,6 +37,8 @@ NoteIoTableView::NoteIoTableView(bool showChannelIn)
 auto NoteIoTableView::setRows(std::vector<NoteIoRow> newRows) -> void {
     rows = std::move(newRows);
     table.updateContent();
+    if (fitColumns)
+        fitColumnsToViewport();
     table.repaint();
 }
 
@@ -72,6 +55,30 @@ auto NoteIoTableView::setProgramColumnAsVoiceId(bool enabled) -> void {
 
 auto NoteIoTableView::resized() -> void {
     table.setBounds(getLocalBounds());
+    if (fitColumns)
+        fitColumnsToViewport();
+}
+
+void NoteIoTableView::fitColumnsToViewport() {
+    auto &header = table.getHeader();
+    const int width = table.getVisibleContentWidth();
+    if (width < 10 || header.getTotalWidth() == width)
+        return;
+
+    const bool compact = width < 230;
+    header.setColumnName(onsetColumn, compact ? "onset" : UiConstants::workspaceNoteIoOnsetColumn);
+    header.setColumnName(durColumn, compact ? "dur" : UiConstants::workspaceNoteIoDurColumn);
+    header.setColumnName(velocityColumn, compact ? "vel" : UiConstants::workspaceNoteIoVelocityColumn);
+
+    const int onset = width * 17 / 100;
+    const int duration = width * 16 / 100;
+    const int pitch = width * 14 / 100;
+    const int velocity = width * 15 / 100;
+    header.setColumnWidth(onsetColumn, onset);
+    header.setColumnWidth(durColumn, duration);
+    header.setColumnWidth(pitchColumn, pitch);
+    header.setColumnWidth(velocityColumn, velocity);
+    header.setColumnWidth(programColumn, width - onset - duration - pitch - velocity);
 }
 
 auto NoteIoTableView::getNumRows() -> int {
@@ -146,5 +153,10 @@ auto NoteIoTableView::paintCell(juce::Graphics &g,
         g.setColour(UiConstants::workspaceWidgetTitleTextColour);
     }
     g.setFont(13.0f);
-    g.drawText(text, 4, 0, width - 8, height, juce::Justification::centredLeft, true);
+    if (fitColumns) {
+        const auto bounds = juce::Rectangle<int>(0, 0, width, height).reduced(2, 0);
+        g.drawFittedText(text, bounds, juce::Justification::centredLeft, 1, 0.65f);
+    } else {
+        g.drawText(text, 4, 0, width - 8, height, juce::Justification::centredLeft, true);
+    }
 }

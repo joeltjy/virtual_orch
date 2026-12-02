@@ -62,7 +62,7 @@ document.addEventListener("DOMContentLoaded", () => {
       numHands: 2,
       runningMode: "VIDEO"
     });
-    enableCameraButton.innerText = "Enable Camera";
+    enableCameraButton.innerText = "Start Camera";
     enableCameraButton.disabled = false;
   };
   const reportModelError = (error) => {
@@ -89,12 +89,24 @@ document.addEventListener("DOMContentLoaded", () => {
     else if (text) console.warn(text);
   };
 
+  const cameraPreference = fetch("camera")
+    .then(response => response.ok ? response.json() : "")
+    .catch(() => "");
+  let rememberedCamera = "";
+  let cameraSelectedByUser = false;
+  cameraSelect.addEventListener("change", () => { cameraSelectedByUser = true; });
+  const devicesWithIds = async () => (await navigator.mediaDevices.enumerateDevices())
+    .filter(({ kind, deviceId }) => kind === "videoinput" && deviceId);
+  const loadPreference = cameraPreference.then(name => { rememberedCamera = typeof name === "string" ? name : ""; });
+
   const refreshCameras = async () => {
     if (!cameraSelect || !navigator.mediaDevices?.enumerateDevices) return;
     try {
-      const devices = (await navigator.mediaDevices.enumerateDevices())
-        .filter(({ kind, deviceId }) => kind === "videoinput" && deviceId);
-      const selected = video.srcObject?.getVideoTracks()[0]?.getSettings().deviceId ?? cameraSelect.value;
+      await loadPreference;
+      const devices = await devicesWithIds();
+      const remembered = devices.find(device => rememberedCamera && device.label === rememberedCamera);
+      const selected = video.srcObject?.getVideoTracks()[0]?.getSettings().deviceId
+        ?? (cameraSelectedByUser ? cameraSelect.value : remembered?.deviceId || "");
       cameraSelect.replaceChildren(new Option("Default camera", ""));
       devices.forEach((device, i) => {
         cameraSelect.add(new Option(device.label || `Camera ${i + 1}`, device.deviceId));
@@ -114,7 +126,7 @@ document.addEventListener("DOMContentLoaded", () => {
     updatePreview();
     window.sharedData.leftSeenMs = window.sharedData.rightSeenMs = -1;
     if (cameraSelect) cameraSelect.disabled = false;
-    enableCameraButton.innerText = "Enable Camera";
+    enableCameraButton.innerText = "Start Camera";
     window.onConductingCameraStopped?.();
   };
 
@@ -132,16 +144,32 @@ document.addEventListener("DOMContentLoaded", () => {
     enableCameraButton.disabled = true;
     if (cameraSelect) cameraSelect.disabled = true;
     try {
-      const selected = cameraSelect?.value;
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: selected ? { deviceId: { exact: selected } } : true,
-      });
+      await loadPreference;
+      const selected = cameraSelect.value;
+      const media = navigator.mediaDevices;
+      const openCamera = id => media.getUserMedia({ video: id ? { deviceId: { exact: id } } : true });
+      let stream = await openCamera(selected);
+      if (!selected && !cameraSelectedByUser && rememberedCamera
+          && stream.getVideoTracks()[0].label !== rememberedCamera && media.enumerateDevices) {
+        const devices = await devicesWithIds().catch(() => []);
+        const remembered = devices.find(device => device.label === rememberedCamera);
+        if (remembered && remembered.deviceId !== stream.getVideoTracks()[0].getSettings().deviceId) {
+          stream.getTracks().forEach(track => track.stop());
+          stream = await openCamera(remembered.deviceId).catch(() => openCamera(""));
+        }
+      }
       video.srcObject = stream;
       video.muted = true;
       await video.play();
       updatePreview();
       lastVideoTime = -1;
-      enableCameraButton.innerText = "Disable Camera";
+      enableCameraButton.innerText = "Stop Camera";
+      const name = stream.getVideoTracks()[0].label;
+      if (name && (!rememberedCamera || cameraSelectedByUser || name === rememberedCamera)) {
+        rememberedCamera = name;
+        fetch("camera", { method: "POST", headers: { "Content-Type": "application/json" },
+                          body: JSON.stringify(name) }).catch(() => {});
+      }
       stream.getVideoTracks()[0].addEventListener("ended", () => {
         if (video.srcObject !== stream) return;
         stopCamera();
@@ -192,7 +220,7 @@ document.addEventListener("DOMContentLoaded", () => {
       window.onConductingHands?.(nowInMs);
     } catch (error) {
       stopCamera();
-      reportCameraStatus("Hand tracking stopped. Enable the camera to retry.");
+      reportCameraStatus("Hand tracking stopped. Start the camera to retry.");
       console.error(error);
     }
   };

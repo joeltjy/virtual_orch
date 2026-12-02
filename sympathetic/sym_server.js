@@ -112,6 +112,7 @@ const sessionPrefix = embeddedSession ? "/" + process.argv[3] : "";
 const targetPort = embeddedSession ? Number(process.argv[4]) : OSC_PORT;
 
 function start() {
+  let cameraName = embeddedSession ? process.argv[6] || "" : "";
   const server = http.createServer((req, res) => {
     let pathname;
     try {
@@ -125,7 +126,30 @@ function start() {
       return;
     }
     pathname = pathname.slice(sessionPrefix.length);
-    if (req.method === "POST" && pathname === "/sym") handleSym(req, res);
+    if (req.method === "GET" && pathname === "/camera" && embeddedSession) {
+      res.writeHead(200, { "Content-Type": TYPES[".json"], "Cache-Control": "no-store" });
+      res.end(JSON.stringify(cameraName));
+    } else if (req.method === "POST" && pathname === "/camera" && embeddedSession) {
+      let body = "";
+      req.on("data", (chunk) => {
+        body += chunk;
+        if (body.length > 2048) req.destroy();
+      });
+      req.on("end", () => {
+        try {
+          const name = JSON.parse(body);
+          if (typeof name !== "string" || !name.trim() || name.includes("\0") || name.length > 256)
+            return res.writeHead(400).end();
+          if (name !== cameraName) {
+            sendOsc("/conducting/camera", [name]);
+            cameraName = name;
+          }
+          res.writeHead(204).end();
+        } catch {
+          res.writeHead(400).end();
+        }
+      });
+    } else if (req.method === "POST" && pathname === "/sym") handleSym(req, res);
     else if (req.method === "GET" && pathname === "/activity") {
       if (!embeddedSession) {
         res.writeHead(204).end();

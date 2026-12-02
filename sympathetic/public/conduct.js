@@ -31,6 +31,24 @@ const instrumentKey = (part) => (part === "Violin 1" || part === "Violin 2" ? "v
 
 let globalX = 50, globalY = 50, gridScale = 1;
 let boxes = []; // [x, y, w, h] in screen pixels
+let palette;
+
+function setTheme(theme) {
+  const root = document.documentElement;
+  root.dataset.theme = theme;
+  const css = getComputedStyle(root);
+  const read = (name) => css.getPropertyValue("--" + name).trim();
+  palette = {
+    page: read("page"),
+    tile: read("tile"),
+    conductor: read("conductor"),
+    level: read("level"),
+    label: read("part-label"),
+    labelOutline: read("label-outline"),
+    activity: read("activity").split(",").map(Number),
+    selection: read("selection"),
+  };
+}
 
 function layout() {
   const header = document.getElementById("header");
@@ -64,6 +82,9 @@ const mirror = { cued: new Set(), selected: null, stopped: false };
 const partLevels = new Map();
 let masterLevel = 1;
 let activityLevels = {};
+let tangiblePart = null;
+let sharedVolume = false;
+let lastPalmInput = null;
 const animatedLevels = texts.map(() => 0);
 let lastVolumeMs = -Infinity;
 let lastEvent = "", lastEventMs = 0, linkOk = true;
@@ -127,6 +148,9 @@ let interpreter;
 // ---- p5 --------------------------------------------------------------------------------------
 function setup() {
   createCanvas(windowWidth, windowHeight);
+  const themeSelect = document.getElementById("themeSelect");
+  setTheme(themeSelect.value);
+  themeSelect.addEventListener("change", () => setTheme(themeSelect.value));
   layout();
   const footerObserver = new ResizeObserver(layout);
   footerObserver.observe(document.getElementById("footer"));
@@ -135,7 +159,17 @@ function setup() {
   const readActivity = async () => {
     try {
       const response = await fetch("activity");
-      if (response.status !== 204) activityLevels = await response.json();
+      if (response.ok && response.status !== 204) {
+        const snapshot = await response.json();
+        activityLevels = snapshot.activity ?? {};
+        if (snapshot.partLevels) {
+          sharedVolume = true;
+          masterLevel = snapshot.masterLevel / 127;
+          for (const [part, level] of Object.entries(snapshot.partLevels))
+            partLevels.set(instrumentKey(part), level / 127);
+          tangiblePart = snapshot.tangiblePart || null;
+        }
+      }
     } catch {
       activityLevels = {};
     }
@@ -191,27 +225,40 @@ window.onConductingHands = (nowMs) => {
   const hands = [handFrame("left", nowMs), handFrame("right", nowMs)];
   const pointer = hands.find(ConductLogic.isPointer);
   const palm = hands.find((h) => h?.gesture === "Open_Palm");
-  const target = pointer && partAt(pointer.x, pointer.y);
-  const gestureHands = target && palm ? hands.filter((hand) => hand !== pointer) : hands;
+  const pointedPart = pointer && partAt(pointer.x, pointer.y);
+  const target = pointedPart || tangiblePart;
+  const gestureHands = pointedPart && palm ? hands.filter((hand) => hand !== pointer) : hands;
   interpreter?.update({ nowMs, hands: gestureHands, conductY: conductingY(gestureHands) });
 
-  if (!palm || (pointer && !target) || hands.some(ConductLogic.closedFist)
-      || nowMs - lastVolumeMs < 65) return;
+  if (!palm || (pointer && !target) || hands.some(ConductLogic.closedFist)) {
+    lastPalmInput = null;
+    return;
+  }
   const level = Math.max(0, Math.min(1, (0.94 - palm.y / windowHeight) / 0.88));
-  const key = target && instrumentKey(target);
+  const key = target ? instrumentKey(target) : null;
+  if ((lastPalmInput && lastPalmInput.key !== key) || (!lastPalmInput && tangiblePart && !pointedPart)) {
+    lastPalmInput = { key, level };
+    return;
+  }
+  if (nowMs - lastVolumeMs < 65) return;
+  if (lastPalmInput && (level === lastPalmInput.level
+      || (level > 0 && level < 1 && Math.abs(level - lastPalmInput.level) < 0.015))) return;
+
+  lastPalmInput = { key, level };
   const previous = target ? partLevels.get(key) ?? 1 : masterLevel;
-  if (level === previous || (level > 0 && level < 1 && Math.abs(level - previous) < 0.015)) return;
+  if (!sharedVolume && Math.round(level * 127) === Math.round(previous * 127)) return;
   lastVolumeMs = nowMs;
   if (target) {
-    partLevels.set(key, level);
+    if (!sharedVolume) partLevels.set(key, level);
     send("partLevel", target, level);
   } else {
-    masterLevel = level;
+    if (!sharedVolume) masterLevel = level;
     send("level", level);
   }
 };
 
 window.onConductingCameraStopped = () => {
+  lastPalmInput = null;
   if (mirror.stopped) onEvent("play");
   if (mirror.selected !== null) onEvent("release");
   interpreter = new ConductLogic.GestureInterpreter(partAt, onEvent);
@@ -219,7 +266,7 @@ window.onConductingCameraStopped = () => {
 
 function draw() {
   const nowMs = performance.now();
-  background(200);
+  background(palette.page);
   const hands = [handFrame("left", nowMs), handFrame("right", nowMs)];
   const pointer = hands.find(ConductLogic.isPointer);
   drawParts(pointer && partAt(pointer.x, pointer.y));
@@ -230,12 +277,13 @@ function draw() {
 function drawParts(pointedPart) {
   noStroke();
   textAlign(CENTER, CENTER);
+  const selectedPart = pointedPart || tangiblePart || mirror.selected;
   for (let i = 0; i < units.length; i++) {
     const [x, y, w, h] = boxes[i];
     const part = texts[i];
-    const selected = mirror.selected === part || pointedPart === part;
+    const selected = selectedPart !== null && instrumentKey(selectedPart) === instrumentKey(part);
     const radius = Math.min(bigRectRad * gridScale, w / 2, h / 2);
-    fill(part === "Conductor" ? 100 : 228);
+    fill(part === "Conductor" ? palette.conductor : palette.tile);
     rect(x, y, w, h, radius);
 
     if (!NO_COUNTERPART.has(part)) {
@@ -244,7 +292,7 @@ function drawParts(pointedPart) {
       drawingContext.beginPath();
       drawingContext.roundRect(x, y, w, h, radius);
       drawingContext.clip();
-      drawingContext.fillStyle = "#ffffff";
+      drawingContext.fillStyle = palette.level;
       drawingContext.fillRect(x, y + h * (1 - level), w, h * level);
       drawingContext.restore();
     }
@@ -254,7 +302,7 @@ function drawParts(pointedPart) {
     const smoothing = 1 - Math.exp(-Math.min(deltaTime, 100) / (target > current ? 20 : 100));
     animatedLevels[i] = current + (target - current) * smoothing;
     if (part !== "Conductor" && animatedLevels[i] > 0.005) {
-      fill(0, 150 * animatedLevels[i]);
+      fill(...palette.activity, 150 * animatedLevels[i]);
       const [row, col, rows, cols] = units[i];
       for (let j = 0; j < rows; ++j)
         for (let k = 0; k < cols; ++k)
@@ -266,9 +314,9 @@ function drawParts(pointedPart) {
     push();
     textFont("Manrope");
     textSize(15 * Math.max(0.7, gridScale));
-    fill(part === "Conductor" ? 255 : 0);
+    fill(part === "Conductor" ? "#eef2f7" : palette.label);
     if (part !== "Conductor") {
-      stroke(255);
+      stroke(palette.labelOutline);
       strokeWeight(2);
       drawingContext.lineJoin = "round";
     }
@@ -277,7 +325,7 @@ function drawParts(pointedPart) {
     if (selected) {
       push();
       noFill();
-      stroke(67, 117, 76);
+      stroke(palette.selection);
       strokeWeight(2);
       rect(x, y, w, h, radius);
       pop();

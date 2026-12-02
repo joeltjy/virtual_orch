@@ -264,6 +264,7 @@ struct State {
     std::atomic<bool> enabled{false};
     std::atomic<bool> outputMuted{false};
     std::atomic<uint32_t> tangibleMask{kTangibleInactive};
+    std::atomic<uint32_t> tangibleSelection{0};
     std::atomic<float> warp{1.0f};
     std::atomic<uint32_t> cuedMask{0};
     std::atomic<int32_t> selectedPart{-1};
@@ -272,7 +273,6 @@ struct State {
 
     std::atomic<int> masterLevel{127};
     std::array<std::atomic<int>, 20> partLevels{};
-    std::array<std::atomic<int>, 20> markerLevels{};
     std::atomic<uint32_t> tremoloParts{0};
     std::atomic<uint32_t> staccatoParts{0};
     std::atomic<uint32_t> accentParts{0};
@@ -292,16 +292,20 @@ struct State {
     State() {
         for (auto &level: partLevels)
             level.store(127);
-        for (auto &level: markerLevels)
-            level.store(127);
+    }
+
+    auto setPartLevel(uint32_t mask, int level) -> void {
+        for (size_t id = 0; id < partLevels.size(); ++id)
+            if (inMask(mask, static_cast<int32_t>(id)))
+                partLevels[id].store(std::clamp(level, 0, 127));
+    }
+
+    [[nodiscard]] auto partLevel(int id) const -> int {
+        return partLevels[static_cast<size_t>(id)].load();
     }
 
     [[nodiscard]] auto levelFor(int id) const -> int {
-        const int master = masterLevel.load();
-        const int part = partLevels[static_cast<size_t>(id)].load();
-        const int marker = inMask(tangibleMask.load() & ~kTangibleInactive, id)
-                           ? markerLevels[static_cast<size_t>(id)].load() : 127;
-        return (master * part * marker + 8064) / 16129;
+        return (masterLevel.load() * partLevel(id) + 63) / 127;
     }
 
     std::mutex beatLock;

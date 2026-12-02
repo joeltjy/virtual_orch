@@ -38,6 +38,7 @@ OSCController::OSCController(const uint32_t &port) {
 OSCController::OSCController(juce::DatagramSocket &gestureSocket) {
     for (const auto *address: kSymAddresses)
         addListener(this, address);
+    addListener(this, "/conducting/camera");
     connectToSocket(gestureSocket);
 }
 
@@ -46,6 +47,11 @@ OSCController::~OSCController() {
 }
 
 void OSCController::oscMessageReceived(const OSCMessage &message) {
+    if (message.getAddressPattern().matches("/conducting/camera")) {
+        if (onConductingCameraUsed && message.size() == 1 && message[0].isString())
+            onConductingCameraUsed(message[0].getString());
+        return;
+    }
     if (message.getAddressPattern().toString().startsWith("/sym/")) {
         if (onSympatheticGesture)
             onSympatheticGesture();
@@ -95,12 +101,8 @@ auto OSCController::handleSympathetic(const juce::OSCMessage &message) -> void {
         if (master) {
             sym.masterLevel.store(level);
         } else if (message[0].isString()) {
-            if (const auto part = Sympathetic::partIndex(message[0].getString().toStdString())) {
-                const auto mask = Sympathetic::kParts[static_cast<size_t>(*part)].localIds;
-                for (size_t i = 0; i < sym.partLevels.size(); ++i)
-                    if (Sympathetic::inMask(mask, static_cast<int>(i)))
-                        sym.partLevels[i].store(level);
-            }
+            if (const auto part = Sympathetic::partIndex(message[0].getString().toStdString()))
+                sym.setPartLevel(Sympathetic::kParts[static_cast<size_t>(*part)].localIds, level);
         }
         return;
     }

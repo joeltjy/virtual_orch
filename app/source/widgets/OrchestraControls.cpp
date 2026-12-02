@@ -168,11 +168,19 @@ private:
         controller = std::make_unique<OSCController>(*socket);
         controller->onSympatheticGesture = [this] { receivedGesture = true; };
 
+        auto settings = session.presetStore.settings.getOrCreateChildWithName("conducting", nullptr);
+        const auto savedCamera = settings.getProperty("cameraName", "").toString();
+        controller->onConductingCameraUsed = [this, settings](const String &name) mutable {
+            if (name.isNotEmpty() && settings.getProperty("cameraName").toString() != name) {
+                settings.setProperty("cameraName", name, nullptr);
+                session.presetStore.saveSettings();
+            }
+        };
         token = juce::Uuid().toString();
         const auto script = resourceDirectory().getChildFile("sym_server.js");
         if (! script.existsAsFile()
             || ! relay.start({node, script.getFullPathName(), "--embedded", token,
-                              String(socket->getBoundPort()), ready.getFullPathName()}, 0)) {
+                              String(socket->getBoundPort()), ready.getFullPathName(), savedCamera}, 0)) {
             stop();
             status.setText("Could not start the Conducting relay.", juce::dontSendNotification);
             return;
@@ -229,7 +237,21 @@ private:
         for (size_t i = 0; i < levels.size(); ++i)
             if (levels[i] > 0)
                 parts->setProperty(names[i], levels[i]);
-        const auto snapshot = juce::JSON::toString(juce::var(parts.get()), true);
+        auto state = std::make_unique<juce::DynamicObject>();
+        state->setProperty("activity", juce::var(parts.get()));
+        state->setProperty("masterLevel", gestures.masterLevel.load());
+        auto partLevels = std::make_unique<juce::DynamicObject>();
+        String tangiblePart;
+        const auto selection = gestures.tangibleSelection.load();
+        for (const auto &part: Sympathetic::kParts) {
+            const String name(part.name.data());
+            partLevels->setProperty(name, gestures.partLevel(std::countr_zero(part.localIds)));
+            if (tangiblePart.isEmpty() && (selection & part.localIds) != 0)
+                tangiblePart = name;
+        }
+        state->setProperty("partLevels", juce::var(partLevels.release()));
+        state->setProperty("tangiblePart", tangiblePart);
+        const auto snapshot = juce::JSON::toString(juce::var(state.release()), true);
         if (snapshot != lastActivity && activityFile.replaceWithText(snapshot))
             lastActivity = snapshot;
     }
@@ -370,15 +392,14 @@ public:
         gestures.tremoloParts.store(0);
         gestures.staccatoParts.store(0);
         gestures.accentParts.store(0);
-        for (auto &level: gestures.markerLevels)
-            level.store(127);
+        gestures.tangibleSelection.store(0);
         visiblePresets = 0;
         motion.fill({});
         finish(tracking);
         frameFile.deleteFile();
         frameFile.withFileExtension(".tmp").deleteFile();
         preview.setImage({});
-        cameraButton.setButtonText("Start");
+        cameraButton.setButtonText("Start Camera");
         cameraButton.setTitle("Start camera");
         camera.setEnabled(true);
         showMarkers({});
@@ -393,11 +414,20 @@ public:
     void resized() override {
         auto area = getLocalBounds().reduced(7);
         constexpr int gap = 5;
+        const int bodyWidth = juce::jmax(0, area.getWidth() - gap);
+        const int preferredWidth = markerListWidth(area.getHeight() - trackingHeadingHeight);
+        const int statusWidth = juce::jmin(preferredWidth, bodyWidth * 9 / 20);
+        auto details = area.removeFromRight(statusWidth);
+        area.removeFromRight(gap);
+        listHeading.setBounds(details.removeFromTop(trackingHeadingHeight));
+        markerViewport.setBounds(details);
+        resizeMarkerList();
+
         auto toolbar = area.removeFromTop(25);
         const int usable = juce::jmax(0, toolbar.getWidth() - 3 * gap);
-        const int startWidth = juce::jmin(52, usable / 6);
-        const int printWidth = juce::jmin(112, usable / 3);
-        const int mappingWidth = juce::jmin(118, usable / 3);
+        const int startWidth = juce::jmin(100, usable * 2 / 5);
+        const int printWidth = juce::jmin(112, usable / 5);
+        const int mappingWidth = juce::jmin(118, usable / 5);
         const auto take = [&](int width) {
             auto bounds = toolbar.removeFromLeft(width);
             toolbar.removeFromLeft(gap);
@@ -412,19 +442,15 @@ public:
         printButton.setButtonText(printWidth >= 91 ? "Print Markers" : "Print");
 
         area.removeFromTop(gap);
-        const int bodyWidth = juce::jmax(0, area.getWidth() - gap);
-        const int statusWidth = juce::jmax(bodyWidth * 2 / 5, juce::jmin(150, bodyWidth / 2));
-        auto details = area.removeFromRight(statusWidth);
-        area.removeFromRight(gap);
-        listHeading.setBounds(details.removeFromTop(20));
-        status.setBounds(area.removeFromTop(status.getText().isEmpty() ? 0 : 20));
-        markerViewport.setBounds(details);
-        resizeMarkerList();
+        status.setBounds(area.removeFromTop(status.getText().isEmpty() ? 0 : trackingHeadingHeight));
         preview.setBounds(area);
     }
 
 private:
     static constexpr int refreshCameraId = 10000;
+    static constexpr int trackingHeadingHeight = 20;
+    static constexpr int groupHeadingHeight = 14;
+    static constexpr int minMarkerRowHeight = 13;
     static constexpr std::array<int, 5> groupStarts{0, 4, 8, 12, static_cast<int>(Sympathetic::kMarkerParts.size())};
     static constexpr std::array<const char *, 4> groupNames{"Strings", "Woodwinds", "Brass", "Other"};
 
@@ -440,6 +466,20 @@ private:
         String name;
         juce::Colour colour;
         MarkerDetails details;
+        static constexpr int padding = 4;
+        static constexpr float maxFontHeight = 12.0f;
+
+        static int idWidth(const juce::Font &font) {
+            return font.getStringWidth(String(Sympathetic::kMarkerParts.size())) + 5;
+        }
+
+        static int angleWidth(const juce::Font &font) {
+            return font.getStringWidth(String("359") + String::charToString(0x00b0)) + 6;
+        }
+
+        static int volumeWidth(const juce::Font &font) {
+            return font.getStringWidth("100%") + 8;
+        }
 
         void paint(juce::Graphics &g) override {
             auto bounds = getLocalBounds();
@@ -449,15 +489,15 @@ private:
                 g.setColour(tint.withAlpha(0.15f));
                 g.fillRoundedRectangle(bounds.reduced(1, 1).toFloat(), 4.0f);
             }
-            bounds.reduce(4, 0);
-            const float fontHeight = juce::jlimit(9.0f, 12.0f, static_cast<float>(bounds.getHeight() - 3));
+            bounds.reduce(padding, 0);
+            const float fontHeight = juce::jlimit(9.0f, maxFontHeight, static_cast<float>(bounds.getHeight() - 3));
             const juce::Font font(fontHeight);
             g.setFont(font);
             g.setColour(text.withAlpha(details.active ? 0.72f : 0.45f));
-            g.drawText(String(id), bounds.removeFromLeft(17), juce::Justification::centredLeft);
+            g.drawText(String(id), bounds.removeFromLeft(idWidth(font)), juce::Justification::centredLeft);
             if (details.active) {
-                auto volume = bounds.removeFromRight(juce::jmin(43, bounds.getWidth() / 3)).reduced(2, 0);
-                auto angle = bounds.removeFromRight(juce::jmin(35, bounds.getWidth() / 3));
+                auto volume = bounds.removeFromRight(juce::jmin(volumeWidth(font), bounds.getWidth() / 3)).reduced(2, 0);
+                auto angle = bounds.removeFromRight(juce::jmin(angleWidth(font), bounds.getWidth() / 3));
                 g.setColour(text);
                 g.drawFittedText(String(details.angle) + String::charToString(0x00b0), angle,
                                  juce::Justification::centredRight, 1, 0.75f);
@@ -565,7 +605,9 @@ private:
 
     void updateCameras() {
         const auto result = juce::JSON::parse(deviceResult);
-        const auto previous = cameraIds[selectedCamera - 1];
+        auto previous = cameraIds[selectedCamera - 1];
+        if (previous.isEmpty())
+            previous = session.presetStore.settings.getChildWithName("tangible").getProperty("cameraId", "").toString();
         camera.clear(juce::dontSendNotification);
         cameraIds.clear();
         const auto devices = result.getProperty("devices", {});
@@ -600,7 +642,7 @@ private:
         lastFrame = lastPreviewFrame = 0;
         cameraWaiting = true;
         lastFrameTime = juce::Time::getMillisecondCounter();
-        cameraButton.setButtonText("Stop");
+        cameraButton.setButtonText("Stop Camera");
         cameraButton.setTitle("Stop camera");
         camera.setEnabled(false);
         setStatus({});
@@ -656,18 +698,35 @@ private:
 
     using MarkerSnapshot = std::array<MarkerDetails, Sympathetic::kMarkerParts.size()>;
 
+    int markerListWidth(int availableHeight) const {
+        const juce::Font font(MarkerRow::maxFontHeight);
+        int nameWidth = 0;
+        for (const auto &row : markerRows)
+            nameWidth = juce::jmax(nameWidth, font.getStringWidth(row.name));
+
+        const int rowWidth = 2 * MarkerRow::padding + MarkerRow::idWidth(font)
+                           + nameWidth + MarkerRow::angleWidth(font) + MarkerRow::volumeWidth(font);
+        const auto headingFont = listHeading.getFont();
+        const int maxMarkers = static_cast<int>(markerRows.size()) + MoodPresets::kCount + 1;
+        const int headingWidth = juce::jmax(headingFont.getStringWidth("Tracking  ·  " + String(maxMarkers) + " markers"),
+                                           headingFont.getStringWidth("Camera off  ·  0 markers")) + 10;
+        const int minHeight = static_cast<int>(groupHeadings.size()) * groupHeadingHeight
+                            + static_cast<int>(markerRows.size()) * minMarkerRowHeight;
+        const int scrollbar = availableHeight < minHeight ? markerViewport.getScrollBarThickness() : 0;
+        return juce::jmax(rowWidth + scrollbar, headingWidth);
+    }
+
     void resizeMarkerList() {
-        constexpr int headingHeight = 14;
-        const int headingsHeight = headingHeight * static_cast<int>(groupHeadings.size());
+        const int headingsHeight = groupHeadingHeight * static_cast<int>(groupHeadings.size());
         const int rowCount = static_cast<int>(markerRows.size());
-        const int rowHeight = juce::jlimit(13, 19, (markerViewport.getHeight() - headingsHeight) / rowCount);
+        const int rowHeight = juce::jlimit(minMarkerRowHeight, 19, (markerViewport.getHeight() - headingsHeight) / rowCount);
         const int height = headingsHeight + rowHeight * rowCount;
         const int scrollbar = height > markerViewport.getHeight() ? markerViewport.getScrollBarThickness() : 0;
         markerList.setSize(juce::jmax(0, markerViewport.getWidth() - scrollbar), height);
 
         auto bounds = markerList.getLocalBounds();
         for (size_t group = 0; group < groupHeadings.size(); ++group) {
-            groupHeadings[group].setBounds(bounds.removeFromTop(headingHeight));
+            groupHeadings[group].setBounds(bounds.removeFromTop(groupHeadingHeight));
             for (int i = groupStarts[group]; i < groupStarts[group + 1]; ++i)
                 markerRows[static_cast<size_t>(i)].setBounds(bounds.removeFromTop(rowHeight));
         }
@@ -708,6 +767,7 @@ private:
             if (lastFrame != 0 && now - lastFrameTime > 750 && ! cameraWaiting) {
                 cameraWaiting = true;
                 Sympathetic::state().tangibleMask.store(0);
+                Sympathetic::state().tangibleSelection.store(0);
                 visiblePresets = 0;
                 motion.fill({});
                 showMarkers({});
@@ -719,6 +779,14 @@ private:
             return;
         }
 
+        if (lastFrame == 0) {
+            auto settings = session.presetStore.settings.getOrCreateChildWithName("tangible", nullptr);
+            const auto cameraId = cameraIds[selectedCamera - 1];
+            if (cameraId.isNotEmpty() && settings.getProperty("cameraId").toString() != cameraId) {
+                settings.setProperty("cameraId", cameraId, nullptr);
+                session.presetStore.saveSettings();
+            }
+        }
         if (cameraWaiting) {
             cameraWaiting = false;
             setStatus({});
@@ -748,6 +816,9 @@ private:
 
         auto &gestures = Sympathetic::state();
         uint32_t tremolo = 0, staccato = 0, accent = 0;
+        uint32_t selection = 0;
+        int selectionPriority = 0;
+        const auto previousSelection = gestures.tangibleSelection.load();
         MarkerSnapshot markerDetails;
         const auto handStatus = frame.getProperty("hand_status", {}).toString();
 
@@ -760,6 +831,13 @@ private:
                 const auto &part = Sympathetic::kMarkerParts[static_cast<size_t>(id - 1)];
                 const int angle = marker.getProperty("angle", 0);
                 const auto hand = marker.getProperty("hand", {}).toString();
+                const int priority = hand.contains("Holding") ? 2 : hand.contains("Pointing") ? 1 : 0;
+                if (priority > 0 && (priority > selectionPriority
+                    || (priority == selectionPriority && previousSelection == part.localIds))) {
+                    selection = part.localIds;
+                    selectionPriority = priority;
+                }
+                const int localId = std::countr_zero(part.localIds);
                 auto &previous = motion[static_cast<size_t>(id - 1)];
                 const int sample = marker.getProperty("sample", 0);
                 if (sample > previous.sample) {
@@ -768,14 +846,23 @@ private:
                     const auto aspect = static_cast<float>(marker.getProperty("aspect", 1.0));
                     const bool frontFacing = aspect >= 0.85f;
                     const bool continuous = previous.sample != 0 && now - previous.time < 280;
-                    if (turn && continuous && frontFacing && previous.wasTurning) {
+                    const auto y = static_cast<float>(marker.getProperty("y", 0.0));
+                    if (continuous && turn && frontFacing && previous.wasTurning) {
                         const int change = (angle - previous.angle + 540) % 360 - 180;
-                        previous.level = juce::jlimit(0.0f, 1.0f, previous.level + change / 270.0f);
+                        if (std::abs(change) >= 3) {
+                            const auto level = gestures.partLevel(localId) + juce::roundToInt(change * 127.0f / 270.0f);
+                            gestures.setPartLevel(part.localIds, level);
+                            previous.angle = angle;
+                        }
+                    } else {
+                        previous.angle = angle;
                     }
-                    if (! turn) {
-                        const auto y = static_cast<float>(marker.getProperty("y", 0.0));
+                    if (! continuous || turn || previous.wasTurning != (turn && frontFacing)) {
+                        previous.volumeY = y;
+                    } else if (std::abs(y - previous.volumeY) >= 0.015f) {
                         const float target = juce::jlimit(0.0f, 1.0f, (0.94f - y) / 0.88f);
-                        previous.level = continuous ? previous.level + 0.4f * (target - previous.level) : target;
+                        gestures.setPartLevel(part.localIds, juce::roundToInt(target * 127.0f));
+                        previous.volumeY = y;
                     }
                     if (previous.sample == 0 || now - previous.time >= 350) {
                         previous.referenceSize = 0.0f;
@@ -787,7 +874,6 @@ private:
                                      && size > previous.referenceSize * (previous.close ? 1.16f : 1.25f);
                     previous.sample = sample;
                     previous.time = now;
-                    previous.angle = angle;
                     previous.wasTurning = turn && frontFacing;
                 }
                 const auto reversals = marker.getProperty("reversals", {});
@@ -801,10 +887,6 @@ private:
                         previous.lastReversalFrame = eventFrame;
                     }
                 }
-                const int level = juce::roundToInt(previous.level * 127.0f);
-                for (size_t i = 0; i < gestures.markerLevels.size(); ++i)
-                    if (Sympathetic::inMask(part.localIds, static_cast<int>(i)))
-                        gestures.markerLevels[i].store(level);
                 previous.shake.update(now);
                 const bool shaking = previous.shake.tremolo(now);
                 const bool shortNotes = previous.shake.shortNotes(now);
@@ -820,7 +902,7 @@ private:
                 if (previous.close) effects.add("Accent");
                 if (hand.isNotEmpty()) effects.add(hand);
                 markerDetails[static_cast<size_t>(id - 1)] =
-                    {true, angle, previous.level, effects.joinIntoString("  ·  ")};
+                    {true, angle, gestures.levelFor(localId) / 127.0f, effects.joinIntoString("  ·  ")};
             }
         }
         for (size_t i = 0; i < motion.size(); ++i)
@@ -831,6 +913,7 @@ private:
         gestures.staccatoParts.store(staccato);
         gestures.accentParts.store(accent);
         gestures.tangibleMask.store(mask);
+        gestures.tangibleSelection.store(selection);
         showMarkers(markerDetails, handStatus, ids.isArray() ? ids.size() : 0);
 
         const int previewFrame = frame.getProperty("preview_frame", 0);
@@ -884,12 +967,12 @@ private:
         Sympathetic::MarkerShake shake;
         uint32_t time = 0;
         int angle = 0, sample = 0, lastReversalFrame = 0;
-        float level = 1.0f, referenceSize = 0.0f;
+        float volumeY = 0.0f, referenceSize = 0.0f;
         bool wasTurning = false, close = false;
     };
     std::array<MarkerMotion, Sympathetic::kMarkerParts.size()> motion{};
     juce::ComboBox camera, volumeMode;
-    juce::TextButton cameraButton{"Start"}, printButton{"Print Markers"};
+    juce::TextButton cameraButton{"Start Camera"}, printButton{"Print Markers"};
     String printSize{"25"};
     int printPaper = 1, selectedCamera = 0;
     juce::StringArray cameraIds;

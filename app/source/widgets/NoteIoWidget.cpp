@@ -26,7 +26,7 @@ NoteIoWidget::NoteIoWidget(AppSession &sessionIn,
                            bool showChannelColumn)
     : WorkspaceWidget(std::move(titleText), std::move(typeId)),
       session(sessionIn),
-      table(showChannelColumn),
+      table(showChannelColumn, getWidgetType() == UiConstants::workspaceWidgetTypeOrchestrationOutputVisualizer),
       pianoRoll(sessionIn.clock) {
     getContentComponent().addAndMakeVisible(table);
     getContentComponent().addAndMakeVisible(pianoRoll);

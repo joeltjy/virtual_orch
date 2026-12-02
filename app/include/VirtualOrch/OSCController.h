@@ -22,6 +22,7 @@ public:
 
     /** Receives notifications for Sympathetic Orchestra gesture messages. */
     std::function<void()> onSympatheticGesture;
+    std::function<void(const juce::String &)> onConductingCameraUsed;
 
 private:
     auto handleSympathetic(const juce::OSCMessage &message) -> void;

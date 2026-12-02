@@ -78,7 +78,6 @@ TEST(OutputPlayback, MarkerGesturesModulateLevelShortenNotesAndAccentAttacks) {
             auto &state = Sympathetic::state();
             state.masterLevel = 127;
             state.partLevels[7] = 127;
-            state.markerLevels[7] = 127;
             state.tremoloParts = 0;
             state.staccatoParts = 0;
             state.accentParts = 0;
@@ -88,8 +87,8 @@ TEST(OutputPlayback, MarkerGesturesModulateLevelShortenNotesAndAccentAttacks) {
     } restore;
     AppTime::setSimulatedMs(1000);
     gestures.masterLevel = 100;
-    gestures.partLevels[7] = 80;
-    gestures.markerLevels[7] = 64;
+    gestures.setPartLevel(Sympathetic::bit(7), 80);
+    gestures.setPartLevel(Sympathetic::bit(7), 64);
     gestures.tangibleMask = Sympathetic::bit(7);
     gestures.staccatoParts = Sympathetic::bit(7);
     gestures.accentParts = Sympathetic::bit(7);
@@ -114,14 +113,14 @@ TEST(OutputPlayback, MarkerGesturesModulateLevelShortenNotesAndAccentAttacks) {
     });
     playback.stepOnce();
     EXPECT_EQ(recording.noteOns, 1);
-    EXPECT_EQ(recording.levels[5], 32);
+    EXPECT_EQ(recording.levels[5], 50);
     EXPECT_EQ(recording.levels[6], 100);
     EXPECT_FLOAT_EQ(recording.velocity, 125.0f / 127.0f);
 
     gestures.tremoloParts = Sympathetic::bit(7);
     AppTime::setSimulatedMs(1040);
     playback.stepOnce();
-    EXPECT_EQ(recording.levels[5], 19);
+    EXPECT_EQ(recording.levels[5], 30);
     EXPECT_EQ(recording.levels[6], 100);
 
     clock.setTime(19);
@@ -133,7 +132,7 @@ TEST(OutputPlayback, MarkerGesturesModulateLevelShortenNotesAndAccentAttacks) {
 
     gestures.tangibleMask = Sympathetic::kTangibleInactive;
     playback.stepOnce();
-    EXPECT_EQ(recording.levels[5], 63);
+    EXPECT_EQ(recording.levels[5], 50);
 }
 
 TEST(OutputPlayback, ConductingStopMutesWithoutClearingFutureNotesOrEnablingCues) {

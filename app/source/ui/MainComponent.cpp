@@ -308,56 +308,44 @@ MainComponent::MainComponent(AppSession &sessionIn) : session(sessionIn) {
     midiInputList.setTitle(midiInputListLabel.getText().trim().trimCharactersAtEnd(":"));
 
     addAndMakeVisible(midiInputList);
-    midiInputList.setTextWhenNoChoicesAvailable("No MIDI Inputs Enabled");
+    midiInputList.setTextWhenNothingSelected("Select MIDI Input");
 
-    midiInputList.addItemList(midiInputNames, 1);
-    // Last entry: the scripted input (a MIDI file played as if it were this keyboard).
-    midiInputList.addItem(ScriptedInputPlayer::kScriptedInputName, midiInputNames.size() + 1);
     midiInputList.onChange = [this] {
         const int index = midiInputList.getSelectedItemIndex();
         if (index < 0)
             return;
+        const int scriptedIndex = primaryMidiInputs.size();
+        if (index == scriptedIndex + 1) {
+            primaryMidiInputs = juce::MidiInput::getAvailableDevices();
+            const int selection = populatePrimaryMidiInputs(session.selectedMidiInputIdentifier);
+            midiInputList.setSelectedId(selection, juce::dontSendNotification);
+            return;
+        }
+
         auto inputSettings = session.presetStore.settings.getOrCreateChildWithName("input", nullptr);
-        if (index == midiInputs.size()) {
+        if (index == scriptedIndex) {
             selectScriptedInput();
             inputSettings.setProperty("identifier", ScriptedInputPlayer::kScriptedInputIdentifier, nullptr);
-        } else {
+        } else if (juce::isPositiveAndBelow(index, primaryMidiInputs.size())) {
             if (session.isScriptedInputSelected()) {
                 session.scriptedInput.stop();
                 session.selectedMidiInputIdentifier = {};
             }
-            setMidiInput(index, 0);
-            DBG("Saving input: " + midiInputs[index].identifier);
-            inputSettings.setProperty("identifier", midiInputs[index].identifier, nullptr);
+            const auto &input = primaryMidiInputs.getReference(index);
+            setMidiInput(input, 0);
+            DBG("Saving input: " + input.identifier);
+            inputSettings.setProperty("identifier", input.identifier, nullptr);
         }
         refreshScriptedInputControls();
         resized();
     };
-    juce::String savedInput = session.presetStore.settings.getOrCreateChildWithName("input", nullptr).getProperty("identifier", "");
-    if (savedInput == ScriptedInputPlayer::kScriptedInputIdentifier) {
-        midiInputList.setSelectedItemIndex(midiInputs.size(), juce::sendNotificationSync);
-    } else if (savedInput.isNotEmpty()) {
-        DBG("Saved Input: " + savedInput);
-        // Find the index of the saved input
-        int index = -1;
-        for (int i = 0; i < midiInputs.size(); i++) {
-            if (midiInputs[i].identifier == savedInput) {
-                index = i;
-                break;
-            }
-        }
-        // If the saved input is found, set it
-        if (index != -1) {
-            DBG("Set to saved input.");
-            midiInputList.setSelectedItemIndex(index);
-        } else {
-            DBG("Saved input not found, setting to first input.");
-            midiInputList.setSelectedItemIndex(0);
-        }
-    } else {
-        DBG("No saved input, setting to first input.");
-        midiInputList.setSelectedItemIndex(0);
-    }
+
+    primaryMidiInputs = midiInputs;
+    const auto savedInput = session.presetStore.settings.getOrCreateChildWithName("input", nullptr)
+                                .getProperty("identifier", "").toString();
+    const int initialInputId = juce::jmax(1, populatePrimaryMidiInputs(savedInput));
+    midiInputList.setSelectedId(initialInputId, savedInput == ScriptedInputPlayer::kScriptedInputIdentifier
+                                                   ? juce::sendNotificationSync : juce::sendNotificationAsync);
 
     setUpScriptedInputControls();
 
@@ -385,7 +373,7 @@ MainComponent::MainComponent(AppSession &sessionIn) : session(sessionIn) {
         const int deviceIndex = id - 2;
         if (! juce::isPositiveAndBelow(deviceIndex, midiInputs.size()))
             return;
-        setMidiInput(deviceIndex, 3);
+        setMidiInput(midiInputs.getReference(deviceIndex), 3);
         additionalSettings.setProperty("identifier", midiInputs[deviceIndex].identifier, nullptr);
     };
     {
@@ -425,7 +413,7 @@ MainComponent::MainComponent(AppSession &sessionIn) : session(sessionIn) {
         const int deviceIndex = id - 2;
         if (! juce::isPositiveAndBelow(deviceIndex, midiInputs.size()))
             return;
-        setMidiInput(deviceIndex, 2);
+        setMidiInput(midiInputs.getReference(deviceIndex), 2);
         DBG("Saving pedal input: " + midiInputs[deviceIndex].identifier);
         pedalSettings.setProperty("identifier", midiInputs[deviceIndex].identifier, nullptr);
     };
@@ -470,7 +458,7 @@ MainComponent::MainComponent(AppSession &sessionIn) : session(sessionIn) {
         const int deviceIndex = id - 2;
         if (! juce::isPositiveAndBelow(deviceIndex, midiInputs.size()))
             return;
-        setMidiInput(deviceIndex, 1);
+        setMidiInput(midiInputs.getReference(deviceIndex), 1);
         DBG("Saving launchpad input: " + midiInputs[deviceIndex].identifier);
         launchpadSettings.setProperty("identifier", midiInputs[deviceIndex].identifier, nullptr);
     };
@@ -1045,8 +1033,8 @@ MainComponent::~MainComponent() {
     session.scriptedInput.onFinished = nullptr;
     session.scriptedInput.stop();
     session.presetStore.saveSettings();
-    deviceManager.removeMidiInputDeviceCallback(
-        juce::MidiInput::getAvailableDevices()[midiInputList.getSelectedItemIndex()].identifier, &session.midiInputProcess);
+    if (session.selectedMidiInputIdentifier.isNotEmpty() && ! session.isScriptedInputSelected())
+        deviceManager.removeMidiInputDeviceCallback(session.selectedMidiInputIdentifier, &session.midiInputProcess);
     generationStatusProgressBar->setLookAndFeel(nullptr);
     delete presetSaveDialog;
     delete modelConfigurationWindow;
@@ -2126,12 +2114,23 @@ void MainComponent::handleMidiDeviceListChange() {
     presentMidiInputIds = now;
 }
 
-void MainComponent::setMidiInput(int index, int idx) {
-    auto list = juce::MidiInput::getAvailableDevices();
-    if (! juce::isPositiveAndBelow(index, list.size()))
-        return;
+int MainComponent::populatePrimaryMidiInputs(const juce::String &selectedIdentifier) {
+    midiInputList.clear(juce::dontSendNotification);
+    int selection = 0;
+    for (int i = 0; i < primaryMidiInputs.size(); ++i) {
+        const auto &input = primaryMidiInputs.getReference(i);
+        midiInputList.addItem(input.name, i + 1);
+        if (input.identifier == selectedIdentifier)
+            selection = i + 1;
+    }
+    const int scriptedId = primaryMidiInputs.size() + 1;
+    midiInputList.addItem(ScriptedInputPlayer::kScriptedInputName, scriptedId);
+    midiInputList.addSeparator();
+    midiInputList.addItem("Refresh MIDI Inputs", scriptedId + 1);
+    return selectedIdentifier == ScriptedInputPlayer::kScriptedInputIdentifier ? scriptedId : selection;
+}
 
-    auto newInput = list[index];
+void MainComponent::setMidiInput(const juce::MidiDeviceInfo &newInput, int idx) {
     juce::String *selectedForRole = nullptr;
     if (idx == 0)
         selectedForRole = &session.selectedMidiInputIdentifier;

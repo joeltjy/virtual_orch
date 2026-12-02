@@ -58,7 +58,7 @@ private:
 
     void stop();
 
-    juce::Array<juce::MidiDeviceInfo> midiInputs, hardwareMidiOutputs;
+    juce::Array<juce::MidiDeviceInfo> midiInputs, primaryMidiInputs, hardwareMidiOutputs;
 
     void updateOutputProcessor();
 
@@ -70,7 +70,8 @@ private:
      * idx: 0 = play keyboard, 1 = Launchpad, 2 = pedal keyboard (CC64 pause),
      * 3 = additional piano (played like the play keyboard).
      */
-    void setMidiInput(int index, int idx);
+    void setMidiInput(const juce::MidiDeviceInfo &input, int idx);
+    int populatePrimaryMidiInputs(const juce::String &selectedIdentifier);
 
     /** Clear Pedal MIDI device; CC64 pause then comes from the pianos. */
     void clearPedalMidiInput();

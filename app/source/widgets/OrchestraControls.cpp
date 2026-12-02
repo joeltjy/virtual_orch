@@ -308,16 +308,16 @@ public:
         status.setText("Start the camera to enable marker control.", juce::dontSendNotification);
         prepareStatus(listHeading);
         listHeading.setFont(listHeading.getFont().boldened());
-        listContent.addAndMakeVisible(listHeading);
+        markerList.addAndMakeVisible(listHeading);
         for (auto &row : markerRows) {
             for (auto &field : row) {
                 prepareStatus(field);
-                listContent.addAndMakeVisible(field);
+                field.setBorderSize(juce::BorderSize<int>(0, 2, 0, 2));
+                field.setMinimumHorizontalScale(0.85f);
+                markerList.addAndMakeVisible(field);
             }
         }
-        markerList.setViewedComponent(&listContent, false);
         showMarkers({});
-        markerList.setScrollBarsShown(true, false);
 
         for (auto *component: std::initializer_list<juce::Component *>{
                  &preview, &cameraLabel, &camera, &refreshCameras, &cameraButton, &paper, &markerSize, &sizeLabel,
@@ -399,9 +399,9 @@ public:
         volumeMode.setBounds(take(116));
 
         area.removeFromTop(gap);
-        auto details = area.removeFromRight(juce::jmin(228, area.getWidth() * 2 / 5));
+        auto details = area.removeFromRight(juce::jmin(362, area.getWidth() * 2 / 5));
         area.removeFromRight(gap);
-        status.setBounds(details.removeFromTop(46));
+        status.setBounds(details.removeFromTop(26));
         markerList.setBounds(details);
         resizeMarkerList();
         preview.setBounds(area);
@@ -547,17 +547,20 @@ private:
     using MarkerDetails = std::array<std::array<String, 3>, Sympathetic::kMarkerParts.size()>;
 
     void resizeMarkerList() {
-        const int width = juce::jmax(0, markerList.getWidth() - markerList.getScrollBarThickness());
-        int y = 26;
-        listHeading.setBounds(0, 0, width, y);
+        auto bounds = markerList.getLocalBounds();
+        listHeading.setBounds(bounds.removeFromTop(20));
+        const int count = static_cast<int>(markerRows.size());
+        const int rowHeight = juce::jmin(20, bounds.getHeight() / count);
+        const float fontHeight = static_cast<float>(juce::jmax(1, rowHeight - 2));
         for (auto &row : markerRows) {
-            for (auto &field : row) {
-                field.setBounds(0, y, width, 20);
-                y += 20;
-            }
-            y += 4;
+            auto line = bounds.removeFromTop(rowHeight);
+            const int width = line.getWidth();
+            row[0].setBounds(line.removeFromLeft(width * 41 / 100));
+            row[1].setBounds(line.removeFromLeft(width * 23 / 100));
+            row[2].setBounds(line);
+            for (auto &field : row)
+                field.setFont(field.getFont().withHeight(juce::jmin(14.0f, fontHeight)));
         }
-        listContent.setSize(width, y);
     }
 
     void showMarkers(const MarkerDetails &details, const String &handStatus = {}) {
@@ -569,10 +572,14 @@ private:
             row[0].setAlpha(live ? 1.0f : 0.65f);
             row[0].setText(String(static_cast<int>(i + 1)) + "   " + Sympathetic::kMarkerParts[i].name.data(),
                            juce::dontSendNotification);
-            for (size_t j = 0; j < details[i].size(); ++j) {
-                row[j + 1].setText(details[i][j], juce::dontSendNotification);
-                row[j + 1].setTooltip(details[i][j]);
-            }
+            row[0].setTooltip(row[0].getText());
+            row[1].setText(details[i][0], juce::dontSendNotification);
+            row[1].setTooltip(details[i][0]);
+            const auto actions = details[i][1].isEmpty() || details[i][2].isEmpty()
+                ? details[i][1] + details[i][2]
+                : details[i][1] + " · " + details[i][2];
+            row[2].setText(actions, juce::dontSendNotification);
+            row[2].setTooltip(actions);
         }
         listHeading.setText("Parts   " + String(visible) + " visible", juce::dontSendNotification);
         listHeading.setTooltip(handStatus);
@@ -739,9 +746,8 @@ private:
     std::unique_ptr<juce::FileChooser> chooser;
     juce::ImageComponent preview;
     juce::Label cameraLabel{{}, "Camera"}, sizeLabel{{}, "mm"}, status, listHeading;
-    juce::Component listContent;
-    std::array<std::array<juce::Label, 4>, Sympathetic::kMarkerParts.size()> markerRows;
-    juce::Viewport markerList;
+    std::array<std::array<juce::Label, 3>, Sympathetic::kMarkerParts.size()> markerRows;
+    juce::Component markerList;
 
     juce::TextEditor markerSize;
     struct MarkerMotion {

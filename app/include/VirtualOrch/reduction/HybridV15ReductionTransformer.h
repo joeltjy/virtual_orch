@@ -114,6 +114,9 @@ private:
     /** Model 2 cut / dropped notes it already sent. */
     auto applyUpdates(const std::vector<R66::Engine::Update> &updates) -> void;
     auto shortenToken(Token &old, int32_t durationCs) -> void; // a sent note gets a shorter length (TokenUpdate)
+    /** Model 2's event holding a sent note (its own, or a mirrored model-1 group) ends when its last sent note ends. */
+    auto syncSimDuration(int32_t noteId) -> void;
+    int32_t lastSentDurationCs = 0; // emitNote: the length the last sent note went out with
     auto findSent(int32_t noteId) -> Token *;
     auto forgetSoundingFrom(int32_t t) -> void;
 

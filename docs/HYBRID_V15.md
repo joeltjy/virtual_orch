@@ -138,7 +138,11 @@ Velocity is a level on each NOTE token. Events are ordered by key: t for the pia
 - chord notes and pedal go in as accompaniment;
 - melody goes in as melody.
 
-A later cut by model 2 does not reach model 1's context.
+**Both models keep the past context across switches** (Joel, Dec 5 2026: model 1 → model 2 → model 1):
+- Only notes that were actually sent are mirrored, at the length they went out with (a same-pitch merge may lengthen one; a note dropped as already sounding is not mirrored).
+- While model 1 only absorbs, a piano onset does not cut model 2's notes from its context (`InformativeWaitEngine::Settings::keepSentWhileAbsorbing`): they were sent and they play. Model 2 sends its orchestra notes up to 15 cs ahead (decided at t − 15 cs), so before this a note landing with the pianist was heard but missing from model 1's context. The piano is still written in onset order.
+- A sent note that is later shortened (CUT_CLASH, or a same-pitch merge) is shortened in both contexts: in model 1's (`shortenOrchestraNote`), and in model 2's event that holds it, which then ends when its last note ends (`R66::Engine::shortenEventTo`).
+- At a switch only what had not been heard yet goes: model 2 → model 1 drops the notes from now on in both contexts (they are cut from playback too), and model 2's proposal and held chords, which never sounded.
 
 ## Presets (Joel, Dec 5 2026)
 

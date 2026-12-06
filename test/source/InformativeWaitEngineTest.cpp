@@ -686,6 +686,57 @@ TEST(HybridInformativeWait, SwitchesToTheWaitModelAfterOneSecondOfPlayingAndBack
     EXPECT_EQ(hy.reason(), HybridInformativeWaitReductionTransformer::Reason::Stopped);
 }
 
+// Hybrid v1.5 (Dec 5 2026): while model 1 only absorbs, a note model 2 already sent (here 5 cs ahead) stays in model 1's
+// context when the pianist plays just before it, and the piano is still written first (onset order).
+static auto absorbedContext(bool keepSent) -> std::vector<int32_t> {
+    Rig rig(Engine::Mode::Unconstrained);
+    auto s = rig.engine.settings();
+    s.continuation = true;
+    s.keepSentWhileAbsorbing = keepSent;
+    rig.engine.setSettings(s);
+    rig.engine.noteOn(0, 60, 80);
+    rig.engine.noteOff(0, 60, 30);
+    rig.engine.absorb(10);
+    rig.engine.mirrorNote(Engine::OutNote{30, 50, 72, 64});
+    rig.engine.absorb(25);
+    rig.engine.noteOn(25, 62, 80); // the piano at 25, before the sent note at 30
+    rig.engine.noteOff(25, 62, 40);
+    rig.engine.absorb(26);
+    rig.engine.absorb(31); // the piano group closes
+    return rig.engine.tokens();
+}
+
+TEST(InformativeWaitEngine, AbsorbingKeepsTheOtherModelsSentNotesInOnsetOrder) {
+    const auto toks = absorbedContext(true);
+    const auto orch = std::find(toks.begin(), toks.end(), Engine::kOrch0 + 72);
+    const auto piano = std::find(toks.begin(), toks.end(), Engine::kPiano0 + 62);
+    ASSERT_NE(orch, toks.end());
+    ASSERT_NE(piano, toks.end());
+    EXPECT_LT(piano, orch); // 25 before 30
+    EXPECT_EQ(*(orch - 1), Engine::kDur0 + 50);
+    // v1.2 / v1.3 (off): the cut also runs while absorbing
+    const auto old = absorbedContext(false);
+    EXPECT_EQ(std::find(old.begin(), old.end(), Engine::kOrch0 + 72), old.end());
+}
+
+TEST(InformativeWaitEngine, ASentNoteShortenedLaterIsShorterInTheContext) {
+    Rig rig(Engine::Mode::Unconstrained);
+    auto s = rig.engine.settings();
+    s.continuation = true;
+    rig.engine.setSettings(s);
+    rig.engine.noteOn(0, 60, 80);
+    rig.engine.noteOff(0, 60, 30);
+    rig.engine.absorb(10);
+    rig.engine.mirrorNote(Engine::OutNote{20, 80, 72, 64});
+    rig.engine.absorb(30);
+    EXPECT_TRUE(rig.engine.shortenOrchestraNote(20, 72, 25)); // cut on a clash / a same-pitch merge
+    EXPECT_FALSE(rig.engine.shortenOrchestraNote(20, 72, 60)); // only shortens
+    const auto toks = rig.engine.tokens();
+    const auto orch = std::find(toks.begin(), toks.end(), Engine::kOrch0 + 72);
+    ASSERT_NE(orch, toks.end());
+    EXPECT_EQ(*(orch - 1), Engine::kDur0 + 25);
+}
+
 TEST(InformativeWaitEngine, AKeyReleasedBeforeItsNoteIsAppliedKeepsItsDuration) {
     // Input that waited (Hybrid v1.1 paused under the pedal, Nov 23 2026): the key went down and up
     // before the engine applied either. The release must reach the note, not be dropped and leave

@@ -160,4 +160,33 @@ TEST(R66Engine, APianoNoteBeforeTheKeyDiscardsTheProposal) {
     EXPECT_EQ(e.heldCount(), 0u);
 }
 
+TEST(R66Engine, AMirroredGroupIsFoundByItsNoteIdsAndCanBeShortened) {
+    // Hybrid v1.5 (Dec 5 2026): model 1's notes at one onset are one group in model 2's context; a later same-pitch
+    // merge shortens it there (only shortens)
+    ChordScript model;
+    Engine e;
+    e.setModel(&model);
+    e.reset(0);
+    e.mirror(100, 50, 60, 80, false, 7);
+    e.mirror(100, 50, 64, 80, false, 8);
+    e.mirror(100, 50, 67, 80, false, 9);
+    e.absorb(150);
+    const int64_t ev = e.eventOfExternal(8);
+    ASSERT_GE(ev, 0);
+    EXPECT_EQ(e.eventOfExternal(9), ev);
+    EXPECT_EQ(e.eventOfExternal(42), -1);
+    auto ext = e.externalsOf(ev);
+    std::sort(ext.begin(), ext.end());
+    EXPECT_EQ(ext, (std::vector<int32_t>{7, 8, 9}));
+    EXPECT_TRUE(e.shortenEventTo(ev, 120));
+    EXPECT_FALSE(e.shortenEventTo(ev, 140));
+    bool seen = false;
+    for (const auto &x: e.contextEvents())
+        if (x.id == ev) {
+            seen = true;
+            EXPECT_EQ(x.d, 20);
+        }
+    EXPECT_TRUE(seen);
+}
+
 } // namespace

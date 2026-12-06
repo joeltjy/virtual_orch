@@ -134,6 +134,15 @@ public:
     auto interrupt() -> void;
     /** Every orchestra event from cutCs on leaves the context (both models' notes). */
     auto dropGeneratedFrom(int32_t cutCs) -> void;
+    /** The mirrored event made from the other model's note externalId (Engine::mirror); -1 if none. */
+    [[nodiscard]] auto eventOfExternal(int32_t externalId) const -> int64_t;
+    /** The other model's note ids a mirrored event was made from (empty: not mirrored, or gone). */
+    [[nodiscard]] auto externalsOf(int64_t eventId) const -> std::vector<int32_t>;
+    /**
+     * A sent event was shortened after it was sent (the transformer's same-pitch merge): it now ends at endCs, as a
+     * CUT_CLASH cut does (the duration changes in place). Only shortens. Returns true if the event was changed.
+     */
+    auto shortenEventTo(int64_t eventId, int32_t endCs) -> bool;
 
     [[nodiscard]] auto stats() const -> const Stats & { return st; }
     [[nodiscard]] auto clock() const -> int32_t { return lastKey; }

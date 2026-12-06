@@ -976,4 +976,33 @@ auto Engine::dropGeneratedFrom(int32_t cutCs) -> void {
     lastKey = std::max(std::min(lastKey, cutCs), lastPiano);
 }
 
+auto Engine::eventOfExternal(int32_t externalId) const -> int64_t {
+    if (externalId < 0)
+        return -1;
+    for (const auto &[id, e]: all)
+        if (std::find(e.ext.begin(), e.ext.end(), externalId) != e.ext.end())
+            return id;
+    return -1;
+}
+
+auto Engine::externalsOf(int64_t eventId) const -> std::vector<int32_t> {
+    const auto it = all.find(eventId);
+    return it == all.end() ? std::vector<int32_t>{} : it->second.ext;
+}
+
+auto Engine::shortenEventTo(int64_t eventId, int32_t endCs) -> bool {
+    // as resolveGroup's cut: the duration changes in place and syncContext re-runs from the changed token
+    for (const auto &h: held)
+        if (h.e.id == eventId)
+            return false; // not sent yet
+    Event *e = find(eventId);
+    if (e == nullptr || e->kind == Kind::Piano)
+        return false;
+    const int32_t d = std::clamp(endCs - e->t, 1, 999);
+    if (d >= e->d)
+        return false;
+    e->d = d;
+    return true;
+}
+
 } // namespace R66

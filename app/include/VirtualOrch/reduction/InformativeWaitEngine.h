@@ -207,6 +207,13 @@ public:
          */
         bool melodySplit = false;
         /**
+         * Hybrid v1.5 (Dec 5 2026, "both models keep the past context"): while this engine only absorbs (the other
+         * model draws), every orchestra note in its context was sent by the other model and plays, so a piano onset
+         * does not cut it (the Jam / Edit cut is the drawing model's rule). The piano is still written in onset
+         * order: closeGroup writes later notes after it. Off: the cut also runs while absorbing (v1.2 / v1.3).
+         */
+        bool keepSentWhileAbsorbing = false;
+        /**
          * Dynamic LogitTD (TdController, set by the transformer): the Launchpad TD level (0 = AUTO) and the
          * strength gamma. At an onset draw the onsets lo..hi (c = t - (lo - 1) cs, c >= 1) get
          * gamma x TdOnsetBias::kernelFor(gamma, tdLevel, c), and then a constant so their total probability
@@ -343,6 +350,11 @@ public:
     auto interrupt() -> void;
     /** Hybrid: generated notes from cutCs on leave the context (they were cut from playback). */
     auto dropGeneratedFrom(int32_t cutCs) -> void;
+    /**
+     * Hybrid: an orchestra note already in the context (or still waiting to be mirrored in) was cut or merged after
+     * it was sent: it now lasts durationCs. Only shortens. Returns true if a note was found.
+     */
+    auto shortenOrchestraNote(int32_t onsetCs, int32_t pitch, int32_t durationCs) -> bool;
 
     /** Generated notes from this onset on were cut (the piano came first): INT32_MAX = none. */
     auto takeCancelFrom() -> int32_t;
@@ -561,6 +573,7 @@ private:
     auto estimatedDuration(int32_t heldSoFar) const -> int32_t;
     std::optional<Precompute> pre;
     std::vector<OutNote> mirrored;
+    bool absorbing = false; // the last call was absorb (the other model draws), not step
     auto gap() const -> int32_t { return cfg.continuation ? 0 : kMergeCs; }
     auto vocab() const -> int32_t { return cfg.continuation ? kWait0 : kVocab; }
     auto applyMirrored() -> void;

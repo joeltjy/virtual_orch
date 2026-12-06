@@ -451,6 +451,8 @@ auto InformativeWaitEngine::cutFuture(int32_t pianoOnsetCs) -> void {
     // editKeepCs or more after the onset. Accompaniment: none.
     if (cfg.inputCut == Settings::InputCut::Accompaniment)
         return;
+    if (absorbing && cfg.keepSentWhileAbsorbing)
+        return; // the other model sent these notes and they play: they stay (closeGroup keeps the onset order)
     const int32_t from = cfg.inputCut == Settings::InputCut::Edit ? pianoOnsetCs + cfg.editKeepCs : pianoOnsetCs - gap();
     mirrored.erase(std::remove_if(mirrored.begin(), mirrored.end(), [&](const auto &n) { return n.onsetCs > nowCs && n.onsetCs >= from; }),
                    mirrored.end());
@@ -1553,7 +1555,26 @@ auto InformativeWaitEngine::dropGeneratedFrom(int32_t cutCs) -> void {
         }
 }
 
+auto InformativeWaitEngine::shortenOrchestraNote(int32_t onsetCs, int32_t pitch, int32_t durationCs) -> bool {
+    const int32_t p = std::clamp(pitch, kPianoLow, kPianoHigh);
+    const int32_t d = std::max(5, q5(durationCs));
+    bool found = false;
+    for (auto &n: mirrored)
+        if (n.onsetCs == onsetCs && n.pitch == pitch && durationCs < n.durationCs) {
+            n.durationCs = std::max(1, durationCs);
+            found = true;
+        }
+    // an item in the middle of the context changes: the KV cache rolls back to it (CommittedScratchCache)
+    for (auto &it: items)
+        if (it.kind == Kind::Orch && it.onsetCs == onsetCs && it.pitch == p && d < it.durationCs) {
+            it.durationCs = d;
+            found = true;
+        }
+    return found;
+}
+
 auto InformativeWaitEngine::absorb(int32_t stepNowCs) -> void {
+    absorbing = true;
     nowCs = stepNowCs;
     if (! started)
         return;
@@ -1569,6 +1590,7 @@ auto InformativeWaitEngine::absorb(int32_t stepNowCs) -> void {
 // ---------------------------------------------------------------- main step
 
 auto InformativeWaitEngine::step(int32_t stepNowCs) -> std::vector<OutNote> {
+    absorbing = false;
     nowCs = stepNowCs;
     std::vector<OutNote> out;
     if (! started || backend == nullptr)

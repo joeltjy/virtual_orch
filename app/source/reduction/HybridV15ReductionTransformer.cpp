@@ -85,6 +85,7 @@ auto HybridV15ReductionTransformer::applySettings() -> void {
     auto s = silentEngine.settings();
     s.continuation = true;
     s.melodySplit = true;
+    s.keepSentWhileAbsorbing = true; // Joel, Dec 5 2026: both models keep the past context (model 2's sent notes stay)
     s.mode = InformativeWaitEngine::Mode::Unconstrained;
     s.precompute = false;
     s.inputCut = isEditMode()         ? InformativeWaitEngine::Settings::InputCut::Edit
@@ -348,6 +349,7 @@ auto HybridV15ReductionTransformer::emitNote(int32_t onsetCs, int32_t durationCs
             noteIsSimultaneous.erase(noteIsSimultaneous.begin());
     }
     soundingByPitch[pitch] = {token.noteId, onsetCs, onsetCs + dur};
+    lastSentDurationCs = dur;
     pushOutputToken(token);
     afterOutputDelivered(token); // more than outputMaxAheadSeconds ahead: generation pauses (the legacy throttle)
     currentTime = std::max(currentTime, onsetCs);
@@ -395,6 +397,32 @@ auto HybridV15ReductionTransformer::shortenToken(Token &old, int32_t durationCs)
     if (const auto it = soundingByPitch.find(old.getPitch()); it != soundingByPitch.end() && it->second.noteId == old.noteId)
         it->second.end = old.time + std::clamp(durationCs, 1, 995);
     old = now;
+    // Both contexts keep what was heard (Joel, Dec 5 2026): the note is shorter in model 1's context (its own note or
+    // model 2's mirrored one) and model 2's event that holds it ends when its last note ends.
+    silentEngine.shortenOrchestraNote(old.time, old.getPitch(), old.getRealDuration());
+    syncSimDuration(old.noteId);
+}
+
+auto HybridV15ReductionTransformer::syncSimDuration(int32_t noteId) -> void {
+    int64_t event = -1;
+    int32_t end = INT32_MIN;
+    for (const auto &[ev, tokens]: simTokens)
+        if (std::any_of(tokens.begin(), tokens.end(), [noteId](const Token &t) { return t.noteId == noteId; })) {
+            event = ev;
+            for (const auto &t: tokens)
+                end = std::max(end, t.time + t.getRealDuration());
+            break;
+        }
+    if (event < 0) { // a model 1 note: the mirrored group it is part of
+        event = simEngine.eventOfExternal(noteId);
+        if (event < 0)
+            return;
+        for (const int32_t id: simEngine.externalsOf(event))
+            if (const auto it = silentTokens.find(id); it != silentTokens.end())
+                end = std::max(end, it->second.time + it->second.getRealDuration());
+    }
+    if (end != INT32_MIN)
+        simEngine.shortenEventTo(event, end);
 }
 
 auto HybridV15ReductionTransformer::findSent(int32_t noteId) -> Token * {
@@ -431,10 +459,11 @@ auto HybridV15ReductionTransformer::generate(int32_t now) -> bool {
         }
         for (const auto &n: out) {
             const int32_t id = emitNote(n.onsetCs, n.durationCs, n.pitch, n.velocity, n.melody, false);
-            simEngine.mirror(n.onsetCs, n.durationCs, n.pitch, n.velocity, n.melody, id);
             if (id < 0)
-                continue; // the same pitch already sounds to at least its end
-            Token sent{n.onsetCs, static_cast<int32_t>(DenseVocab::DurOffset) + std::clamp(n.durationCs, 1, 995),
+                continue; // the same pitch already sounds to at least its end: nothing new was heard
+            // model 2's context gets what was sent (a same-pitch merge may have lengthened it)
+            simEngine.mirror(n.onsetCs, lastSentDurationCs, n.pitch, n.velocity, n.melody, id);
+            Token sent{n.onsetCs, static_cast<int32_t>(DenseVocab::DurOffset) + lastSentDurationCs,
                        static_cast<int32_t>(DenseVocab::NoteOffset) + n.pitch, std::clamp(n.velocity, 1, 127)};
             sent.noteId = id;
             silentTokens[id] = sent;
@@ -457,7 +486,6 @@ auto HybridV15ReductionTransformer::generate(int32_t now) -> bool {
             m.pitch = n.pitch;
             m.velocity = n.velocity;
             m.melody = n.kind == R66::Kind::Mel;
-            silentEngine.mirrorNote(m);
             // r66_decode.write's velocity: +10, 20..127; a chord group's notes / sqrt(its note count), min 20 (so the
             // melody stands out; melody, pedal, lone notes and doublings unchanged)
             int32_t vel = std::clamp(n.velocity + 10, 20, 127);
@@ -465,8 +493,10 @@ auto HybridV15ReductionTransformer::generate(int32_t now) -> bool {
                 vel = std::max(20, static_cast<int32_t>(std::nearbyint(vel / std::sqrt(static_cast<double>(n.groupSize)))) /* Python round: half to even */);
             const int32_t id = emitNote(n.onsetCs, n.durationCs, n.pitch, vel, m.melody, true);
             if (id < 0)
-                continue;
-            Token sent{n.onsetCs, static_cast<int32_t>(DenseVocab::DurOffset) + std::clamp(n.durationCs, 1, 995),
+                continue; // the same pitch already sounds to at least its end: nothing new was heard
+            m.durationCs = lastSentDurationCs; // model 1's context gets what was sent
+            silentEngine.mirrorNote(m);
+            Token sent{n.onsetCs, static_cast<int32_t>(DenseVocab::DurOffset) + lastSentDurationCs,
                        static_cast<int32_t>(DenseVocab::NoteOffset) + n.pitch, vel};
             sent.noteId = id;
             simTokens[n.eventId].push_back(sent);

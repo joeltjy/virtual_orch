@@ -204,6 +204,12 @@ public:
      * Returns at once; pause flags are left as they are.
      */
     auto forceRestart() -> void;
+    /**
+     * Call often on the message thread (MainComponent, 10 Hz): a mood preset set 20 s ago with no other preset since
+     * expires (LaunchpadGrid::tickPresetExpiry), and 10 s with nothing sounding forces a restart (SilenceRestart).
+     */
+    auto tick() -> void;
+    PerformanceActivity::SilenceRestart silenceRestart;
 
     /** Runs a function on the message thread (tests replace it with a queue they pump). */
     std::function<void(std::function<void()>)> postToMessageThread = [](std::function<void()> f) {

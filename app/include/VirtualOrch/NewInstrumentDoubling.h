@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <climits>
 #include <cstdint>
 #include <cstdlib>
 #include <map>
@@ -14,14 +15,18 @@
 #include "VirtualOrch/orchestration-models/OrchestrationModel.h"
 
 /**
- * A newly enabled instrument has to be heard (Joel, Dec 5 2026). OT-level only: the reduction is not touched.
+ * A newly enabled instrument group has to be heard (Joel, Dec 5 2026; groups since Launchpad layout 6). OT-level only:
+ * the reduction is not touched.
  *
- * When one step of the OT sees exactly one instrument X added to the user or the model set (a single pad press; a
- * preset that adds several does not count), it watches X for kWatchMs:
- *   - the first OT batch that gives X a note of its own ends the watch (the music already reaches X's range);
- *   - until then, every batch's notes are doubled onto X: the other instrument whose notes are closest to X's range is
- *     the source, and at each of its onsets the note nearest X's range is copied into the closest octave X can play
- *     (same onset, length, velocity, voice and reduction note);
+ * When one step of the OT sees instruments added to the user or the model set that all belong to one family (strings
+ * 0-6, woodwinds 7-10, brass 11-14, other 15-19: a single instrument pad, or a Woodwinds / Brass group pad; an ALL press
+ * or a preset that adds several families does not count), it watches those instruments for kWatchMs. At least one of
+ * them must play:
+ *   - the first OT batch that gives any of them a note of its own ends the watch;
+ *   - until then, every batch's notes are doubled onto ONE of them, the target: the watched instrument whose range the
+ *     batch's notes come closest to (whichever fits; kept while it stays on). The other instrument whose notes are
+ *     closest to the target's range is the source, and at each of its onsets the note nearest the target's range is
+ *     copied into the closest octave the target can play (same onset, length, velocity, voice and reduction note);
  *   - after kWatchMs the doubling stops.
  */
 class NewInstrumentDoubling {
@@ -42,16 +47,29 @@ public:
             return out;
         };
         if (seen) {
-            const auto u = added(lastUser, user), m = added(lastModel, model);
-            if (u.size() + m.size() == 1) {
-                watched = u.empty() ? m.front() : u.front();
+            auto all = added(lastUser, user);
+            for (const int32_t id: added(lastModel, model))
+                if (std::find(all.begin(), all.end(), id) == all.end())
+                    all.push_back(id);
+            std::sort(all.begin(), all.end());
+            const bool oneFamily = ! all.empty() && std::all_of(all.begin(), all.end(), [&](int32_t id) {
+                return familyOf(id) == familyOf(all.front());
+            });
+            if (oneFamily) {
+                watched = all;
                 untilMs = nowMs + kWatchMs;
                 source.reset();
+                target.reset();
                 doubledCount = 0;
             }
         }
-        if (watched.has_value() && user.count(*watched) == 0 && model.count(*watched) == 0)
-            watched.reset(); // switched off again
+        if (! watched.empty()) { // members switched off again leave the watch
+            std::erase_if(watched, [&](int32_t id) { return user.count(id) == 0 && model.count(id) == 0; });
+            if (target.has_value() && std::find(watched.begin(), watched.end(), *target) == watched.end()) {
+                target.reset();
+                source.reset();
+            }
+        }
         lastUser = user;
         lastModel = model;
         seen = true;
@@ -59,25 +77,38 @@ public:
 
     /** Adds the doubled notes to one OT batch. Returns how many were added. */
     auto process(std::vector<OrchestrationNote> &notes, double nowMs) -> int {
-        if (! watched.has_value())
+        if (watched.empty())
             return 0;
         if (nowMs > untilMs) {
             stop(Stop::Timeout);
             return 0;
         }
-        const int32_t x = *watched;
         std::vector<const OrchestrationNote *> playable;
         for (const auto &n: notes) {
             if (! isNote(n))
                 continue;
-            if (n.localInstrumentId == x) {
-                stop(Stop::OwnNotes);
+            if (std::find(watched.begin(), watched.end(), n.localInstrumentId) != watched.end()) {
+                stop(Stop::OwnNotes); // one of the group plays already
                 return 0;
             }
             playable.push_back(&n);
         }
         if (playable.empty())
             return 0;
+        if (! target.has_value()) { // the member whose range the notes come closest to (ties: the lowest id)
+            int32_t bestD = INT32_MAX;
+            for (const int32_t id: watched) {
+                const Range rr = rangeOf(id);
+                int32_t d = INT32_MAX;
+                for (const auto *n: playable)
+                    d = std::min(d, distance(n->token.getPitch(), rr));
+                if (d < bestD) {
+                    bestD = d;
+                    target = id;
+                }
+            }
+        }
+        const int32_t x = *target;
         const Range r = rangeOf(x);
         // the source: the instrument whose notes come closest to X's range (kept while it keeps playing)
         std::map<int32_t, int32_t> nearest;
@@ -129,7 +160,17 @@ public:
         lastStop = Stop::None;
         return s;
     }
-    [[nodiscard]] auto watchedInstrument() const -> std::optional<int32_t> { return watched; }
+    /** The instrument being doubled onto (once chosen), else the first watched one; nullopt when not watching. */
+    [[nodiscard]] auto watchedInstrument() const -> std::optional<int32_t> {
+        if (watched.empty())
+            return std::nullopt;
+        return target.has_value() ? *target : watched.front();
+    }
+    [[nodiscard]] auto watchedInstruments() const -> const std::vector<int32_t> & { return watched; }
+    /** strings 0-6, woodwinds 7-10, brass 11-14, other 15-19 (InstrumentConstants). */
+    static auto familyOf(int32_t localId) -> int {
+        return localId <= 6 ? 0 : localId <= 10 ? 1 : localId <= 14 ? 2 : 3;
+    }
     [[nodiscard]] auto doubled() const -> int { return doubledCount; }
 
     static auto rangeOf(int32_t localId) -> Range {
@@ -156,14 +197,16 @@ private:
         return n.token.note >= static_cast<int32_t>(Vocab::NoteOffset) && n.token.note < static_cast<int32_t>(Vocab::Rest);
     }
     auto stop(Stop why) -> void {
-        watched.reset();
+        watched.clear();
+        target.reset();
         source.reset();
         lastStop = why;
     }
 
     bool seen = false;
     std::set<int32_t> lastUser, lastModel;
-    std::optional<int32_t> watched;
+    std::vector<int32_t> watched; // the instruments just added (one family)
+    std::optional<int32_t> target; // the one being doubled onto
     std::optional<int32_t> source;
     double untilMs = 0;
     int doubledCount = 0;

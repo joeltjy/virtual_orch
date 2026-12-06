@@ -62,9 +62,40 @@ TEST(NewInstrumentDoubling, StopsAfterFourSeconds) {
     EXPECT_EQ(d.takeStop(), NewInstrumentDoubling::Stop::Timeout);
 }
 
-TEST(NewInstrumentDoubling, SeveralNewInstrumentsAtOnceDoNotCount) {
+TEST(NewInstrumentDoubling, SeveralFamiliesAtOnceDoNotCount) {
+    NewInstrumentDoubling d;
+    d.onInstrumentSets({}, {kTuba}, 0);
+    d.onInstrumentSets({}, {kTuba, kHorn, kFlute}, 0); // brass + woodwinds: an ALL press or a preset
+    EXPECT_FALSE(d.watchedInstrument().has_value());
+}
+
+constexpr int32_t kOboe = 8, kClarinet = 9, kTrumpet = 11;
+
+TEST(NewInstrumentDoubling, AGroupAddedPlaysTheMemberWhoseRangeFits) {
+    NewInstrumentDoubling d;
+    d.onInstrumentSets({}, {kTuba}, 0);
+    d.onInstrumentSets({}, {kTuba, kFlute, kOboe, kClarinet, kBassoon}, 10); // the Woodwinds pad
+    ASSERT_EQ(d.watchedInstruments().size(), 4u);
+    std::vector<OrchestrationNote> batch{note(kTuba, 100, 36), note(kTuba, 150, 31)};
+    EXPECT_EQ(d.process(batch, 20), 2); // a low line: only the bassoon reaches it
+    ASSERT_EQ(batch.size(), 4u);
+    EXPECT_EQ(batch[2].localInstrumentId, kBassoon);
+    EXPECT_EQ(batch[2].token.getPitch(), 36);
+    EXPECT_EQ(d.watchedInstrument(), kBassoon);
+    // the target is kept; any member playing on its own ends the watch
+    std::vector<OrchestrationNote> next{note(kTuba, 200, 36), note(kOboe, 200, 72)};
+    EXPECT_EQ(d.process(next, 30), 0);
+    EXPECT_FALSE(d.watchedInstrument().has_value());
+    EXPECT_EQ(d.takeStop(), NewInstrumentDoubling::Stop::OwnNotes);
+}
+
+TEST(NewInstrumentDoubling, AGroupPadAddingTheRestOfAGroupCountsAndOffMembersLeave) {
     NewInstrumentDoubling d;
     d.onInstrumentSets({}, {kHorn}, 0);
-    d.onInstrumentSets({}, {kHorn, kFlute, kBassoon}, 0); // a preset press
+    d.onInstrumentSets({}, {kHorn, kTrumpet, kTuba}, 0); // the Brass pad with the horn already on
+    EXPECT_EQ(d.watchedInstruments(), (std::vector<int32_t>{kTrumpet, kTuba}));
+    d.onInstrumentSets({}, {kHorn, kTuba}, 0); // the trumpet off again
+    EXPECT_EQ(d.watchedInstruments(), (std::vector<int32_t>{kTuba}));
+    d.onInstrumentSets({}, {kHorn}, 0);
     EXPECT_FALSE(d.watchedInstrument().has_value());
 }

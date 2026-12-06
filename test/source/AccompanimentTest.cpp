@@ -93,73 +93,19 @@ TEST(AccompanimentGrid, startsWithNoCapAndTheOldToggleIsGone) {
         EXPECT_EQ(f.colourOf(kRow, kPoly + col), LaunchpadLighting::kOff);
 }
 
-TEST(AccompanimentGrid, polyphonyPadsWorkInJamAndAccompaniment) { // and Step-in (theMonoPadWorksInStepInToo)
-    // One pad (6,4): monophonic (max polyphony 1) on / off. Caps 2-4 (cols 5-7) were dropped; cols 5, 6 are
-    // HYBRID / AUTO since Nov 30 2026 (no cap either), col 7 does nothing.
-    for (const auto mode: {OrchestrationMode::Jam, OrchestrationMode::Accompaniment}) {
+TEST(AccompanimentGrid, noPadSetsAPolyphonyCapInAnyMode) {
+    // Layout 6 (Dec 5 2026): the simultaneous model has one mode; the old MONO / HYBRID / AUTO pads (6,4..6) are gone.
+    for (const auto mode: {OrchestrationMode::Jam, OrchestrationMode::Accompaniment, OrchestrationMode::Edit}) {
         GridFixture f;
-        f.grid.setMaxPolyphony(0);
         f.grid.setSelectedMode(mode);
-        f.grid.setMaxPolyphony(0); // start without a cap in both modes
-        f.press(kRow, kPoly + 3); // the old cap 4: nothing
-        EXPECT_EQ(f.grid.getMaxPolyphony(), 0);
-        f.press(kRow, kPoly + 0);
-        EXPECT_EQ(f.grid.getMaxPolyphony(), 1);
-        EXPECT_EQ(f.grid.effectivePolyphonyCap(), 1);
-        EXPECT_EQ(f.colourOf(kRow, kPoly + 0), LaunchpadLighting::kYellow);
-        f.press(kRow, kPoly + 0); // pressing it again clears the cap: unconstrained
-        EXPECT_EQ(f.grid.getMaxPolyphony(), 0);
-        EXPECT_EQ(f.grid.effectivePolyphonyCap(), 0);
-        EXPECT_EQ(f.colourOf(kRow, kPoly + 0), LaunchpadLighting::kOff);
-        EXPECT_EQ(f.callbacks, 2);
-
-        f.press(kRow, 3); // not a polyphony pad (between register and polyphony)
-        EXPECT_EQ(f.grid.getMaxPolyphony(), 0);
+        for (int col = kPoly; col < kPoly + 4; ++col) {
+            f.press(kRow, col);
+            EXPECT_EQ(f.grid.getMaxPolyphony(), 0);
+            EXPECT_EQ(f.grid.effectivePolyphonyCap(), 0);
+            EXPECT_EQ(f.colourOf(kRow, col), LaunchpadLighting::kOff);
+        }
+        EXPECT_EQ(f.callbacks, 0);
     }
-}
-
-TEST(AccompanimentGrid, theMonoPadWorksInStepInToo) {
-    GridFixture f;
-    f.grid.setSelectedMode(OrchestrationMode::Edit);
-    f.press(kRow, kPoly + 0);
-    EXPECT_EQ(f.grid.getMaxPolyphony(), 1);
-    EXPECT_EQ(f.grid.effectivePolyphonyCap(), 1);
-    EXPECT_EQ(f.callbacks, 1);
-    EXPECT_EQ(f.colourOf(kRow, kPoly + 0), LaunchpadLighting::kYellow);
-}
-
-TEST(AccompanimentGrid, accompanimentDoesNotTurnMonoOnByItself) {
-    {
-        GridFixture f;
-        f.grid.setSelectedMode(OrchestrationMode::Accompaniment);
-        EXPECT_TRUE(f.grid.isAccompanimentActive());
-        EXPECT_EQ(f.grid.getMaxPolyphony(), 0) << "no automatic monophony";
-        EXPECT_EQ(f.grid.effectivePolyphonyCap(), 0);
-        EXPECT_EQ(f.colourOf(kRow, kPoly + 0), LaunchpadLighting::kOff);
-    }
-    {
-        GridFixture f;
-        f.press(kRow, kPoly + 0); // Mono chosen in Jam
-        f.grid.setSelectedMode(OrchestrationMode::Accompaniment);
-        EXPECT_EQ(f.grid.getMaxPolyphony(), 1) << "kept";
-        f.grid.setSelectedMode(OrchestrationMode::Jam); // back to Jam: the cap stays
-        EXPECT_EQ(f.grid.effectivePolyphonyCap(), 1);
-    }
-}
-
-TEST(AccompanimentGrid, polyphonyIsKeptAcrossModes) {
-    GridFixture f;
-    f.grid.setSelectedMode(OrchestrationMode::Accompaniment);
-    f.press(kRow, kPoly + 0); // Mono on
-    ASSERT_EQ(f.grid.getMaxPolyphony(), 1);
-
-    f.grid.setSelectedMode(OrchestrationMode::Edit);
-    EXPECT_FALSE(f.grid.isAccompanimentActive());
-    EXPECT_EQ(f.grid.effectivePolyphonyCap(), 1) << "Mono applies in Step-in too";
-    EXPECT_EQ(f.colourOf(kRow, kPoly + 0), LaunchpadLighting::kYellow);
-
-    f.grid.setSelectedMode(OrchestrationMode::Accompaniment);
-    EXPECT_EQ(f.grid.effectivePolyphonyCap(), 1) << "restored";
 }
 
 TEST(TdPress, everyTdLevelAndAutoPressCutsTheFuture) {

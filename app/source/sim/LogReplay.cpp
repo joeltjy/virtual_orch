@@ -445,6 +445,8 @@ auto replay(const std::vector<Line> &log, const Options &options) -> Report {
     // Before layout 3 (Nov 30 2026) the mode pads were Step-in / Jam / Accompaniment, and every recorded session used
     // the sustain pedal (CC64) as the orchestra pedal.
     s.midiInputProcess.getLaunchpadGrid().oldModePadOrder = launchpadLayoutOf(log) < 3;
+    // Before layout 6 (Dec 5 2026) each instrument had its own pad in rows 2-5.
+    s.midiInputProcess.getLaunchpadGrid().legacyInstrumentPads = launchpadLayoutOf(log) < 6;
     s.midiInputProcess.orchestraPedalCc = 64;
     if (! options.preset.isVoid())
         s.presetStore.applyPreset(options.preset);

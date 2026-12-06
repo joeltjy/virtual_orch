@@ -1837,6 +1837,7 @@ void MainComponent::setUpScriptedInputControls() {
     scriptStatusTimer.fn = [this] {
         if (session.isScriptedInputSelected())
             refreshScriptedInputStatus();
+        session.tick(); // preset expiry (20 s) and the silence restart (10 s), Dec 5 2026
     };
     scriptStatusTimer.startTimerHz(10);
     refreshScriptedInputControls();

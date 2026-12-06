@@ -92,6 +92,7 @@ public:
     auto noteOn(int64_t nowMs, int32_t localId, int32_t pitch, int64_t durationMs) -> void {
         const juce::ScopedLock lock(mutex);
         const int64_t end = nowMs + std::max<int64_t>(durationMs, 0);
+        orchestraUntilMs = std::max(orchestraUntilMs, end);
         for (const auto sector: sectorsFor(localId, pitch)) {
             auto &until = soundingUntil[static_cast<size_t>(sector)];
             until = std::max(until, end);
@@ -125,6 +126,14 @@ public:
         if (pianoReleasedMs == kNever)
             return INT64_MAX;
         return std::max<int64_t>(0, nowMs - pianoReleasedMs);
+    }
+
+    /** 0 while an orchestra note sounds, else ms since the last one ended (INT64_MAX if none yet). */
+    [[nodiscard]] auto orchestraSilentForMs(int64_t nowMs) const -> int64_t {
+        const juce::ScopedLock lock(mutex);
+        if (orchestraUntilMs == kNever)
+            return INT64_MAX;
+        return std::max<int64_t>(0, nowMs - orchestraUntilMs);
     }
 
     [[nodiscard]] auto activeSectors(int64_t nowMs) const -> std::array<bool, kSectorCount> {
@@ -169,6 +178,7 @@ public:
         intervals.clear();
         keysDown.clear();
         pianoReleasedMs = kNever;
+        orchestraUntilMs = kNever;
     }
 
 private:
@@ -199,6 +209,32 @@ private:
     std::deque<Interval> intervals;
     std::set<int32_t> keysDown;
     int64_t pianoReleasedMs = kNever;
+    int64_t orchestraUntilMs = kNever;
+};
+
+// ---- Silence restart ------------------------------------------------------------------------
+
+/**
+ * Dec 5 2026 (Joel): nothing sounding (no piano key down or released, no orchestra note) for more than kSilenceMs while
+ * generation runs -> a force restart, once per silence: it re-arms only after something sounds again.
+ */
+struct SilenceRestart {
+    static constexpr int64_t kSilenceMs = 10000;
+    bool armed = false;
+    /** True when the app should force-restart now. */
+    auto tick(int64_t pianoSilentForMs, int64_t orchestraSilentForMs, bool running) -> bool {
+        if (! running)
+            return false;
+        const bool silent = pianoSilentForMs > kSilenceMs && orchestraSilentForMs > kSilenceMs;
+        if (! silent) {
+            armed = true;
+            return false;
+        }
+        if (! armed)
+            return false;
+        armed = false;
+        return true;
+    }
 };
 
 // ---- Pedal freeze ---------------------------------------------------------------------------

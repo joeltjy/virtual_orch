@@ -1049,7 +1049,7 @@ auto OrchestrationTransformer::stepOnce() -> void {
 
     {
         const ScopedMs packMs(&step.pack);
-        // a single newly enabled instrument with nothing of its own yet doubles the closest line (up to 4 s)
+        // a newly enabled instrument / group with nothing of its own yet: one of it doubles the closest line (up to 4 s)
         if (const auto watched = newInstrumentDoubling.watchedInstrument()) {
             const int added = newInstrumentDoubling.process(toOutput, AppTime::hiResMs());
             if (added > 0)
@@ -1058,7 +1058,7 @@ auto OrchestrationTransformer::stepOnce() -> void {
         }
         if (const auto why = newInstrumentDoubling.takeStop(); why != NewInstrumentDoubling::Stop::None)
             SessionLog::add("OT", juce::String("new instrument doubling ended: ")
-                                      + (why == NewInstrumentDoubling::Stop::OwnNotes ? "it has notes of its own"
+                                      + (why == NewInstrumentDoubling::Stop::OwnNotes ? "it (or one of its group) has notes of its own"
                                                                                      : "4 s passed"));
         // Bypass orch model: ClearQueue must reach OutputPlayback as-is.
         for (const auto &token: clearFromMidi)

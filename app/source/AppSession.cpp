@@ -288,25 +288,21 @@ AppSession::AppSession()
 
         syncPauseTopLeds();
     };
-    // One row per family; the same layout on your side (cols 0-3) and the model's (cols 4-7).
+    // Layout 6 (Dec 5 2026): the middle two rows of each side (the same on your side, cols 0-3, and the model's, 4-7):
+    // row 3 String Ensemble, Pizzicato, Tremolo; row 4 Woodwinds, Brass (with the horn), Timpani, then ALL. A group pad
+    // controls all its instruments (LaunchpadGrid::padMembers); its first member gives its colour.
     struct PadMapping {
         int rowOffset; // from LaunchpadGrid::kInstrumentRowFirst
         int col;       // within the side, 0-3
-        int32_t localId;
+        std::vector<int32_t> localIds;
     };
-    static constexpr std::array<PadMapping, 12> kInstrumentPads{{
-        {0, 0, 6},  // string ensemble
-        {0, 1, 5},  // pizzicato
-        {0, 2, 4},  // tremolo
-        {1, 0, 7},  // flute
-        {1, 1, 8},  // oboe
-        {1, 2, 9},  // clarinet
-        {1, 3, 10}, // bassoon
-        {2, 0, 12}, // horn
-        {2, 1, 11}, // trumpet
-        {2, 2, 13}, // trombone
-        {2, 3, 14}, // tuba
-        {3, 0, 16}, // timpani (snare dropped: its channel 15 is the contrabass now)
+    static const std::array<PadMapping, 6> kInstrumentPads{{
+        {1, 0, {6}},              // string ensemble
+        {1, 1, {5}},              // pizzicato
+        {1, 2, {4}},              // tremolo
+        {2, 0, {7, 8, 9, 10}},    // woodwinds: flute, oboe, clarinet, bassoon
+        {2, 1, {12, 11, 13, 14}}, // brass: horn, trumpet, trombone, tuba
+        {2, 2, {16}},             // timpani (snare dropped: its channel 15 is the contrabass now)
     }};
 
     // All instrument pads start off (User + Model).
@@ -315,9 +311,12 @@ AppSession::AppSession()
     {
         auto &grid = midiInputProcess.getLaunchpadGrid();
         for (const int colBase: {LaunchpadGrid::kUserColFirst, LaunchpadGrid::kModelColFirst})
-            for (const auto &pad: kInstrumentPads)
-                grid.padInstruments[static_cast<size_t>(LaunchpadGrid::kInstrumentRowFirst + pad.rowOffset)]
-                                   [static_cast<size_t>(colBase + pad.col)] = pad.localId;
+            for (const auto &pad: kInstrumentPads) {
+                const auto row = static_cast<size_t>(LaunchpadGrid::kInstrumentRowFirst + pad.rowOffset);
+                const auto col = static_cast<size_t>(colBase + pad.col);
+                grid.padInstruments[row][col] = pad.localIds.front();
+                grid.padMembers[row][col] = pad.localIds;
+            }
     }
 
     orchestrationTransformer.orchestrationModel = orchestrationModel.get();
@@ -1095,6 +1094,22 @@ auto AppSession::applyAccompanimentCap() -> void {
     reductionTransformerHybridV15.setMaxPolyphony(cap);
     reductionTransformerHybridV16.setMaxPolyphony(cap);
     reductionTransformerMelodyFirst.setMaxPolyphony(cap);
+}
+
+auto AppSession::tick() -> void {
+    auto &grid = midiInputProcess.getLaunchpadGrid();
+    if (grid.tickPresetExpiry(AppTime::counterMs())) {
+        SessionLog::add("LAUNCHPAD", "preset expired after 20 s: back to no preset (every instrument, TD / register AUTO)");
+        if (OpLog::on())
+            OpLog::emit(OpLog::Src::Ui, "PRESET_EXPIRED", {});
+    }
+    const int64_t now = AppTime::nowMs();
+    if (silenceRestart.tick(activityLog.pianoSilentForMs(now), activityLog.orchestraSilentForMs(now), clock.isRunning())) {
+        SessionLog::add("RESTART", "10 s with nothing sounding: force restart");
+        if (OpLog::on())
+            OpLog::emit(OpLog::Src::Ui, "SILENCE_RESTART", {});
+        forceRestart();
+    }
 }
 
 auto AppSession::forceRestart() -> void {

@@ -19,7 +19,7 @@ struct UserSettings {
     static constexpr bool kShowKeySignatureDefault = false;
     /** v1.4 simultaneous model "hybrid" (Nov 27 2026, viewer trial): its free notes one monophonic line (single notes,
      *  no overlap, C#4 and up), its WAIT-fired notes unrestricted. The default since Nov 30 2026 (Joel). */
-    static constexpr bool kSimultaneousHybridDefault = true;
+    static constexpr bool kSimultaneousHybridDefault = false; // Dec 5 2026 (layout 6): one simultaneous mode, AUTO (no cap)
     /** Hybrid v1.4: model 1 (the piano-silent model) draws only while the piano is silent (Joel, Nov 29 2026): while the
      *  pianist plays it draws nothing, and its drawn-ahead notes are cut when the piano starts, so model 2 alone plays with
      *  the pianist. Model 1's groups, drawn seconds ahead without knowing the piano, clashed with it (a C major on the

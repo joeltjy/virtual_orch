@@ -161,10 +161,12 @@ auto GroupTokenEngine::tokens() const -> std::vector<int32_t> {
             case Kind::Late:
                 out.push_back(it.token);
                 break;
-            case Kind::Orch: // a quad, or a group [onset][dur][BASS][SHAPE x N][vel]
-                out.insert(out.end(), {rel(it.onsetCs), kDur0 + it.durationCs, kOrch0 + it.pitch});
+            case Kind::Orch: // a quad, or a group [onset][dur][BASS][SHAPE x N]([TOP])[vel]; v1.6: melody 11256 + p
+                out.insert(out.end(), {rel(it.onsetCs), kDur0 + it.durationCs, (it.melody ? kMel0 : kOrch0) + it.pitch});
                 if (it.shape >= 0)
                     out.push_back(shape0() + it.shape);
+                if (it.shape >= 0 && it.top >= 0)
+                    out.push_back(kOrch0 + it.top);
                 out.push_back(kVel0 + it.velocity);
                 break;
             case Kind::Wait:
@@ -814,9 +816,12 @@ auto GroupTokenEngine::truncateTo(size_t index) -> void {
 }
 
 auto GroupTokenEngine::reappend(std::vector<Item> tail) -> void {
-    std::stable_sort(tail.begin(), tail.end(), [](const Item &a, const Item &b) {
+    const bool split = cfg.melodySplit;
+    std::stable_sort(tail.begin(), tail.end(), [split](const Item &a, const Item &b) {
         if (a.onsetCs != b.onsetCs)
             return a.onsetCs < b.onsetCs;
+        if (split && a.kind == Kind::Orch && b.kind == Kind::Orch) // v1.6 cont: melody ascending, then accompaniment by bass
+            return a.melody != b.melody ? a.melody : a.pitch < b.pitch;
         return a.kind == Kind::Piano && b.kind != Kind::Piano;
     });
     int32_t pianoOnset = INT32_MIN;
@@ -849,6 +854,11 @@ auto GroupTokenEngine::reappend(std::vector<Item> tail) -> void {
             const bool same = cur.chordOnCs == it.onsetCs;
             cur.chordCount = same ? cur.chordCount + 1 : 1;
             cur.lastOrchPitch = it.pitch;
+            if (split) {
+                if (! same)
+                    cur.melHi = cur.accHi = -1;
+                (it.melody ? cur.melHi : cur.accHi) = std::max(it.melody ? cur.melHi : cur.accHi, it.pitch);
+            }
             cur.clockCs = std::max(cur.clockCs, it.onsetCs);
             cur.floorCs = std::max(cur.floorCs, it.onsetCs);
             cur.chordOnCs = it.onsetCs;
@@ -1506,6 +1516,16 @@ auto GroupTokenEngine::drawBody(int32_t onsetCs, int32_t minPitch, bool pianoAll
         l2 = &biased;
     }
     std::vector<std::pair<int32_t, int32_t>> pitchRanges{{kOrch0 + lo, kOrch0 + hi + 1}};
+    if (cfg.melodySplit && cfg.continuation && freeNote) {
+        // v1.6 cont: melody above the onset's last melody note (none after accompaniment), accompaniment above its last bass
+        pitchRanges.clear();
+        if (cur.accHi < 0 && std::max(lo, cur.melHi + 1) <= hi)
+            pitchRanges.push_back({kMel0 + std::max(lo, cur.melHi + 1), kMel0 + hi + 1});
+        if (std::max(lo, cur.accHi + 1) <= hi)
+            pitchRanges.push_back({kOrch0 + std::max(lo, cur.accHi + 1), kOrch0 + hi + 1});
+        if (pitchRanges.empty())
+            return std::nullopt;
+    }
     if (pianoAllowed)
         pitchRanges.push_back({kPiano0 + kPianoLow, kPiano0 + kPianoHigh + 1}); // the model may want a piano note
     pitchRanges = withoutPcs(pitchRanges, avoidPcs); // a fire / give-up: the veto
@@ -1524,6 +1544,19 @@ auto GroupTokenEngine::drawBody(int32_t onsetCs, int32_t minPitch, bool pianoAll
     if (note >= kPiano0 && note < kOrch0) {
         drewPianoPitch = true; // nothing is written (the caller drops the onset and duration)
         return std::nullopt;
+    }
+    const bool melodyNote = note >= kMel0 && note < kMel0 + 128;
+    if (melodyNote) { // v1.6 cont: a melody note is never grouped: its velocity
+        desired.push_back(note);
+        const auto *lv = logitsFor(desired);
+        if (lv == nullptr)
+            return std::nullopt;
+        const int32_t v = pick(*lv, {{kVel0 + 8, kVel0 + 121}}, cfg.otherTemperature, cfg.minP, 8);
+        if (v < 0)
+            return std::nullopt;
+        OutNote m{onsetCs, dur - kDur0, note - kMel0, v - kVel0, false};
+        m.melody = true;
+        return m;
     }
     desired.push_back(note);
     const auto *l3 = logitsFor(desired);
@@ -1554,18 +1587,47 @@ auto GroupTokenEngine::drawBody(int32_t onsetCs, int32_t minPitch, bool pianoAll
         return std::nullopt;
     int32_t shape = -1;
     int32_t vel = x;
+    int32_t top = -1;
     if (x >= shape0() && x < shape0() + GroupChord::kShapes) {
         shape = x - shape0();
         desired.push_back(x);
         const auto *l4 = logitsFor(desired);
         if (l4 == nullptr)
             return std::nullopt;
+        if (cfg.groupTop && cfg.continuation) {
+            // v1.6 cont_r5: TOP, masked to the bass-top spans the bank has for this SHAPE x N (else the shape's pitch
+            // classes up to 3 octaves above the bass); never above 108 or the register
+            const int32_t b = note - kOrch0;
+            const int32_t ceiling = std::min(kPianoHigh, cfg.pitchHigh);
+            std::vector<std::pair<int32_t, int32_t>> tops;
+            const auto spans = cfg.topBank != nullptr ? cfg.topBank->spans(shape) : std::vector<int32_t>{};
+            for (const int32_t sp: spans)
+                if (sp > 0 && b + sp <= ceiling)
+                    tops.push_back({kOrch0 + b + sp, kOrch0 + b + sp + 1});
+            if (tops.empty()) {
+                const uint16_t pcs = GroupChord::pitchClassMask(b, shape);
+                for (int32_t q = b + 1; q <= std::min(ceiling, b + 36); ++q)
+                    if ((pcs >> (q % 12)) & 1u)
+                        tops.push_back({kOrch0 + q, kOrch0 + q + 1});
+            }
+            if (tops.empty())
+                return std::nullopt;
+            const int32_t tt = pick(*l4, tops, cfg.otherTemperature, cfg.minP);
+            if (tt < 0)
+                return std::nullopt;
+            top = tt - kOrch0;
+            desired.push_back(tt);
+            l4 = logitsFor(desired);
+            if (l4 == nullptr)
+                return std::nullopt;
+        }
         vel = pick(*l4, {{kVel0 + 8, kVel0 + 121}}, cfg.otherTemperature, cfg.minP, 8);
         if (vel < 0)
             return std::nullopt;
     }
     OutNote out{onsetCs, dur - kDur0, note - kOrch0, vel - kVel0, false};
     out.shape = shape;
+    out.top = top;
     return out;
 }
 
@@ -1637,7 +1699,8 @@ auto GroupTokenEngine::drawEvent() -> std::vector<OutNote> {
     std::vector<std::pair<int32_t, int32_t>> ranges{{loRel, hiRel + 1}};
     const bool chordOk = ! line && ! cfg.freeMonophonic && cur.chordOnCs != INT32_MIN && cur.chordOnCs >= nowCs - cfg.chordLateCs
                          && cur.chordOnCs >= cfg.minOnsetCs && cur.chordOnCs < lo
-                         && (! cfg.ascendingChords || cur.lastOrchPitch <= std::min(kPianoHigh, cfg.pitchHigh))
+                         && (cfg.melodySplit ? cur.accHi < std::min(kPianoHigh, cfg.pitchHigh)
+                                             : (! cfg.ascendingChords || cur.lastOrchPitch <= std::min(kPianoHigh, cfg.pitchHigh)))
                          && cur.chordCount < std::min(cfg.maxChordNotes, kMaxChord);
     if (chordOk)
         ranges.push_back({rel(cur.chordOnCs), rel(cur.chordOnCs) + 1});
@@ -1923,6 +1986,8 @@ auto GroupTokenEngine::drawEvent() -> std::vector<OutNote> {
     // 12-note cluster. A piano pitch drops the onset and duration, and the next plain onset is strictly later.
     // the free mono line (freeMonophonic): C#4 and up (PolyphonyCap::kMonoLowestPitch), while the register reaches it
     const int32_t freeFloor = cfg.freeMonophonic && cfg.pitchHigh >= 61 ? 61 : kPianoLow;
+    if (cfg.melodySplit && ! same)
+        cur.melHi = cur.accHi = -1; // v1.6 cont: a new onset
     auto note = drawBody(onset, std::max(same && cfg.ascendingChords ? cur.lastOrchPitch : kPianoLow, freeFloor), chordMode(),
                          same, true);
     if (! note.has_value()) {
@@ -1955,8 +2020,12 @@ auto GroupTokenEngine::drawEvent() -> std::vector<OutNote> {
     it.pitch = note->pitch;
     it.velocity = note->velocity;
     it.shape = note->shape;
+    it.melody = note->melody;
+    it.top = note->top;
     append(it);
     ++st.orchestraNotes;
+    if (cfg.melodySplit)
+        (note->melody ? cur.melHi : cur.accHi) = note->pitch;
     cur.chordCount = same ? cur.chordCount + 1 : 1;
     cur.lastOrchPitch = note->pitch;
     cur.clockCs = cur.floorCs = cur.chordOnCs = onset;
@@ -2974,6 +3043,8 @@ auto GroupTokenEngine::applyMirrored() -> void {
         it.pitch = std::clamp(n.pitch, kPianoLow, kPianoHigh);
         it.velocity = std::clamp(8 * ((n.velocity + 4) / 8), 8, 120);
         it.shape = n.shape; // v1.4: the other model's group stays a group (the same SHAPE x N offset)
+        it.melody = cfg.melodySplit && n.melody;
+        it.top = cfg.groupTop && n.shape >= 0 ? n.top : -1;
         add.push_back(it);
         first = std::min(first, n.onsetCs);
     }

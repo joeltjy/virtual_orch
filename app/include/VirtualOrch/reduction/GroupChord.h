@@ -60,6 +60,17 @@ public:
      */
     [[nodiscard]] auto decode(int32_t bassPitch, int32_t offset, uint64_t seed, int32_t top = 127) const
         -> std::vector<int32_t>;
+    /**
+     * Hybrid v1.6 (cont_r5, TOP token): the bass-to-top spans (the largest interval) of the voicings seen for this
+     * offset, ascending; empty when the bank has none.
+     */
+    [[nodiscard]] auto spans(int32_t offset) const -> std::vector<int32_t>;
+    /**
+     * Hybrid v1.6 (cont_r5): a voicing drawn by count among those whose span is exactly top - bass; none: the bass, the
+     * top and the shape's other pitch classes filled downward from the top until N notes.
+     */
+    [[nodiscard]] auto decodeTop(int32_t bassPitch, int32_t offset, int32_t topPitch, uint64_t seed) const
+        -> std::vector<int32_t>;
 
 private:
     std::map<int32_t, std::vector<std::pair<std::vector<int32_t>, int64_t>>> bank;

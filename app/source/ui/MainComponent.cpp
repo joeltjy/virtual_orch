@@ -1516,6 +1516,9 @@ void MainComponent::updateModel(const bool loadDefaultPreset) {
                     silentStem = silentStem.dropLastCharacters(5);
                 const auto silentFile = silentStem.isNotEmpty() ? modelsDir().getChildFile(silentStem + ".onnx") : juce::File();
                 auto &hy = reductionId == 15 ? session.reductionTransformerHybridV16 : session.reductionTransformerHybridGroup;
+                if (reductionId == 15) // v1.6: which continuation model (cont_r4: melody; cont_r5: melody + TOP)
+                    hy.setModel1Tokens(static_cast<bool>(parsedJson.getProperty("model1Melody", false)),
+                                       static_cast<bool>(parsedJson.getProperty("model1Top", false)));
                 hy.setWaitMode(static_cast<GroupTokenEngine::Mode>(InformativeWaitReductionTransformer::modeFromName(
                     parsedJson.getProperty("iwMode", "unconstrained").toString())));
                 hy.setPrecompute(static_cast<bool>(parsedJson.getProperty("precompute", true)));

@@ -355,6 +355,11 @@ auto HybridGroupReductionTransformer::applyV16(GroupTokenEngine::Settings &s) ->
     s.pitchBias = s.durationBias = s.onsetGapBias = s.shortGap = s.logitTd = s.tdDurationTaper = false;
     s.coarseDurationBins = false;
     s.keepSentWhileAbsorbing = true; // both models keep the past context (model 2's sent notes stay)
+    // cont_r4 / cont_r5 (orchestration docs/v1.6_continuation_docs.md): the melody instrument and, for cont_r5, the TOP
+    // token; the checkpoint JSON says which model 1 is ("model1Melody", "model1Top")
+    s.melodySplit = model1Melody.load();
+    s.groupTop = model1Top.load();
+    s.topBank = voicings;
 }
 
 auto HybridGroupReductionTransformer::resetStreams(int32_t now) -> void {
@@ -1075,10 +1080,20 @@ auto HybridGroupReductionTransformer::generate(int32_t now) -> bool {
         }
         if (logging)
             logDraw(active, &active == &silentEngine ? "m1" : "m2", n, token.noteId, now);
-        if (token.chordShape >= 0 && decodeGroupsAtRt.load()) {
-            // for now: the group is decoded here and the OT / playback get its notes (the first keeps the drawn
-            // note's id, so its RT_DRAW stays linked; the others get their own)
-            auto notes = GroupChord::expand(token);
+        if (token.chordShape >= 0 && (decodeGroupsAtRt.load() || isV16())) {
+            // the group is decoded here and the OT / playback get its notes (the first keeps the drawn note's id, so its
+            // RT_DRAW stays linked; the others get their own). v1.6 always: a cont_r5 TOP picks the bank voicings with
+            // exactly that span (VoicingBankV4::decodeTop)
+            std::vector<Token> notes;
+            if (isV16() && n.top >= 0 && voicings != nullptr) {
+                for (const int32_t q: voicings->decodeTop(n.pitch, n.shape, n.top, static_cast<uint64_t>(token.noteId))) {
+                    Token x = token;
+                    x.note = static_cast<int32_t>(DenseVocab::NoteOffset) + q;
+                    notes.push_back(x);
+                }
+            } else {
+                notes = GroupChord::expand(token);
+            }
             for (size_t i = 0; i < notes.size(); ++i) {
                 notes[i].chordShape = -1;
                 if (i > 0)
@@ -1086,13 +1101,13 @@ auto HybridGroupReductionTransformer::generate(int32_t now) -> bool {
                 pushOutputToken(notes[i]);
                 afterOutputDelivered(notes[i]);
                 if (isV16())
-                    mirrorIntoHarm(notes[i]);
+                    mirrorIntoHarm(notes[i], false);
             }
         } else {
             pushOutputToken(token);
             afterOutputDelivered(token); // more than outputMaxAheadSeconds ahead: generation pauses (the legacy throttle)
             if (isV16())
-                mirrorIntoHarm(token);
+                mirrorIntoHarm(token, n.melody);
         }
         currentTime = std::max(currentTime, n.onsetCs);
         logGeneratedTokenIfResumed(n.onsetCs);
@@ -1155,7 +1170,7 @@ auto HybridGroupReductionTransformer::harmStats() const -> R66::HarmEngine::Stat
     return harmStatsValue;
 }
 
-auto HybridGroupReductionTransformer::mirrorIntoHarm(const Token &sent) -> void {
+auto HybridGroupReductionTransformer::mirrorIntoHarm(const Token &sent, bool melody) -> void {
     // model 1's sent note (a group: its voiced pitches, as the OT / playback decode it) joins model 2's context; R66's
     // mirror makes one group per onset when it is one chord (else the biggest chord + lone notes) and labels its harmony
     m1Tokens[sent.noteId] = sent;
@@ -1166,7 +1181,7 @@ auto HybridGroupReductionTransformer::mirrorIntoHarm(const Token &sent) -> void 
         for (const auto &n: GroupChord::expand(sent))
             harmEngine.mirror(sent.time, dur, n.getPitch(), sent.velocity, false, sent.noteId);
     } else {
-        harmEngine.mirror(sent.time, dur, sent.getPitch(), sent.velocity, false, sent.noteId);
+        harmEngine.mirror(sent.time, dur, sent.getPitch(), sent.velocity, melody, sent.noteId); // cont's melody -> R66's melody
     }
 }
 
@@ -1255,10 +1270,14 @@ auto HybridGroupReductionTransformer::generateV16Model2(int32_t now) -> bool {
         if (offset >= 0) {
             GroupTokenEngine::OutNote g{first.time, std::max(1, first.getRealDuration()), pitches.front(), first.velocity};
             g.shape = offset;
+            g.top = pitches.back(); // cont_r5's TOP (ignored unless model 1 writes TOP tokens)
             silentEngine.mirrorNote(g);
         } else {
-            for (const auto &t: tokens)
-                silentEngine.mirrorNote(GroupTokenEngine::OutNote{t.time, std::max(1, t.getRealDuration()), t.getPitch(), t.velocity});
+            for (const auto &t: tokens) {
+                GroupTokenEngine::OutNote m{t.time, std::max(1, t.getRealDuration()), t.getPitch(), t.velocity};
+                m.melody = kindOf[event] == R66::Kind::Mel; // R66's melody -> cont's melody (ignored unless melodySplit)
+                silentEngine.mirrorNote(m);
+            }
         }
     }
     {

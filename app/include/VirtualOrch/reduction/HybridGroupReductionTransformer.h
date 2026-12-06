@@ -108,6 +108,12 @@ public:
     [[nodiscard]] auto label() const -> const char * { return isV16() ? "Hybrid v1.6" : "Hybrid v1.4"; }
     /** v1.6: model 2's counters (R66::HarmEngine). */
     [[nodiscard]] auto harmStats() const -> R66::HarmEngine::Stats;
+    /** v1.6: which model 1 this is (checkpoint JSON "model1Melody" / "model1Top"): cont_r4 = melody, cont_r5 = melody +
+     *  TOP; both false = v1.4's m1_v4. */
+    auto setModel1Tokens(bool melody, bool top) -> void {
+        model1Melody.store(melody);
+        model1Top.store(top);
+    }
     /** Tests: v1.6's model 1 backend and model 2 (owned). */
     auto initV16WithModels(std::unique_ptr<StreamingKv::Backend> silent, std::unique_ptr<R66::Model> harm) -> void;
     /** Tests: other backends (owned). */
@@ -228,7 +234,9 @@ private:
     /** v1.6: a sent token gets a shorter length (TokenUpdate to the OT, the history, both contexts). */
     auto shortenSent(Token &old, int32_t durationCs) -> void;
     /** v1.6: model 1's sent note joins model 2's context (a group: its voiced pitches). */
-    auto mirrorIntoHarm(const Token &sent) -> void;
+    auto mirrorIntoHarm(const Token &sent, bool melody) -> void;
+    std::atomic<bool> model1Melody{false};
+    std::atomic<bool> model1Top{false};
     /** Model 2's settings (v1.4's; split out of applySettings so v1.6 can follow both). */
     auto applyWaitSettings(GroupTokenEngine::Settings &w, const GroupTokenEngine::Settings &s,
                            GroupTokenEngine::Settings::InputCut inputCut, int32_t minOnset, bool biases, int32_t low,

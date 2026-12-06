@@ -426,7 +426,18 @@ public:
         /** Hybrid v1.6: while absorbing, a piano onset does not cut the other model's sent notes (they play); as
          *  InformativeWaitEngine's. Off: the cut also runs while absorbing (v1.4). */
         bool keepSentWhileAbsorbing = false;
+        /**
+         * Hybrid v1.6 model 1, cont_r4 / cont_r5 (orchestration docs/v1.6_continuation_docs.md): the reduction is a melody
+         * (11256 + p, never grouped) plus an accompaniment (11128 + p, v1.4 groups). At one onset: melody ascending, then
+         * accompaniment items, each above the last bass; no melody after an accompaniment item.
+         */
+        bool melodySplit = false;
+        /** cont_r5: a TOP token after an accompaniment group's SHAPE ([BASS][SHAPE x N][TOP][vel]); masked to the bass-top
+         *  spans topBank has for that SHAPE x N (none: the shape's pitch classes up to 3 octaves above the bass). */
+        bool groupTop = false;
+        std::shared_ptr<const GroupChord::VoicingBankV4> topBank;
     };
+    static constexpr int32_t kMel0 = 11256; // v1.6 cont: melody pitch tokens (instrument 2)
     /** Hybrid: an orchestra item already in the context (or still to be mirrored in) was shortened after it was sent;
      *  onsetCs / pitch (a group: its bass). Only shortens. True if one was found. */
     auto shortenOrchestraNote(int32_t onsetCs, int32_t pitch, int32_t durationCs) -> bool;
@@ -440,6 +451,8 @@ public:
         bool fromChord = false;   // chord mode: a WAIT block or its leftover (fire or give-up)
         /** v1.4: a GROUP (pitch = its bass): the SHAPE x N offset 0..327, not decoded here; -1 = a single note. */
         int32_t shape = -1;
+        bool melody = false; // v1.6 cont: a melody note (11256 + p)
+        int32_t top = -1;    // v1.6 cont_r5: a group's TOP pitch (-1: none)
         /** The draws that made this note (onset, dur, pitch, vel), when draw logging is on (logDraws). */
         std::vector<OpLogDraw::Draw> draws;
     };
@@ -657,12 +670,14 @@ private:
         bool durUnknown = false; // piano, chord mode: written as [DUR?]
         bool provisional = false; // line-mode WAIT / COUNT that is removed at expiry
         int32_t shape = -1;       // v1.4: Orch = a group's SHAPE x N offset; Chord = the block's (-1: a single note)
+        bool melody = false;      // v1.6 cont: a melody note
+        int32_t top = -1;         // v1.6 cont_r5: a group's TOP pitch
     };
     /** Tokens of an item: quad 4, group 5, block 3 (single) or 4 (group), WAIT-family 1. */
     static auto width(const Item &it) -> size_t {
         switch (it.kind) {
             case Kind::Piano: return 4;
-            case Kind::Orch: return it.shape >= 0 ? 5 : 4;
+            case Kind::Orch: return it.shape >= 0 ? (it.top >= 0 ? 6 : 5) : 4;
             case Kind::Chord: return it.shape >= 0 ? 4 : 3;
             default: return 1;
         }
@@ -680,6 +695,8 @@ private:
         int32_t freeFloorCs = INT32_MIN; // line B: next free onset >= this
         bool afterExpired = false;       // an EXPIRED since the last piano onset
         int32_t chainK = 0;              // chord mode: [EXPIRED] then a WAIT was drawn; the next draw is that WAIT, this K
+        int32_t melHi = -1;              // v1.6 melodySplit: the highest melody pitch at chordOnCs (-1 none) ...
+        int32_t accHi = -1;              // ... and the last accompaniment item's bass there
     };
     struct Pending {
         int32_t refCs = 0;

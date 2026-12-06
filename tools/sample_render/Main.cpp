@@ -245,6 +245,9 @@ int main(int argc, char **argv) {
     if (type == 13 || type == 15) { // v1.4, and v1.6 (the same tokens; v1.6's sampling is fixed in code)
         s.setMusicModelArch(type == 15 ? MusicModelArch::DenseHybridV16 : MusicModelArch::DenseHybridGroup);
         auto &hy = type == 15 ? s.reductionTransformerHybridV16 : s.reductionTransformerHybridGroup;
+        if (type == 15)
+            hy.setModel1Tokens(static_cast<bool>(config.getProperty("model1Melody", false)),
+                               static_cast<bool>(config.getProperty("model1Top", false)));
         hy.setWaitMode(static_cast<GroupTokenEngine::Mode>(
             InformativeWaitReductionTransformer::modeFromName(config.getProperty("iwMode", "unconstrained").toString())));
         hy.setPrecompute(static_cast<bool>(config.getProperty("precompute", true)));

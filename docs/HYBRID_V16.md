@@ -5,7 +5,7 @@ Hybrid v1.6 (Dec 5 2026) pairs **v1.4's group-token continuation model** (model 
 Selecting it:
 - **Preset:** `version1.6`. It loads the model `hybrid_v16` (reduction "Hybrid v1.6", menu item 15) and IodPretrained (`ot_robust.onnx`).
 - **Checkpoint file:** `app/hybrid_v16.json`.
-  - `"silentOnnx"` is model 1: `rt_continuation_chordal`, v1.4's m1_v4, vocab 12,096.
+  - `"silentOnnx"` is model 1: cont_r4 / cont_r5 once exported; until then `rt_continuation_chordal` (v1.4's m1_v4, vocab 12,096). `"model1Melody"` / `"model1Top"` say which (see Model 1).
   - `"onnx"` is model 2: `rt_simultaneous_v16_harmfirst_pdmx_small_fp16`, vocab 56,075.
   - `"voicingBank"` decodes model 1's groups.
   - No sampling keys are read.
@@ -14,25 +14,50 @@ Selecting it:
   - `R66::HarmEngine` (`R66HarmEngine.{h,cpp}`) and `R66H` (`R66Harm.{h,cpp}`) for model 2.
   - v1.4 and v1.5 are unchanged.
 
-## Model 1: v1.4 group tokens, v1.5-style sampling, OD/CD
+## Model 1: cont_r4 / cont_r5 (v1.4 group tokens + melody), v1.5-style sampling, OD/CD
 
-`GroupTokenEngine` in continuation mode, as v1.4's model 1. Group tokens: `[onset][dur][BASS][SHAPE x N][vel]`; a single note is a quad.
+Model 1 follows orchestration `docs/v1.6_continuation_docs.md`. It is **cont_r4** or **cont_r5**: v1.4's group tokens plus a melody instrument, with vocab 12,096. It runs on `GroupTokenEngine` in continuation mode, and the checkpoint JSON says which one it is:
 
-**Sampling, as v1.5's model 1 (`cont_sample.py`):**
+| Model | `"model1Melody"` | `"model1Top"` | `"voicingBank"` |
+|---|---|---|---|
+| cont_r4 | true | false | `voicing_bank_v4.json` |
+| cont_r5 | true | true | `voicing_bank_cont_v4.json` (the data_v4 bank) |
+| v1.4's m1_v4 (`rt_continuation_chordal`, until cont's export arrives) | false | false | `voicing_bank_v4.json` |
+
+**Tokens:**
+- Piano `[onset][dur][11000+p][vel]`.
+- Melody `[onset][dur][11256+p][vel]`, never grouped.
+- A single accompaniment note `[onset][dur][11128+p][vel]`.
+- An accompaniment chord `[onset][dur][BASS][SHAPE x N][vel]`.
+- cont_r5 adds a TOP: `[BASS][SHAPE x N][TOP = 11128 + highest][vel]`.
+
+**At one onset:**
+- piano first, then melody (ascending), then accompaniment items, each above the last bass;
+- no melody after an accompaniment item.
+
+**TOP (cont_r5):**
+- Masked to the bass-top spans the bank has for that SHAPE x N (`VoicingBankV4::spans`).
+- A shape the bank has never seen falls back to its pitch classes up to 3 octaves above the bass.
+- Never above 108 or the register.
+
+**Voicing (at the RT):**
+- With a TOP: a bank voicing drawn by count among those whose span is exactly bass to top; none: the bass, the top and the shape's other pitch classes filled downward from the top (`VoicingBankV4::decodeTop`).
+- Without a TOP: v1.4's bank decode.
+- The chord sampler code of the doc was not in the repo when this was written. The TOP mask and the downward fill follow the doc's text, so check them against `cont_sample.py --top` when it is pushed.
+
+**Sampling, as `cont_sample.py`:**
 - Onset: temperature 1, no min-p, no top-p.
-- Duration, pitch / BASS, SHAPE and velocity: min-p 0.05 on the masked distribution, then temperature 1; no top-p.
-- Durations 5–995 cs.
-- At most 12 notes a chord.
-- No forced-chord-note share.
-- No logit adjustments: pitch, duration and onset-gap biases, the short-gap penalty, LogitTD and the duration taper are all off, whatever the widgets say.
+- Duration, pitch / BASS, SHAPE, TOP and velocity: min-p 0.05 on the masked distribution, then temperature 1; no top-p.
+- Durations 5–995 cs; at most 12 notes a chord.
+- No logit adjustments (the widgets' biases are off).
 
-**OD/CD:** v1.4's DensitySplit levers on model 1 only (`docs/` and DensitySplit.h):
+**OD/CD:** v1.4's DensitySplit levers on model 1 only:
 - gamma / gap guards for OD;
 - beta (stacking), the size tilt on SHAPE x N and the tremolo ramp for CD.
 
 They are on when the TD is set (a preset or a TD pad), with the preset's OD target.
 
-**Context:** while model 2 draws, a piano onset no longer cuts model 2's notes from model 1's context (`keepSentWhileAbsorbing`): they were sent and they play.
+**Context:** while model 2 draws, a piano onset no longer cuts model 2's notes from model 1's context (`keepSentWhileAbsorbing`).
 
 ## Model 2: the harmony-first R66 model
 
@@ -89,11 +114,11 @@ This is the model of orchestration `docs/v1.6_simultaneous_docs.md` (R100, R101)
 ## Mirroring between the two models
 
 - **Model 1 → model 2.**
-  - Model 1's notes are decoded into pitches (groups through the voicing bank) and mirrored as v1.5 does: one group per onset when they form one chord, else the biggest chord from the bass up plus lone notes.
+  - Model 1's notes are decoded into pitches (groups through the voicing bank) and mirrored as v1.5 does: one group per onset when they form one chord, else the biggest chord from the bass up plus lone notes. cont's melody notes go in as R66's melody.
   - Each group gets a harmony (`R66H::labelOf`): of the harmonies containing its pitch classes, the one with the fewest extra pitch classes, then the one rooted on the bass. A single pitch class gets NONE.
 - **Model 2 → model 1.**
-  - A chord goes in as one v1.4 group when v1.4's shape table has its intervals and N (`GroupChord::offsetOf`); otherwise note by note.
-  - Melody and pedal go in as single notes.
+  - A chord goes in as one v1.4 group when v1.4's shape table has its intervals and N (`GroupChord::offsetOf`), with its highest note as cont_r5's TOP; otherwise note by note.
+  - R66's melody goes in as cont's melody (with `model1Melody`); the pedal as accompaniment.
 - **Cuts reach both contexts.** A model-2 cut of a mirrored model-1 group shortens model 1's own token and context.
 - **Deferred sync.** While model 1 plays, model 2 stores mirrored notes and reads them only once the pianist plays (as v1.5's change of Dec 5), so model 1 never waits for model 2's forward pass.
 

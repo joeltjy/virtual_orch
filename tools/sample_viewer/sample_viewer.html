@@ -8,19 +8,19 @@
 :root {
   --bg: #f7f7f5; --panel: #ffffff; --ink: #1d1d1b; --ink2: #55554f; --muted: #8a8a82; --line: #e2e1dc;
   --accent: #2f6fde; --accent-ink: #ffffff; --grid: #efeee9; --grid2: #e0dfd8; --sel: #e8a400; --link: #d9480f;
-  --piano: #6b6b66; --rt: #7048e8; --rtwait: #c2255c; --strings: #2f9e44; --wood: #1c7ed6; --brass: #e8590c; --perc: #ae3ec9; --other: #0c8599;
+  --piano: #6b6b66; --rt: #7048e8; --rtwait: #c2255c; --clash: #e03131; --strings: #2f9e44; --wood: #1c7ed6; --brass: #e8590c; --perc: #ae3ec9; --other: #0c8599;
   --bar: #2f6fde; --bar2: #adb5bd; --warn: #c92a2a; --prompt: rgba(47,111,222,0.06);
 }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
   --bg: #151514; --panel: #1f1f1d; --ink: #ecebe6; --ink2: #b9b8b1; --muted: #85847d; --line: #34332f;
   --accent: #5b8def; --accent-ink: #0d0d0c; --grid: #232321; --grid2: #2e2d2a; --sel: #ffd43b; --link: #ff8c42;
-  --piano: #a6a69f; --rt: #9775fa; --rtwait: #f06595; --strings: #51cf66; --wood: #4dabf7; --brass: #ff922b; --perc: #da77f2; --other: #3bc9db;
+  --piano: #a6a69f; --rt: #9775fa; --rtwait: #f06595; --clash: #ff6b6b; --strings: #51cf66; --wood: #4dabf7; --brass: #ff922b; --perc: #da77f2; --other: #3bc9db;
   --bar: #5b8def; --bar2: #5c5f66; --warn: #ff6b6b; --prompt: rgba(91,141,239,0.08);
 } }
 :root[data-theme="dark"] {
   --bg: #151514; --panel: #1f1f1d; --ink: #ecebe6; --ink2: #b9b8b1; --muted: #85847d; --line: #34332f;
   --accent: #5b8def; --accent-ink: #0d0d0c; --grid: #232321; --grid2: #2e2d2a; --sel: #ffd43b; --link: #ff8c42;
-  --piano: #a6a69f; --rt: #9775fa; --rtwait: #f06595; --strings: #51cf66; --wood: #4dabf7; --brass: #ff922b; --perc: #da77f2; --other: #3bc9db;
+  --piano: #a6a69f; --rt: #9775fa; --rtwait: #f06595; --clash: #ff6b6b; --strings: #51cf66; --wood: #4dabf7; --brass: #ff922b; --perc: #da77f2; --other: #3bc9db;
   --bar: #5b8def; --bar2: #5c5f66; --warn: #ff6b6b; --prompt: rgba(91,141,239,0.08);
 }
 * { box-sizing: border-box; }
@@ -314,6 +314,7 @@ $("history").addEventListener("change", async () => {
 // ------------------------------------------------------------------ tracks
 function colorOf(t) {
   if (t.kind === "piano") return "--piano";
+  if (t.kind === "clash") return "--clash";
   if (t.kind === "rt") return t.key === "rtwait" ? "--rtwait" : "--rt"; // WAIT-fired notes: their own colour
   const i = t.instrument;
   if (i <= 6) return "--strings"; if (i <= 10 || i === 19) return "--wood"; if (i <= 14) return "--brass"; if (i === 16 || i === 17) return "--perc";
@@ -371,6 +372,7 @@ const yOf = (L, p) => (L.hi - p) / (L.hi - L.lo + 1) * L.H;
 function linked() {
   // the selected note and what it is linked to: an RT note r and every OT note played from it
   if (!selected) return new Set();
+  if (selected.t.kind === "clash") return new Set(selected.n.links.filter(Boolean)); // both notes of the clash
   const r = selected.n.src || (selected.t.kind === "rt" ? selected.n.id : null);
   const s = new Set();
   if (r) { s.add(r); for (const L of laneEls) for (const n of L.t.notes) if (n.src === r) s.add(n.id); }
@@ -466,6 +468,10 @@ function drawLane(L, link) {
   for (let p = L.lo; p <= L.hi; p++) if (p % 12 === 0) { g.fillStyle = css("--grid2"); g.fillRect(0, yOf(L, p) + rowH - 0.5, W, 0.5); }
   for (let s = 0; s <= RUN.duration + 1; s += 1) { g.fillStyle = css("--grid"); g.fillRect(s * pxPerSec, 0, 1, H); }
   const col = css(colorOf(t)), sel = css("--sel"), lk = css("--link");
+  if (selected && selected.t.kind === "clash") { // the selected clash's time, across every lane
+    g.fillStyle = css("--clash"); g.globalAlpha = 0.12;
+    g.fillRect(selected.n.start * pxPerSec, 0, Math.max(2, (selected.n.end - selected.n.start) * pxPerSec), H); g.globalAlpha = 1;
+  }
   const h = Math.max(2, rowH - 1);
   for (const n of t.notes) {
     const x = n.start * pxPerSec, w = Math.max(2, (n.end - n.start) * pxPerSec - 1), y = yOf(L, n.pitch);
@@ -569,6 +575,7 @@ function showDetail() {
   let h = `<h3>${t.name}: ${pname(n.pitch)} at ${n.start.toFixed(2)} s, ${(n.end - n.start).toFixed(2)} s, vel ${n.vel}</h3>`;
   if (t.kind === "piano") { el.innerHTML = h + `<span class="note">A piano (input) note: given, not drawn.</span>`; return; }
   if (t.kind === "wait") { el.innerHTML = waitDetail(n); return; }
+  if (t.kind === "clash") { el.innerHTML = h + `<p>${n.text}</p><span class="note">The clash's span is shaded in every lane; both notes (and the RT note behind each) are outlined.</span>`; return; }
   if (t.kind === "rt" && n.fate && n.fate !== "played") h += `<p class="note"><b>${FATE_TEXT[n.fate] || n.fate}</b></p>`;
   if (t.key === "rtwait") h += waitStory(n);
   const rid = t.kind === "rt" ? n.id : n.src;

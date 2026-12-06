@@ -42,6 +42,7 @@ SYSTEMS = {  # name -> preset file (app/presets/version<name>.json); kind of mod
     "v1.4": "group tokens (model 1 rt_continuation_chordal / model 2 rt_simultaneous_chordal; groups decoded at the RT)",
     "v1.4_fast": "v1.4 with model 2 in fp16 (rt_simultaneous_chordal_fp16_reexport)",
     "v1.4_small": "v1.4 with the small model 2 in fp16 (rt_simultaneous_chordal_small_fp16)",
+    "v1.5": "model 1 cont_r3 (rt_continuation_v15) / model 2 R66 small fp16 (rt_simultaneous_v15_small_fp16)",
 }
 INSTRUMENTS = {0: "Violin", 1: "Viola", 2: "Cello", 3: "Contrabass", 4: "Tremolo Strings", 5: "Pizzicato Strings",
                6: "String Ensemble", 7: "Flute", 8: "Oboe", 9: "Clarinet", 10: "Bassoon", 11: "Trumpet",

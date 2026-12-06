@@ -746,7 +746,7 @@ auto OrchestrationTransformer::deliverOutputNote(const OrchestrationNote &noteIn
                               + juce::String(note.token.voiceId));
     if (note.token.note != static_cast<int32_t>(Vocab::ClearQueue)) {
         ++notesSinceTremoloTick;
-        if (releaseOnClash.load() && ! rtCutsClashes.load())
+        if (releaseOnClash.load() && ! rtCutsClashesNow())
             releaseClashingHeldNotes(note); // before the new note goes out: its note-on follows the release
     }
     outputTokenQueue.push(note);

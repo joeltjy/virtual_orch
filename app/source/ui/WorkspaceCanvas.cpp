@@ -13,6 +13,7 @@
 #include "VirtualOrch/widgets/TdControlWidget.h"
 #include "VirtualOrch/widgets/WaitVisualizerWidget.h"
 #include "VirtualOrch/widgets/ActiveModelWidget.h"
+#include "VirtualOrch/widgets/ModelDelayWidget.h"
 #include "VirtualOrch/widgets/OnsetGapsWidget.h"
 #include "VirtualOrch/widgets/TdViewerWidget.h"
 #include "VirtualOrch/widgets/UserSelectionWidget.h"
@@ -230,6 +231,12 @@ auto WorkspaceCanvas::createWidgetForType(const juce::String &type) const
         if (session == nullptr)
             return nullptr;
         return std::make_unique<OnsetGapsWidget>(*session);
+    }
+
+    if (type == UiConstants::workspaceWidgetTypeModelDelay) {
+        if (session == nullptr)
+            return nullptr;
+        return std::make_unique<ModelDelayWidget>(*session);
     }
 
     if (type == UiConstants::workspaceWidgetTypeScore) {

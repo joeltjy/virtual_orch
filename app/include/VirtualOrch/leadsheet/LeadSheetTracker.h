@@ -69,12 +69,19 @@ struct TrackerParams {
  * its beats may drift beat to beat. The app's viewer reads the models' output, whose timing is steady: a stiffer
  * tempo (ALPHA2 10, MEM 10) and binary beats (weight 1) keep the beat on the notes' spacing. Offline on the
  * Dec 5 op logs: triplets on an even note grid 21 -> 5 in the run that had them, the other runs unchanged.
+ * Dec 6 2026: COMMIT_S 0.5 and SAL_LAG 0.3, so the lead sheet trails the music by ~1.1 s, not ~1.6 s.
  */
 [[nodiscard]] inline auto liveTrackerParams() -> TrackerParams {
     TrackerParams p;
     p.alpha2 = 10.0;
     p.mem = 10.0;
     p.binaryBeatW = 1.0;
+    // Shorter lag (Dec 6 2026): beats commit 0.5 s behind the final frames (0.8) and a note's length counts after
+    // 0.3 s (0.4). A note's rhythm is written ~1.1 s after its onset instead of ~1.5 s; on the Dec 5 op logs the
+    // triplet beats stay as they were (7/4/31/30 -> 7/4/31/29). SAL_LAG 0.2 lost the binary beats (even 16ths: 77 of
+    // 84), COMMIT_S 0.4 or less added triplets in one run (31 -> 77).
+    p.commitS = 0.5;
+    p.salLag = 0.3;
     return p;
 }
 

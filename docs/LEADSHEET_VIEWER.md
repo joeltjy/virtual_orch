@@ -53,6 +53,34 @@ Even passages were sometimes written as triplets, or as tuplets that line up wit
 - Refreshing the tracker instead (restart after a silence, every 16 s, or when the beat stops dividing the notes evenly) was tested and not kept: wrong triplets 21 → 7–12, but each restart leaves ~1.5 s with no committed beats (13–29 s over a run).
 - Test: `LeadSheetTracker.liveSettingsReadEvenNotesAsBinaryBeats` (an even 16th stream: 84 of 84 beats hold 2 or 4 notes; the prototype's settings 75 of 83).
 
+## The look-ahead is finished at its horizon (Dec 6 2026)
+
+The look-ahead still ran behind. In the Dec 6 13:56 run model 1 drew a median 1.44 s ahead of the clock, yet the
+last written melody note was a mean 0.64 s behind it. The tracker holds back its last ~1-2 s (COMMIT_S, the salience
+and melody lags) waiting for more notes, and on the look-ahead copy that cut took the gain back.
+
+- The copy is now finished at its horizon (`TrackerFeeder::finishAll`, as the end of a piece), and
+  `clipToHorizon` drops what lies past the horizon and stamps the rest committed by it. The heard run is unchanged;
+  only the faded look-ahead is affected.
+- The last beats before the horizon assume silence after it. They are redrawn as generation goes on.
+- Replay of the 13:56 run (`lookahead_sim`, 1,219 frames): last melody note −0.64 s → **+0.83 s** vs the clock, last
+  committed beat +0.10 → +1.36 s; the worker 2.4 → 5.9 ms per frame.
+- While model 2 plays it is only ~15 cs ahead, so the written notes reach about the clock, not past it.
+
+## Shorter lag and spelling by chord (Dec 6 2026)
+
+- **Lag:** `liveTrackerParams()` also sets COMMIT_S 0.5 (0.8) and SAL_LAG 0.3 (0.4). Offline on the Dec 5 op logs a
+  note's rhythm is written 1.04-1.16 s after its onset instead of 1.43-1.59 s (plus the 15 cs feed delay in the app).
+  Triplet beats over the four runs: 7/4/31/30 -> 7/4/31/29. SAL_LAG 0.2 lost the binary beats on an even 16th stream
+  (77 of 84; now 82 of 84), and COMMIT_S 0.4 or less added triplets in one run (31 -> 77).
+- **Spelling:** without a key (C major, or before the key is decided) a note's sharp or flat came only from whether
+  the chord's name had a flat, so over F an Eb was written D#; in a key, every note outside it took the key's side
+  (D# in G major). Now (`ViewState::chordSpelling`, set by the app; the prototype's path is unchanged for the golden
+  tests) a note in the key keeps the key's spelling and any other takes the spelling nearest the chord's root on the
+  line of fifths (`spellNearRoot`: over F Eb, over B D#, over E G#, over C7 Bb). A chord whose root is outside the
+  key keeps its own name (Eb in G major is no longer renamed D#).
+- Test: `LeadSheetSpelling.AChromaticNoteIsSpelledNearTheChordsRoot`.
+
 ## Verified (cluster, g++ 13.3 -O2, clean under -Wall -Wextra -Wshadow -Wconversion -Wsign-conversion -Wpedantic)
 
 - 23 tests pass.

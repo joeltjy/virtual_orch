@@ -233,6 +233,46 @@ auto spellKey(int pitch, const KeySpelling &ks) -> Spelled {
     return {l, a, static_cast<int>(std::floor(pitch / 12.0)) - 1 + shift};
 }
 
+auto rootFifths(const std::string &name) -> std::optional<int> {
+    if (name.empty() || name[0] < 'A' || name[0] > 'G')
+        return std::nullopt;
+    static constexpr int kPos[7] = {3, 5, 0, 2, 4, -1, 1}; // A B C D E F G
+    int pos = kPos[name[0] - 'A'];
+    if (name.size() > 1 && name[1] == '#')
+        pos += 7;
+    else if (name.size() > 1 && name[1] == 'b')
+        pos -= 7;
+    return pos;
+}
+
+auto spellNearRoot(int pitch, int rootPos, const std::optional<KeySpelling> &ks) -> Spelled {
+    static constexpr int kLetterPos[7] = {0, 2, 4, -1, 1, 3, 5}; // c d e f g a b
+    const auto posOf = [](const std::pair<int, int> &la) { return kLetterPos[la.first] + 7 * la.second; };
+    const int p = pc(pitch);
+    if (ks.has_value()) {
+        const auto &la = ks->map[static_cast<size_t>(p)];
+        if (ks->acc[static_cast<size_t>(la.first)] == la.second)
+            return spellKey(pitch, *ks); // in the key
+    } else if (kSharpTable[p].second == 0) {
+        return spell(pitch, false); // a natural
+    }
+    const auto &sharp = kSharpTable[p], &flat = kFlatTable[p];
+    const int ds = std::abs(posOf(sharp) - rootPos), df = std::abs(posOf(flat) - rootPos);
+    const bool flats = df < ds || (df == ds && ! (ks.has_value() && ks->fifths > 0));
+    const auto &[l, a] = flats ? flat : sharp;
+    return {l, a, static_cast<int>(std::floor(pitch / 12.0)) - 1};
+}
+
+/** buildViewState(chordSpelling): the chord name's root is a note of the key (true without a key: nothing to respell). */
+static auto rootInKey(const std::string &name, const std::optional<KeySpelling> &ks) -> bool {
+    if (! ks.has_value() || name.empty() || name[0] < 'A' || name[0] > 'G')
+        return true;
+    static constexpr int kLetterOf[7] = {5, 6, 0, 1, 2, 3, 4}; // A..G -> letter index (c = 0)
+    const int acc = name.size() > 1 && name[1] == '#' ? 1 : name.size() > 1 && name[1] == 'b' ? -1 : 0;
+    const auto &[l, a] = ks->map[static_cast<size_t>(pc(kNat[kLetterOf[name[0] - 'A']] + acc))];
+    return ks->acc[static_cast<size_t>(l)] == a;
+}
+
 auto isFlatName(const std::string &name) -> bool {
     return name.size() >= 2 && name[1] == 'b';
 }
@@ -261,7 +301,7 @@ auto respell(const std::string &name, const std::optional<KeySpelling> &ks) -> s
 // ============================================================================ view state
 
 auto buildViewState(const Snapshot &A, const std::vector<NoteRow> &rows, const std::optional<Key> &key, double t,
-                    std::optional<double> clockCs) -> std::optional<ViewState> {
+                    std::optional<double> clockCs, bool chordSpelling) -> std::optional<ViewState> {
     std::vector<Snapshot::Beat> beats;
     for (const auto &b: A.beats)
         if (b.commit <= t)
@@ -300,12 +340,13 @@ auto buildViewState(const Snapshot &A, const std::vector<NoteRow> &rows, const s
             line.push_back({s, e, m.pitch});
     }
     st.key = key;
+    st.chordSpelling = chordSpelling;
     const auto ks = keySpelling(key);
     for (const auto &c: A.chords) {
         if (c.commit > t)
             continue;
         const int s = jsRound(c.unit / 2.0 * TPB);
-        auto nm = respell(c.name, ks);
+        auto nm = chordSpelling && ! rootInKey(c.name, ks) ? c.name : respell(c.name, ks);
         if (st.chords.empty() || st.chords.back().name != nm)
             st.chords.push_back({s, std::move(nm)});
     }
@@ -652,10 +693,13 @@ auto engrave(const ViewState &st) -> Engraving {
                             n.spelled = staff == 1 ? Spelled{1, 0, 3} : Spelled{6, 0, 4}; // d/3, b/4
                         } else {
                             n.pitch = f.pitch;
-                            if (ks.has_value()) {
+                            const auto *nm = chordAt(c.start);
+                            const auto root = st.chordSpelling && nm != nullptr ? rootFifths(*nm) : std::nullopt;
+                            if (root.has_value()) {
+                                n.spelled = spellNearRoot(f.pitch, *root, ks);
+                            } else if (ks.has_value()) {
                                 n.spelled = spellKey(f.pitch, *ks);
                             } else {
-                                const auto *nm = chordAt(c.start);
                                 n.spelled = spell(f.pitch, nm != nullptr && isFlatName(*nm));
                             }
                             const int keyName = n.spelled.step();

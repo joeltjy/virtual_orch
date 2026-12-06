@@ -432,4 +432,29 @@ TEST(LeadSheetView, aLookAheadPlacesTheNowbarBetweenCommittedBeats) {
     EXPECT_DOUBLE_EQ(plain->nowTick, 20.2 * kTicksPerBeat);
 }
 
+// Spelling by chord (Dec 6 2026): a note outside the key takes the spelling nearest the chord's root.
+TEST(LeadSheetSpelling, AChromaticNoteIsSpelledNearTheChordsRoot) {
+    const auto name = [](const Spelled &sp) {
+        return std::string(1, "cdefgab"[sp.letter]) + (sp.acc > 0 ? "#" : sp.acc < 0 ? "b" : "");
+    };
+    const std::optional<KeySpelling> none;
+    EXPECT_EQ(name(spellNearRoot(63, *rootFifths("F"), none)), "eb");   // over F (F7): Eb, not D#
+    EXPECT_EQ(name(spellNearRoot(63, *rootFifths("B7"), none)), "d#");  // over B: D#
+    EXPECT_EQ(name(spellNearRoot(68, *rootFifths("E"), none)), "g#");   // over E: G#
+    EXPECT_EQ(name(spellNearRoot(70, *rootFifths("C7"), none)), "bb");  // over C7: Bb
+    EXPECT_EQ(name(spellNearRoot(64, *rootFifths("F"), none)), "e");    // a natural stays
+    EXPECT_EQ(spellNearRoot(63, *rootFifths("F"), none).oct, 4);
+    // in G major: F# is in the key whatever the chord; Eb over F stays Eb
+    Key g;
+    g.fifths = 1;
+    g.tonic = 7;
+    const auto ks = keySpelling(g);
+    ASSERT_TRUE(ks.has_value());
+    EXPECT_EQ(name(spellNearRoot(66, *rootFifths("F"), ks)), "f#");
+    EXPECT_EQ(name(spellNearRoot(63, *rootFifths("F"), ks)), "eb");
+    EXPECT_EQ(*rootFifths("Eb"), -3);
+    EXPECT_EQ(*rootFifths("F#m"), 6);
+    EXPECT_FALSE(rootFifths("N.C.").has_value());
+}
+
 } // namespace virtual_orch_test

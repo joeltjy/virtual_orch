@@ -414,6 +414,8 @@ public:
     static inline std::atomic<bool> cutOnPredicted{true};
 
     enum Lever { Tremolo = 0, Size = 1, Beta = 2, Length = 3, None = -1 }; // theta, alpha, beta, delta
+    /** A lever whose |d log2 CD / dx| is under this has no effect on CD (delta with no tremolo playing): it relaxes. */
+    static constexpr double kIdleGrad = 1e-3;
     [[nodiscard]] static auto leverName(int lever) -> const char * {
         return lever == Tremolo ? "theta" : lever == Size ? "alpha" : lever == Beta ? "beta" : lever == Length ? "delta" : "none";
     }
@@ -591,6 +593,16 @@ public:
                 biggest = std::abs(state.step[K]);
                 state.active = k;
             }
+        }
+        // delta back to rest when it moves CD no more (Joel, Dec 6 2026). delta tilts every duration but reaches CD only
+        // through tremolo (a longer tremolo note is more events); with no tremolo playing (none available, or a share
+        // whose curve is flat) its gradient is 0, the step above leaves it where it is, and every note stays long: the
+        // 14:21 log's Passionate, delta 2.3 while tremolo ramped, then 1.43 for the rest of the session after the
+        // tremolo was cut, every group and the melody at the longest duration. Halfway per update, as when CD is off.
+        if (std::abs(state.grad[Length]) < kIdleGrad && state.x[Length] != 0.0) {
+            const double before = state.x[Length];
+            state.x[Length] = std::abs(before * 0.5) < 1e-3 ? 0.0 : before * 0.5;
+            state.step[Length] = state.x[Length] - before;
         }
         state.predictedChange = predicted;
         state.why = state.active == None ? (std::abs(state.error) > 1e-9 ? "no lever moves CD" : "on target") : "";

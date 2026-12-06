@@ -1518,9 +1518,17 @@ void MainComponent::updateModel(const bool loadDefaultPreset) {
                     silentStem = silentStem.dropLastCharacters(5);
                 const auto silentFile = silentStem.isNotEmpty() ? modelsDir().getChildFile(silentStem + ".onnx") : juce::File();
                 auto &hy = reductionId == 15 ? session.reductionTransformerHybridV16 : session.reductionTransformerHybridGroup;
-                if (reductionId == 15) // v1.6: which continuation model (cont_r4: melody; cont_r5: melody + TOP)
+                if (reductionId == 15) { // v1.6: which continuation model (cont_r4: melody; cont_r5: melody + TOP)
                     hy.setModel1Tokens(static_cast<bool>(parsedJson.getProperty("model1Melody", false)),
                                        static_cast<bool>(parsedJson.getProperty("model1Top", false)));
+                    // model 2's pedal notes: off by default (melody and chords only, Dec 6 2026)
+                    hy.setModel2Pedal(static_cast<bool>(parsedJson.getProperty("model2Pedal", false)));
+                    // R105's new-phrase threshold (0.5 = samplingV2); live: the Reduction Temperature widget
+                    hy.setModel2MelPhrase(static_cast<float>(static_cast<double>(parsedJson.getProperty("model2MelPhrase", 0.5))));
+                    // model 2's mix: chord notes x gain, melody + boost (live: the Reduction Temperature widget)
+                    hy.setModel2ChordGain(static_cast<float>(static_cast<double>(parsedJson.getProperty("model2ChordGain", 0.7))));
+                    hy.setModel2MelodyBoost(static_cast<int>(parsedJson.getProperty("model2MelodyBoost", 8)));
+                }
                 hy.setWaitMode(static_cast<GroupTokenEngine::Mode>(InformativeWaitReductionTransformer::modeFromName(
                     parsedJson.getProperty("iwMode", "unconstrained").toString())));
                 hy.setPrecompute(static_cast<bool>(parsedJson.getProperty("precompute", true)));

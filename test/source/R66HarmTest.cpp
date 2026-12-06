@@ -1,9 +1,11 @@
 #include <gtest/gtest.h>
 
+#include <VirtualOrch/reduction/HybridGroupReductionTransformer.h>
 #include <VirtualOrch/reduction/R66Harm.h>
 #include <VirtualOrch/reduction/R66HarmEngine.h>
 
 #include <algorithm>
+#include <map>
 #include <set>
 
 /**
@@ -272,4 +274,189 @@ TEST(R66HarmEngine, R105ANewPhraseNeedsPMelodyAtLeastHalf) {
     e.reset(0);
     EXPECT_TRUE(melodyNotes(e, 110).empty());
     EXPECT_GE(e.stats().melPhrMasked, 1);
+}
+
+TEST(R66HarmEngine, R105sThresholdIsASetting) {
+    MelScript model;
+    model.pianoBias = 2.0f; // p(melody) ~ 0.12: masked at 0.5 (the test above); at 0 the rule is off
+    HarmEngine e;
+    e.setModel(&model);
+    e.setSeed(1);
+    e.setMelPhrase(0.0);
+    e.reset(0);
+    melodyNotes(e, 110);
+    EXPECT_EQ(e.stats().melPhrMasked, 0);
+    EXPECT_DOUBLE_EQ(e.melPhrase(), 0.0);
+}
+
+// Piano onset groups (Dec 6 2026): a group closes 30 ms after its last note arrives; its notes join the context
+// together, at the first note's onset.
+TEST(R66HarmEngine, AnOnsetGroupClosesThirtyMsAfterItsLastNoteAndSitsAtOneOnset) {
+    HarmScript model;
+    HarmEngine e;
+    e.setModel(&model);
+    e.setSeed(1);
+    double wall = 0;
+    e.msClock = [&] { return wall; };
+    e.reset(0);
+    e.step(0);
+    e.step(75);
+    ASSERT_EQ(e.heldCount(), 1u);
+    // a rolled chord: C4 at 100, E4 25 ms later, G4 25 ms after that (onsets 100, 102, 105): gaps over 15 ms, one group
+    wall = 1000;
+    e.noteOn(100, 60, 80);
+    auto o = e.step(100);
+    EXPECT_EQ(e.stats().soundedHeld, 0); // the group is open
+    wall = 1025;
+    e.noteOn(102, 64, 80);
+    o = e.step(102);
+    wall = 1050;
+    e.noteOn(105, 67, 80);
+    o = e.step(105);
+    wall = 1079; // 29 ms after the last note: still open
+    o = e.step(107);
+    EXPECT_EQ(e.stats().soundedHeld, 0);
+    bool chordBefore = false;
+    for (const auto &x: e.contextEvents())
+        chordBefore = chordBefore || (x.kind == Kind::Piano && x.t >= 100);
+    EXPECT_FALSE(chordBefore); // nothing of the open group in the context yet
+    wall = 1080; // 30 ms after the last note: closed and resolved
+    o = e.step(108);
+    EXPECT_EQ(e.stats().soundedHeld, 1);
+    std::set<int32_t> onsets, pitches;
+    for (const auto &x: e.contextEvents())
+        if (x.kind == Kind::Piano) {
+            onsets.insert(x.t);
+            pitches.insert(x.p);
+        }
+    EXPECT_EQ(onsets, (std::set<int32_t>{100})); // all three at the first note's onset
+    EXPECT_EQ(pitches, (std::set<int32_t>{60, 64, 67}));
+}
+
+TEST(R66HarmEngine, ANoteAfterTheQuietWindowStartsANewGroup) {
+    HarmScript model;
+    HarmEngine e;
+    e.setModel(&model);
+    e.setSeed(1);
+    double wall = 0;
+    e.msClock = [&] { return wall; };
+    e.reset(0);
+    wall = 1000;
+    e.noteOn(100, 60, 80);
+    wall = 1040; // 40 ms later: a new onset
+    e.noteOn(104, 64, 80);
+    e.absorb(104);
+    wall = 1080;
+    e.absorb(108);
+    std::map<int32_t, int> perOnset;
+    for (const auto &x: e.contextEvents())
+        if (x.kind == Kind::Piano)
+            ++perOnset[x.t];
+    EXPECT_EQ(perOnset, (std::map<int32_t, int>{{100, 1}, {104, 1}}));
+}
+
+namespace {
+
+/** HarmScript that remembers its tokens (one float per cache row): after a chord's top note, TIME (the same onset) and
+ *  DUR, its next note is the melody G5. */
+class OnsetMelScript : public Model {
+public:
+    [[nodiscard]] auto layers() const -> int32_t override { return 1; }
+    [[nodiscard]] auto heads() const -> int32_t override { return 1; }
+    [[nodiscard]] auto headDim() const -> int32_t override { return 1; }
+    [[nodiscard]] auto vocabSize() const -> int32_t override { return R66H::kVocab; }
+    auto run(const Kv &past, const std::vector<int64_t> &ids, const std::vector<int64_t> & /*vels*/, Kv &present,
+             std::vector<float> &logits, std::vector<float> &velLogits) -> bool override {
+        present.key = past.key;
+        for (const auto id: ids)
+            present.key.push_back(static_cast<float>(id));
+        present.value = present.key;
+        present.rows = static_cast<int32_t>(present.key.size());
+        const auto &h = present.key;
+        const auto n = h.size();
+        logits.assign(static_cast<size_t>(R66H::kVocab), 0.0f);
+        if (n >= 3 && h[n - 3] == static_cast<float>(noteId(kOn, 67)) && h[n - 2] == 140.0f
+            && h[n - 1] == static_cast<float>(kDurOffset + 50)) {
+            logits[static_cast<size_t>(noteId(kMel, 79))] = 50.0f;
+        } else {
+            for (const int32_t t: {140, kDurOffset + 50, R66H::harmId(kOn, 0), noteId(kOn, 48),
+                                   shapeNId(shapeIndex({4, 7}), 3), noteId(kOn, 67)})
+                logits[static_cast<size_t>(t)] = 50.0f;
+        }
+        velLogits.assign(kVelLevels, 0.0f);
+        velLogits[8] = 50.0f;
+        return true;
+    }
+};
+
+} // namespace
+
+// Dec 6 2026: each held chord candidate is decoded on to its melody at the same onset (batched, before the piano
+// comes); the matched candidate's melody goes out with its chord, in the same step.
+TEST(R66HarmEngine, AMatchedChordPlaysItsPrecomputedMelodyInTheSameStep) {
+    OnsetMelScript model;
+    HarmEngine e;
+    e.setModel(&model);
+    e.setSeed(1);
+    e.reset(0);
+    e.step(0);
+    e.step(75);
+    ASSERT_EQ(e.heldCount(), 1u);
+    e.noteOn(100, 60, 80);
+    e.noteOn(100, 64, 80);
+    const auto o = e.step(110);
+    std::set<int32_t> chord, melody;
+    for (const auto &n: o.notes)
+        if (n.onsetCs == 100)
+            (n.kind == Kind::Mel ? melody : chord).insert(n.pitch);
+    EXPECT_EQ(chord, (std::set<int32_t>{48, 55, 67}));
+    EXPECT_EQ(melody, (std::set<int32_t>{79}));
+    EXPECT_EQ(e.stats().melPre, 1);
+    EXPECT_EQ(e.stats().soundedHeld, 1);
+}
+
+TEST(R66HarmEngine, APrecomputedMelodyASemitoneFromThePianoIsRefused) {
+    OnsetMelScript model;
+    HarmEngine e;
+    e.setModel(&model);
+    e.setSeed(1);
+    e.reset(0);
+    e.step(0);
+    e.step(75);
+    ASSERT_EQ(e.heldCount(), 1u);
+    e.noteOn(100, 60, 80);
+    e.noteOn(100, 64, 80);
+    e.noteOn(100, 78, 80); // F#5: G5 a semitone above it
+    const auto o = e.step(110);
+    for (const auto &n: o.notes)
+        EXPECT_FALSE(n.kind == Kind::Mel && n.pitch == 79);
+}
+
+// Model 2's mix (Dec 6 2026): chord notes x chordGain after r66_decode's / sqrt(n), melody notes + melodyBoost; gain 1
+// and boost 0 give r66_decode.write's velocity unchanged.
+TEST(HybridV16Mix, ChordsAreScaledAndTheMelodyIsBoosted) {
+    using H = HybridGroupReductionTransformer;
+    // level 60: 70; a 2-note chord / sqrt 2 = 49.5 -> 49 (half to even is not hit here)
+    EXPECT_EQ(H::model2Velocity(60, Kind::Chord, 2, 1.0f, 0), 49);
+    EXPECT_EQ(H::model2Velocity(60, Kind::Chord, 2, 0.7f, 8), 34);  // 49 x 0.7 = 34.3
+    EXPECT_EQ(H::model2Velocity(60, Kind::Chord, 1, 0.7f, 8), 49);  // a lone chord note: 70 x 0.7
+    EXPECT_EQ(H::model2Velocity(52, Kind::Mel, 1, 0.7f, 8), 70);    // 62 + 8
+    EXPECT_EQ(H::model2Velocity(52, Kind::Mel, 1, 1.0f, 0), 62);
+    EXPECT_EQ(H::model2Velocity(124, Kind::Mel, 1, 0.7f, 8), 127);  // capped
+    EXPECT_EQ(H::model2Velocity(124, Kind::Ped, 1, 0.7f, 8), 127);  // the pedal is left alone (134 -> 127)
+    EXPECT_EQ(H::model2Velocity(0, Kind::Chord, 4, 0.0f, 8), 1);    // never 0 (a note-off)
+    EXPECT_EQ(H::model2Velocity(60, Kind::Chord, 2, 0.7f, 8, false), 49); // no melody playing: kept
+}
+
+// The mix's "melody playing": a melody note sounding at t, or ended at most gap cs before it.
+TEST(R66HarmEngine, AMelodyIsPlayingWhileItSoundsAndForThePhraseGapAfter) {
+    HarmEngine e;
+    e.reset(0);
+    EXPECT_FALSE(e.melodyAround(100, R66H::kPhraseGap));
+    e.mirror(100, 50, 72, 64, true); // a melody 100..150 (model 1's, mirrored)
+    e.absorb(400, false);
+    EXPECT_FALSE(e.melodyAround(99, R66H::kPhraseGap));
+    EXPECT_TRUE(e.melodyAround(100, R66H::kPhraseGap));
+    EXPECT_TRUE(e.melodyAround(180, R66H::kPhraseGap)); // 30 cs after its end
+    EXPECT_FALSE(e.melodyAround(181, R66H::kPhraseGap));
 }

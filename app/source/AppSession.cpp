@@ -588,6 +588,12 @@ auto AppSession::bindActiveMusicBackend() -> void {
         outputPlayback.setSimultaneousModelActive([this] { return ! reductionTransformerHybridIW.usesSilentModel(); });
     else
         outputPlayback.setSimultaneousModelActive(nullptr);
+    // Hybrid v1.6: model 2 cuts its own clashes (R66 CUT_CLASH), so the OT's release on clash is off while it draws;
+    // model 1 cuts none, so the release applies while it does
+    if (&reduction == &reductionTransformerHybridV16)
+        orchestrationTransformer.setRtCutsClashes([this] { return ! reductionTransformerHybridV16.usesSilentModel(); });
+    else
+        orchestrationTransformer.setRtCutsClashes(nullptr);
 
     rebuildInputFilter();
 }
@@ -596,8 +602,6 @@ auto AppSession::setMusicModelArch(MusicModelArch arch) -> void {
     auto callback = activeReduction().onInputDataChanged;
 
     musicModelArch = arch;
-    // Hybrid v1.6 cuts clashes in the RT (R66's CUT_CLASH): the OT's own clash release is off while it is active
-    OrchestrationTransformer::rtCutsClashes.store(arch == MusicModelArch::DenseHybridV16);
     bindActiveMusicBackend();
     setOnInputDataChanged(std::move(callback));
     // the pedal's silence holds across a switch of model (the pause is the active reduction's own flag)

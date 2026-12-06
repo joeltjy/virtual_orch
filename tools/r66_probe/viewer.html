@@ -1,0 +1,285 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Model 2 Probe</title>
+<style>
+:root {
+  --bg: #fcfcfb; --panel: #f3f2ef; --ink: #0b0b0b; --ink2: #52514e; --ink3: #8a8983; --rule: #e2e1dc;
+  --piano: #b9b8b1; --chord: #2a78d6; --mel: #eb6834; --live: #1baf7a; --span: #eef4fc; --sel: #0b0b0b;
+  --ok: #1baf7a; --bad: #e34948; --warn: #eda100;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #1a1a19; --panel: #242422; --ink: #f0efec; --ink2: #c3c2b7; --ink3: #8f8e86; --rule: #34332f;
+    --piano: #5c5b55; --chord: #3987e5; --mel: #d95926; --live: #199e70; --span: #1f2733; --sel: #f0efec;
+    --ok: #199e70; --bad: #e66767; --warn: #c98500;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #1a1a19; --panel: #242422; --ink: #f0efec; --ink2: #c3c2b7; --ink3: #8f8e86; --rule: #34332f;
+  --piano: #5c5b55; --chord: #3987e5; --mel: #d95926; --live: #199e70; --span: #1f2733; --sel: #f0efec;
+  --ok: #199e70; --bad: #e66767; --warn: #c98500;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+header { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; padding: 10px 16px; border-bottom: 1px solid var(--rule); }
+header h1 { font-size: 15px; margin: 0 8px 0 0; font-weight: 600; }
+header label { color: var(--ink2); display: inline-flex; gap: 6px; align-items: center; }
+select, input[type=range] { accent-color: var(--chord); }
+select { background: var(--panel); color: var(--ink); border: 1px solid var(--rule); border-radius: 6px; padding: 3px 6px; }
+.legend { display: flex; gap: 14px; flex-wrap: wrap; color: var(--ink2); }
+.sw { display: inline-block; width: 12px; height: 8px; border-radius: 2px; margin-right: 5px; vertical-align: middle; }
+main { display: grid; grid-template-columns: minmax(0, 1fr) 420px; height: calc(100vh - 52px); }
+@media (max-width: 900px) { main { grid-template-columns: 1fr; height: auto; } #detail { max-height: none; } }
+#rollWrap { overflow: auto; position: relative; border-right: 1px solid var(--rule); }
+#detail { overflow: auto; padding: 14px 16px 40px; }
+#detail h2 { font-size: 14px; margin: 0 0 4px; }
+#detail h3 { font-size: 12px; margin: 16px 0 6px; color: var(--ink2); text-transform: uppercase; letter-spacing: .04em; }
+.muted { color: var(--ink2); }
+.small { font-size: 12px; }
+table { border-collapse: collapse; width: 100%; font-size: 12px; }
+th { text-align: left; color: var(--ink2); font-weight: 500; border-bottom: 1px solid var(--rule); padding: 3px 4px; }
+td { padding: 3px 4px; border-bottom: 1px solid var(--rule); vertical-align: middle; }
+tr.chosen td { font-weight: 600; background: color-mix(in srgb, var(--chord) 12%, transparent); }
+.bar { height: 8px; border-radius: 0 4px 4px 0; background: var(--chord); display: inline-block; vertical-align: middle; }
+.yes { color: var(--ok); } .no { color: var(--bad); }
+.stack { display: flex; height: 14px; border-radius: 4px; overflow: hidden; gap: 2px; margin: 4px 0; }
+.stack div { height: 100%; }
+.kv { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; }
+.tag { display: inline-block; padding: 1px 7px; border-radius: 9px; background: var(--panel); border: 1px solid var(--rule); font-size: 11px; }
+#tip { position: fixed; pointer-events: none; background: var(--panel); border: 1px solid var(--rule); color: var(--ink); padding: 6px 8px; border-radius: 6px; font-size: 12px; max-width: 320px; display: none; z-index: 5; box-shadow: 0 2px 8px rgba(0,0,0,.12); }
+svg text { fill: var(--ink2); font-size: 10px; }
+.hit { cursor: pointer; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Model 2 probe</h1>
+  <label>Run <select id="run"></select></label>
+  <label>Zoom <input id="zoom" type="range" min="1" max="12" step="0.5" value="2"></label>
+  <label><input id="showLive" type="checkbox"> live model 2 notes</label>
+  <div class="legend">
+    <span><span class="sw" style="background:var(--piano)"></span>piano</span>
+    <span><span class="sw" style="background:var(--chord)"></span>replay chord</span>
+    <span><span class="sw" style="background:var(--mel)"></span>replay melody</span>
+    <span><span class="sw" style="border:1.5px solid var(--live)"></span>live model 2</span>
+  </div>
+  <span class="muted small" id="summary"></span>
+</header>
+<main>
+  <div id="rollWrap"><div style="display:flex;width:max-content"><svg id="labels" width="54" style="position:sticky;left:0;z-index:2;flex:none"></svg><svg id="roll"></svg></div></div>
+  <div id="detail"><p class="muted">Click a marker or a note. Lanes: <b>held chords</b> (filled: fired at the piano onset, ✕: dropped), <b>melody</b> (drawn after a match / continuations / precomputed), <b>proposals</b> (every draw, by what became of it).</p></div>
+</main>
+<div id="tip"></div>
+<script>
+const RUNS = /*DATA*/[];
+const NAMES = ['C','C#','D','Eb','E','F','F#','G','Ab','A','Bb','B'];
+const nn = p => NAMES[p % 12] + (Math.floor(p / 12) - 1);
+const sec = cs => (cs / 100).toFixed(2) + ' s';
+const pct = x => (x * 100).toFixed(x < 0.01 ? 2 : 1) + '%';
+const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+const OUTCOME = [
+  ['played', 'played', '--chord'],
+  ['held', 'held for the piano', '--chord'],
+  ['continuation played', 'continuation', '--mel'],
+  ['discarded', 'discarded: piano first', '--ink3'],
+  ['piano expected', 'piano expected', '--piano'],
+  ['no-chord marker', 'no-chord marker', '--rule'],
+  ['melody deferred', 'melody deferred', '--mel'],
+  ['refused', 'refused (invariant)', '--bad'],
+  ['nothing allowed', 'nothing allowed', '--warn'],
+];
+const outcomeOf = o => OUTCOME.find(x => o.startsWith(x[0])) || ['?', o, '--ink3'];
+
+const runSel = document.getElementById('run');
+RUNS.forEach((r, i) => runSel.add(new Option(r.label, i)));
+let R, sel = null;
+
+function prep(run) {
+  const d = { keys: [], notes: [], live: [], props: [], matches: [], after: [], conts: [], groups: [], spans: [], updates: {} };
+  for (const e of run.events) {
+    if (e.ev === 'key') d.keys.push(e);
+    else if (e.ev === 'note') d.notes.push(e);
+    else if (e.ev === 'live') d.live.push(e);
+    else if (e.ev === 'proposal') d.props.push(e);
+    else if (e.ev === 'match') d.matches.push(e);
+    else if (e.ev === 'after') d.after.push(e);
+    else if (e.ev === 'cont') d.conts.push(e);
+    else if (e.ev === 'group') d.groups.push(e);
+    else if (e.ev === 'span') d.spans.push(e);
+    else if (e.ev === 'update') d.updates[e.id] = e;
+  }
+  for (const n of d.notes) { const u = d.updates[n.id]; n.d0 = n.d; if (u) n.d = u.d; }
+  d.notes = d.notes.filter(n => n.d > 0);
+  d.heldBy = {};
+  for (const p of d.props) if (p.outcome.startsWith('held')) d.heldBy[p.t] = p;
+  const sp = d.spans[0] || { from: 0, to: 1000 };
+  d.t0 = sp.from - 300; d.t1 = sp.to + 300;
+  return d;
+}
+
+const LANES = [['held chords', 22], ['melody', 22], ['proposals', 30]];
+const LANE_H = LANES.reduce((a, l) => a + l[1], 0) + 18;
+const PLO = 28, PHI = 100, ROW = 6;
+
+function draw() {
+  const z = +document.getElementById('zoom').value;
+  const showLive = document.getElementById('showLive').checked;
+  const W = Math.ceil((R.t1 - R.t0) * z) + 10, H = LANE_H + (PHI - PLO + 1) * ROW + 24;
+  const svg = document.getElementById('roll');
+  svg.setAttribute('width', W); svg.setAttribute('height', H);
+  const X = t => 4 + (t - R.t0) * z, Y = p => LANE_H + (PHI - p) * ROW;
+  let s = '', lab = `<rect width="54" height="${H}" fill="var(--bg)"/><line x1="53.5" x2="53.5" y1="0" y2="${H}" stroke="var(--rule)"/>`;
+  for (const sp of R.spans) s += `<rect x="${X(sp.from)}" y="0" width="${(sp.to - sp.from) * z}" height="${H}" fill="var(--span)"/>`;
+  for (let p = PLO; p <= PHI; p++) if (p % 12 === 0) { s += `<line x1="0" x2="${W}" y1="${Y(p) + ROW}" y2="${Y(p) + ROW}" stroke="var(--rule)"/>`; lab += `<text x="4" y="${Y(p) + ROW}">${nn(p)}</text>`; }
+  for (let t = Math.ceil(R.t0 / 100) * 100; t <= R.t1; t += 100) {
+    s += `<line x1="${X(t)}" x2="${X(t)}" y1="${LANE_H - 14}" y2="${H}" stroke="var(--rule)" stroke-width="${t % 500 ? .5 : 1}"/>`;
+    if (t % 500 === 0 || z >= 1.5) s += `<text x="${X(t) + 2}" y="${LANE_H - 4}">${(t / 100).toFixed(0)}s</text>`;
+  }
+  let y = 2;
+  for (const [name, h] of LANES) { lab += `<text x="4" y="${y + h / 2 + 3}">${name}</text>`; s += `<line x1="0" x2="${W}" y1="${y + h}" y2="${y + h}" stroke="var(--rule)"/>`; y += h; }
+  for (const k of R.keys) s += `<rect class="hit" data-k="key" data-i="${R.keys.indexOf(k)}" x="${X(k.t)}" y="${Y(k.pitch)}" width="${Math.max(1.5, k.d * z)}" height="${ROW - 1}" rx="1.5" fill="var(--piano)"/>`;
+  if (showLive) R.live.forEach((n, i) => s += `<rect x="${X(n.t)}" y="${Y(n.pitch) - .5}" width="${Math.max(2, n.d * z)}" height="${ROW}" rx="1.5" fill="none" stroke="var(--live)" stroke-width="1.2" stroke-dasharray="3 2"/>`);
+  R.notes.forEach((n, i) => s += `<rect class="hit" data-k="note" data-i="${i}" x="${X(n.t)}" y="${Y(n.pitch)}" width="${Math.max(2, n.d * z)}" height="${ROW - 1}" rx="1.5" fill="var(${n.kind === 'mel' ? '--mel' : '--chord'})" stroke="var(--bg)" stroke-width=".8"/>`);
+  // lane 1: held chords at their match
+  const l1 = 2 + LANES[0][1] / 2;
+  R.matches.forEach((m, i) => {
+    const fired = m.chosen >= 0, x = X(m.t);
+    s += fired ? `<circle class="hit" data-k="match" data-i="${i}" cx="${x}" cy="${l1}" r="5" fill="var(--chord)" stroke="var(--bg)" stroke-width="2"/>`
+               : `<g class="hit" data-k="match" data-i="${i}"><rect x="${x - 6}" y="${l1 - 6}" width="12" height="12" fill="transparent"/><path d="M${x - 4} ${l1 - 4}L${x + 4} ${l1 + 4}M${x + 4} ${l1 - 4}L${x - 4} ${l1 + 4}" stroke="var(--bad)" stroke-width="2"/></g>`;
+  });
+  // lane 2: melody decisions
+  const l2 = 2 + LANES[0][1] + LANES[1][1] / 2;
+  R.after.forEach((a, i) => {
+    const ok = a.result === 'played';
+    s += `<rect class="hit" data-k="after" data-i="${i}" x="${X(a.t) - 4}" y="${l2 - 4}" width="8" height="8" rx="2" fill="${ok ? 'var(--mel)' : 'none'}" stroke="var(--mel)" stroke-width="1.5"/>`;
+  });
+  R.conts.forEach((c, i) => s += `<path class="hit" data-k="cont" data-i="${i}" d="M${X(c.t)} ${l2 - 5}l5 9h-10z" fill="none" stroke="var(--mel)" stroke-width="1.3"/>`);
+  R.props.forEach((p, i) => { if (p.continuation && p.outcome === 'continuation played') s += `<path class="hit" data-k="prop" data-i="${i}" d="M${X(p.t)} ${l2 - 5}l5 9h-10z" fill="var(--mel)"/>`; });
+  // lane 3: proposals (ticks at the drawn time, row by outcome)
+  const top3 = 2 + LANES[0][1] + LANES[1][1];
+  R.props.forEach((p, i) => {
+    if (p.continuation) return;
+    const o = outcomeOf(p.outcome), row = OUTCOME.indexOf(o) % 3;
+    s += `<rect class="hit" data-k="prop" data-i="${i}" x="${X(p.t) - 1.5}" y="${top3 + 3 + row * 8}" width="3" height="7" rx="1" fill="var(${o[2]})"/>`;
+  });
+  if (sel) {
+    const x = X(sel.t);
+    s += `<line x1="${x}" x2="${x}" y1="0" y2="${H}" stroke="var(--sel)" stroke-width="1" stroke-dasharray="2 3"/>`;
+  }
+  const cols = {};
+  const labels = document.getElementById('labels');
+  labels.setAttribute('height', H);
+  labels.innerHTML = lab.replace(/var\((--[\w-]+)\)/g, (m, v) => cols[v] || (cols[v] = css(v)));
+  svg.innerHTML = s.replace(/var\((--[\w-]+)\)/g, (m, v) => cols[v] || (cols[v] = css(v))); // SVG attributes do not read CSS variables
+}
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => draw());
+
+function stack(slot) {
+  if (!slot) return '';
+  const parts = [['piano', slot.piano, '--piano'], ['melody (allowed)', slot.melOK, '--mel'], ['melody (masked)', slot.melMasked, '--warn'],
+                 ['chord (allowed)', slot.chordOK, '--chord'], ['chord (masked)', slot.chordMasked, '--ink3'], ['pedal', slot.ped, '--live']];
+  const other = Math.max(0, 1 - parts.reduce((a, p) => a + p[1], 0));
+  parts.push(['other', other, '--rule']);
+  return `<div class="stack">${parts.filter(p => p[1] > 0.002).map(p => `<div title="${p[0]} ${pct(p[1])}" style="width:${p[1] * 100}%;background:var(${p[2]})"></div>`).join('')}</div>
+    <div class="small muted">${parts.filter(p => p[1] > 0.005).map(p => `<span class="sw" style="background:var(${p[2]})"></span>${p[0]} ${pct(p[1])}`).join(' &nbsp; ')}</div>`;
+}
+const options = o => o && o.length ? `<table><tr><th>allowed option</th><th>p</th></tr>${o.map(([l, p]) => `<tr><td>${l.replace(/(\d+)$/, (m) => nn(+m))}</td><td>${pct(p)}</td></tr>`).join('')}</table>` : '<p class="muted small">no allowed option</p>';
+const voic = v => (v || []).map(nn).join(' ');
+const pianoAt = t => R.keys.filter(k => k.t <= t + 10 && k.t + k.d > t).map(k => k.pitch).sort((a, b) => a - b);
+
+function candTable(cands, chosen) {
+  const maxP = Math.max(...cands.map(c => c.p), 1e-9);
+  return `<table><tr><th>#</th><th>harmony</th><th>p</th><th>voicing</th>${cands[0] && 'fits' in cands[0] ? '<th>fits piano</th><th>rules</th>' : ''}<th>melody</th></tr>
+  ${cands.map((c, r) => `<tr class="${r === chosen ? 'chosen' : ''}"><td>${r + 1}</td><td>${c.harm === 'none' ? '<span class="muted">no label</span>' : c.harm}</td>
+   <td><span class="bar" style="width:${Math.round(60 * c.p / maxP)}px;${c.p < 0.1 ? 'opacity:.45' : ''}"></span> ${pct(c.p)}</td><td>${voic(c.voicing)}</td>
+   ${'fits' in c ? `<td class="${c.fits ? 'yes' : 'no'}">${c.fits ? '✓' : '✕'}</td><td class="${c.invariant ? 'yes' : 'no'}">${c.invariant ? '✓' : '✕'}</td>` : ''}
+   <td>${c.mel != null ? nn(c.mel) : ''}</td></tr>`).join('')}</table>
+   <p class="small muted">The first candidate with p ≥ 10% that fits the piano and breaks no rule fires. p is p(harmony), renormalised over the allowed harmonies. Melody = the melody note decoded with that chord before the piano came (played with it if it still passes the rules).</p>`;
+}
+
+function show(kind, i) {
+  const D = document.getElementById('detail');
+  let h = '';
+  if (kind === 'match') {
+    const m = R.matches[i]; sel = m;
+    const g = R.groups.find(g => g.t === m.t);
+    const hp = R.heldBy[m.heldT];
+    const played = R.notes.filter(n => Math.abs(n.t - m.t) <= 2);
+    h += `<h2>Piano onset at ${sec(m.t)}: ${m.chosen >= 0 ? 'chord fired (candidate ' + (m.chosen + 1) + ')' : 'nothing fired'}</h2>
+      <p class="muted">${m.why}. Piano struck: <b>${g ? g.pitches.map(nn).join(' ') : '?'}</b>${g && g.onsets ? ` (onsets ${[...new Set(g.onsets)].map(sec).join(', ')})` : ''}; held down: ${pianoAt(m.t).map(nn).join(' ')}.</p>
+      <h3>Candidates</h3>${candTable(m.cands, m.chosen)}
+      <h3>Melody with the chord</h3><p>${m.melody}${m.melWanted ? ' · a melody was also proposed for this onset and is drawn after the match' : ''}</p>`;
+    if (played.length) h += `<h3>What sounded</h3><p>${played.map(n => `<span class="tag">${n.kind} ${nn(n.pitch)} ${n.d} cs${n.d !== n.d0 ? ' (cut from ' + n.d0 + ')' : ''}</span>`).join(' ')}</p>`;
+    if (hp) h += `<h3>How it was proposed (at ${sec(hp.now)}, for ${sec(hp.t)})</h3>
+      <div class="kv small"><span class="muted">p(this time)</span><span>${pct(hp.pTime)}</span><span class="muted">p(no-chord marker)</span><span>${pct(hp.pMarker)}</span><span class="muted">p(this length)</span><span>${pct(hp.pDur)}</span></div>
+      <p class="small">At the note slot the model wanted:</p>${stack(hp.slot)}`;
+  } else if (kind === 'prop') {
+    const p = R.props[i]; sel = p;
+    h += `<h2>Proposal for ${sec(p.t)}: ${p.kind}${p.kind === 'chord' ? ' ' + (p.harm || '') + ' ' + voic(p.voicing) : p.pitch != null ? ' ' + nn(p.pitch) : ''}</h2>
+      <p><span class="tag">${p.outcome}</span> <span class="muted small">drawn at ${sec(p.now)}${p.d != null ? ', length ' + p.d + ' cs' : ''}</span></p>
+      <div class="kv small">${p.pTime != null ? `<span class="muted">p(this time)</span><span>${pct(p.pTime)}</span>` : ''}${p.pMarker != null ? `<span class="muted">p(no-chord marker)</span><span>${pct(p.pMarker)}</span>` : ''}${p.pChosen != null ? `<span class="muted">p(chosen token)</span><span>${pct(p.pChosen)}</span>` : ''}</div>
+      ${p.slot ? '<h3>Note slot</h3>' + stack(p.slot) + options(p.options) : ''}
+      ${p.cands ? '<h3>Top harmonies (held)</h3>' + candTable(p.cands, -1) : ''}`;
+  } else if (kind === 'after' || kind === 'cont') {
+    const a = (kind === 'after' ? R.after : R.conts)[i]; sel = a;
+    h += `<h2>${kind === 'after' ? 'Melody drawn after the match' : 'Continuation offered'} at ${sec(a.t)}</h2>
+      <p><span class="tag">${a.result}</span>${a.pitch != null ? ' ' + nn(a.pitch) + ' ' + a.d + ' cs' : ''}${a.of != null ? ' <span class="muted">after ' + nn(a.of) + '</span>' : ''}</p>
+      ${a.phraseGated ? '<p class="small">Blocked by the new-phrase gate (R105): a phrase start needs p(melody) ≥ 50% over the allowed notes.</p>' : ''}
+      ${kind === 'cont' ? '<p class="small muted">R106: kept only if p(allowed melody) ≥ 50%.</p>' : ''}
+      ${a.slot ? '<h3>Note slot (TIME fixed at the onset)</h3>' + stack(a.slot) + options(a.options) : ''}`;
+  } else if (kind === 'note') {
+    const n = R.notes[i]; sel = n;
+    const m = R.matches.find(m => Math.abs(m.t - n.t) <= 2);
+    const p = R.props.find(p => p.t === n.t && (p.outcome === 'played' || p.outcome === 'continuation played') && p.pitch === n.pitch);
+    h += `<h2>${n.kind === 'mel' ? 'Melody' : 'Chord'} note ${nn(n.pitch)} at ${sec(n.t)}</h2><p class="muted">${n.d} cs${n.d !== n.d0 ? ' (cut from ' + n.d0 + ')' : ''}, velocity ${n.vel}, sent at ${sec(n.now)}. Piano down: ${pianoAt(n.t).map(nn).join(' ')}</p>`;
+    if (m) { show('match', R.matches.indexOf(m)); return; }
+    if (p) { show('prop', R.props.indexOf(p)); return; }
+  } else if (kind === 'key') {
+    const k = R.keys[i]; sel = k;
+    h += `<h2>Piano ${nn(k.pitch)} at ${sec(k.t)}</h2><p class="muted">${k.d} cs, velocity ${k.vel}</p>`;
+    const g = R.groups.find(g => g.onsets && g.onsets.includes(k.t) && g.pitches.includes(k.pitch));
+    if (g) h += `<p>In the onset group at ${sec(g.t)}: ${g.pitches.map(nn).join(' ')}</p>`;
+  }
+  D.innerHTML = h;
+  draw();
+}
+
+const tip = document.getElementById('tip');
+function tipText(kind, i) {
+  if (kind === 'match') { const m = R.matches[i], c = m.cands[m.chosen]; return `${sec(m.t)} · ${m.chosen >= 0 ? `fired ${c.harm} ${voic(c.voicing)} (p ${pct(c.p)})` : m.why}`; }
+  if (kind === 'prop') { const p = R.props[i]; return `${sec(p.t)} · ${p.kind} ${p.kind === 'chord' ? (p.harm || '') : p.pitch != null ? nn(p.pitch) : ''} · ${p.outcome}`; }
+  if (kind === 'after') { const a = R.after[i]; return `${sec(a.t)} · melody after match: ${a.result}${a.pitch != null ? ' ' + nn(a.pitch) : ''}`; }
+  if (kind === 'cont') { const a = R.conts[i]; return `${sec(a.t)} · continuation: ${a.result}`; }
+  if (kind === 'note') { const n = R.notes[i]; return `${n.kind} ${nn(n.pitch)} · ${sec(n.t)} · ${n.d} cs`; }
+  if (kind === 'key') { const k = R.keys[i]; return `piano ${nn(k.pitch)} · ${sec(k.t)} · ${k.d} cs`; }
+  return '';
+}
+const svgEl = document.getElementById('roll');
+svgEl.addEventListener('mousemove', e => {
+  const t = e.target.closest('.hit');
+  if (!t) { tip.style.display = 'none'; return; }
+  tip.textContent = tipText(t.dataset.k, +t.dataset.i);
+  tip.style.display = 'block';
+  tip.style.left = Math.min(e.clientX + 12, innerWidth - 330) + 'px'; tip.style.top = (e.clientY + 14) + 'px';
+});
+svgEl.addEventListener('mouseleave', () => tip.style.display = 'none');
+svgEl.addEventListener('click', e => { const t = e.target.closest('.hit'); if (t) show(t.dataset.k, +t.dataset.i); });
+
+function load(i) {
+  R = prep(RUNS[i]);
+  const fired = R.matches.filter(m => m.chosen >= 0).length;
+  document.getElementById('summary').textContent = `${R.matches.length} held chords matched, ${fired} fired · ${R.notes.filter(n => n.kind === 'chord').length} chord notes, ${R.notes.filter(n => n.kind === 'mel').length} melody notes · ${R.props.length} proposals`;
+  sel = null; draw();
+  const z = +document.getElementById('zoom').value, sp = R.spans[0];
+  if (sp) document.getElementById('rollWrap').scrollLeft = Math.max(0, (sp.from - R.t0) * z - 20);
+}
+runSel.onchange = () => load(+runSel.value);
+document.getElementById('zoom').oninput = draw;
+document.getElementById('showLive').onchange = draw;
+load(0);
+</script>
+</body>
+</html>

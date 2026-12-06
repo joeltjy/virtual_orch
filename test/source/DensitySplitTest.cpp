@@ -277,6 +277,24 @@ TEST(DensitySplit, cdWithoutTheTremoloPadLeavesThetaAndDeltaAtRest) {
     EXPECT_GT(c.current().x[CdController::Size], 0.0);
 }
 
+// Dec 6 2026: delta (every duration's tilt) reaches CD only through tremolo; once no tremolo plays its gradient is 0
+// and the step left it where it was (the 14:21 log: 1.43 for the rest of the session, every note at the longest
+// duration). It now relaxes halfway per update while it has no effect.
+TEST(DensitySplit, cdLengthRelaxesWhenNoTremoloPlays) {
+    const BoostMode mode{false, false}; // the ordinary step moves theta and delta
+    CdController c;
+    Plant plant;
+    run(c, plant, 12.0, 30);
+    const double high = c.current().x[CdController::Length];
+    ASSERT_GT(high, 0.1) << "the tremolo pad on: delta lengthens the tremolo notes";
+    plant.tremoloPad = false; // the tremolo is gone
+    c.tick(plant.input(c.current(), 12.0));
+    EXPECT_NEAR(c.current().x[CdController::Length], 0.5 * high, 1e-9) << "halfway per update";
+    run(c, plant, 12.0, 12);
+    EXPECT_DOUBLE_EQ(c.current().x[CdController::Length], 0.0);
+    EXPECT_GT(c.current().x[CdController::Size], 0.0) << "the other levers carry on";
+}
+
 TEST(DensitySplit, cdStepsAreBoundedPerUpdate) {
     CdController c;
     Plant plant;

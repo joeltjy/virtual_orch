@@ -15,9 +15,14 @@ namespace R66 {
 /**
  * The R66 ONNX export (orchestration/overnight/export_r66_onnx.py): input_ids, vel_ids [B, n], past_key / past_value
  * [L, B, H, R, D] -> logits [B, 55793] (last position), vel_logits [B, 16], present_key / present_value. Positions come
- * from the cache rows (learned positions, at most 1024). KV on the host; the CUDA provider is tried first on Linux.
- * runBranches tiles the branches' pasts into one batch on CUDA; on the CPU it runs them one by one (ORT's CPU batch
- * of 8 at 600 rows took 1.5 s against 26 ms a single step, mobile01 Dec 5 2026).
+ * from the cache rows (learned positions, at most 1024). The CUDA provider is tried first on Linux.
+ * On CUDA (Dec 6 2026) the KV stays in GPU memory: present_* are bound to device memory and fed back as the next
+ * past_*; a batched call's present is shared by its branches (each Kv refers to its branch), and a batch whose
+ * pasts are not already one tensor in order is gathered on the device (cudaMemcpy2D from the provider's cudart).
+ * Before, every call copied the whole cache GPU -> host -> GPU (per branch): 8 branches at 600 rows took 244-480 ms,
+ * so a held chord's top-8 harmony search (4 calls) took ~1-1.5 s and model 2 ran ~1 s late.
+ * On the CPU runBranches runs the branches one by one (ORT's CPU batch of 8 at 600 rows took 1.5 s against 26 ms a
+ * single step, mobile01 Dec 5 2026).
  */
 class OnnxModel : public Model {
 public:
@@ -34,10 +39,18 @@ public:
              std::vector<float> &logits, std::vector<float> &velLogits) -> bool override;
     auto runBranches(const std::vector<const Kv *> &pasts, const std::vector<std::vector<int64_t>> &ids,
                      const std::vector<std::vector<int64_t>> &vels, std::vector<Kv> *presents,
-                     std::vector<std::vector<float>> &logits) -> bool override;
+                     std::vector<std::vector<float>> &logits,
+                     std::vector<std::vector<float>> *velLogits = nullptr) -> bool override;
     auto cut(Kv &kv, int32_t rows) -> void override;
+    /** True when the KV cache stays in GPU memory (CUDA session + cudart found). */
+    [[nodiscard]] auto deviceKv() const -> bool { return gpu != nullptr; }
+    struct Gpu;
 
 private:
+    /** The GPU path: one call over pasts (batch = pasts.size(), equal rows), ids / vels B x n flattened. `out` gets
+     *  the device present (an internal type); logits / velLogits B rows. */
+    auto runOnGpu(const std::vector<const Kv *> &pasts, std::vector<int64_t> ids, std::vector<int64_t> vels, int32_t n,
+                  std::shared_ptr<void> &out, std::vector<float> &logits, std::vector<float> &velLogits) -> bool;
     /** kv's rows on the host ([L][H][R][D]), from its tensors if it has them. */
     auto host(const Kv &kv, std::vector<float> &key, std::vector<float> &value) const -> void;
     /** One call: past keys / values [L][B][H][R][D] (count floats each, may be read-only views); ids / vels B x n. Fills
@@ -46,6 +59,7 @@ private:
                 std::vector<int64_t> vels, int32_t n, std::shared_ptr<void> &present, std::vector<float> &logits,
                 std::vector<float> &velLogits) -> bool;
     std::shared_ptr<Ort::Session> session;
+    std::shared_ptr<Gpu> gpu; // set on CUDA with cudart: the device KV path
     bool onCuda = false;
     int32_t L = 12, H = 12, D = 64, V = 0;
 };

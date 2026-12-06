@@ -1488,9 +1488,14 @@ auto GroupTokenEngine::drawBody(int32_t onsetCs, int32_t minPitch, bool pianoAll
         applyTdDurationTaper(biased);
         l1 = &biased;
     }
+    // a melody note's length without the length lever (Joel, Dec 6 2026: OD / CD act on the accompaniment only); the
+    // duration comes before the pitch says melody, so it is redrawn from these if the note is one
+    std::vector<float> untilted;
     if (cfg.chordBeta.has_value()) { // DensitySplit: alpha's length lever (and its curve)
         if (l1 != &biased)
             biased = *l1;
+        if (cfg.melodySplit && cfg.durationTilt != 0.0f)
+            untilted = biased;
         applyDurationTilt(biased, kDur0 + cfg.minDurationCs, kDur0 + cfg.maxDurationCs + 1, true);
         l1 = &biased;
     }
@@ -1547,6 +1552,14 @@ auto GroupTokenEngine::drawBody(int32_t onsetCs, int32_t minPitch, bool pianoAll
     }
     const bool melodyNote = note >= kMel0 && note < kMel0 + 128;
     if (melodyNote) { // v1.6 cont: a melody note is never grouped: its velocity
+        int32_t melDur = dur;
+        if (! untilted.empty()) { // its length without the length lever
+            const int32_t d2 = pickDuration(untilted, {{kDur0 + cfg.minDurationCs, kDur0 + cfg.maxDurationCs + 1}});
+            if (d2 >= 0 && d2 != dur) {
+                melDur = d2;
+                desired.back() = melDur; // [onset][dur][melody pitch]: the context gets the length it plays
+            }
+        }
         desired.push_back(note);
         const auto *lv = logitsFor(desired);
         if (lv == nullptr)
@@ -1554,7 +1567,7 @@ auto GroupTokenEngine::drawBody(int32_t onsetCs, int32_t minPitch, bool pianoAll
         const int32_t v = pick(*lv, {{kVel0 + 8, kVel0 + 121}}, cfg.otherTemperature, cfg.minP, 8);
         if (v < 0)
             return std::nullopt;
-        OutNote m{onsetCs, dur - kDur0, note - kMel0, v - kVel0, false};
+        OutNote m{onsetCs, melDur - kDur0, note - kMel0, v - kVel0, false};
         m.melody = true;
         return m;
     }

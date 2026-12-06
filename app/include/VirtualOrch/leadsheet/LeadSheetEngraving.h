@@ -117,6 +117,14 @@ struct KeySpelling {
 [[nodiscard]] auto keySpelling(const std::optional<Key> &key) -> std::optional<KeySpelling>;
 [[nodiscard]] auto spell(int pitch, bool flats) -> Spelled;
 [[nodiscard]] auto spellKey(int pitch, const KeySpelling &ks) -> Spelled;
+/** The line-of-fifths position of a chord name's root ("F" -1, "C" 0, "Eb" -3, "F#" 6); nullopt if not a name. */
+[[nodiscard]] auto rootFifths(const std::string &name) -> std::optional<int>;
+/**
+ * A pitch spelled for the chord over it: a note in the key (no key: C major) keeps the key's spelling; any other
+ * takes the sharp or flat spelling nearest the root on the line of fifths (over F: Eb, over B: D#; ties: the key's
+ * side, flats without a key).
+ */
+[[nodiscard]] auto spellNearRoot(int pitch, int rootPos, const std::optional<KeySpelling> &ks) -> Spelled;
 /** A chord name ("Db", "Ebm7") respelled for the key. */
 [[nodiscard]] auto respell(const std::string &name, const std::optional<KeySpelling> &ks) -> std::string;
 [[nodiscard]] auto isFlatName(const std::string &name) -> bool;
@@ -151,6 +159,9 @@ struct ViewState {
     std::vector<ProvNote> prov;
     double nowTick = 0.0;
     int beatsPerBar = 4;
+    /** Spelling by chord (Dec 6 2026; false = the prototype): a note outside the key takes the spelling nearest the
+     * chord's root on the line of fifths (over F: Eb, not D#), see spellNearRoot. The app sets it. */
+    bool chordSpelling = false;
 };
 
 /**
@@ -161,9 +172,12 @@ struct ViewState {
  * speculative run's beats past the clock included; rows may hold generated notes up to t) and the nowbar and the
  * bars around it follow clockCs, placed between the committed beats when the clock lies inside them. Without it
  * the clock is t (the prototype).
+ * chordSpelling (Dec 6 2026, the app): ViewState::chordSpelling, and a chord whose root is outside the key keeps its
+ * own name (Eb in G major stays Eb; the prototype respells it D#).
  */
 [[nodiscard]] auto buildViewState(const Snapshot &A, const std::vector<NoteRow> &rows, const std::optional<Key> &key,
-                                  double t, std::optional<double> clockCs = std::nullopt) -> std::optional<ViewState>;
+                                  double t, std::optional<double> clockCs = std::nullopt,
+                                  bool chordSpelling = false) -> std::optional<ViewState>;
 
 // ------------------------------------------------------------------ engraving
 

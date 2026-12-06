@@ -278,10 +278,24 @@ public:
      * chord against long tremolo chords still sounding. SampleRender "releaseOnClash" (default true).
      */
     static inline std::atomic<bool> releaseOnClash{true};
-    /** Hybrid v1.6 cuts clashes in the RT (R66's CUT_CLASH): the release above is off while it is active (AppSession). */
-    static inline std::atomic<bool> rtCutsClashes{false};
+    /**
+     * Hybrid v1.6's model 2 cuts clashes in the RT (R66's CUT_CLASH): the release above is off while it draws. Model 1
+     * cuts none, so the release stays on while it does (Joel, Dec 6 2026: with the release off for all of v1.6, the
+     * continuation's held notes rang through every new chord: 74-92% of Passionate's onsets had a semitone clash).
+     * Set by AppSession::bindActiveMusicBackend; empty = the release always applies.
+     */
+    auto setRtCutsClashes(std::function<bool()> provider) -> void {
+        const juce::SpinLock::ScopedLockType lock(rtCutsClashesLock);
+        rtCutsClashes = std::move(provider);
+    }
+    [[nodiscard]] auto rtCutsClashesNow() const -> bool {
+        const juce::SpinLock::ScopedLockType lock(rtCutsClashesLock);
+        return rtCutsClashes ? rtCutsClashes() : false;
+    }
 
 private:
+    std::function<bool()> rtCutsClashes;
+    mutable juce::SpinLock rtCutsClashesLock;
     juce::Atomic<int> modeStorage{static_cast<int>(OrchestrationMode::Jam)};
     std::atomic<float> lastThreadLoopMs{0.0f};
 

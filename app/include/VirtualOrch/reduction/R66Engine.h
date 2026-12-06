@@ -42,11 +42,13 @@ public:
                      std::vector<float> &logits, std::vector<float> &velLogits) -> bool = 0;
     /**
      * Branches with their own pasts (same rows), the same number of tokens each: the logits of each branch's last
-     * token; `presents` (may be null) each branch's KV. Default: one run per branch; the ONNX model batches them.
+     * token; `presents` (may be null) each branch's KV; `velLogits` (may be null) each branch's velocity head. Default:
+     * one run per branch; the ONNX model batches them.
      */
     virtual auto runBranches(const std::vector<const Kv *> &pasts, const std::vector<std::vector<int64_t>> &ids,
                              const std::vector<std::vector<int64_t>> &vels, std::vector<Kv> *presents,
-                             std::vector<std::vector<float>> &logits) -> bool;
+                             std::vector<std::vector<float>> &logits,
+                             std::vector<std::vector<float>> *velLogits = nullptr) -> bool;
     /** Keep the first `rows` rows (default: the host layout, cutRows). */
     virtual auto cut(Kv &kv, int32_t rows) -> void;
     std::string lastError;

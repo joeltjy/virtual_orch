@@ -24,6 +24,9 @@
  */
 namespace leadsheet {
 
+/** A look-ahead copy finished at its horizon: beats, melody and chords past it dropped, the rest committed by it. */
+[[nodiscard]] auto clipToHorizon(Snapshot s, double horizonS) -> Snapshot;
+
 class LeadSheetRunner {
 public:
     /** params: the tracker's settings (the prototype's by default; the app's viewer uses liveTrackerParams()). */

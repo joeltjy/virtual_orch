@@ -729,3 +729,17 @@ Stormy lowered to below E4 (Joel, 15:30): 1 run, RT median 56 (was 61), range 33
   otherwise). OD and CD now steer model 1 (continuation) only.
 - 49aaa6f (duration temperature 1.0 / min-p 0, WAIT ceiling 0.8) was cherry-picked on top. The δ curve uses the
   duration draws' temperature. The numbers above were measured at 0.5 / 0.25.
+
+## v1.6 model 1: accompaniment only, reset on a new target, δ relaxes (Dec 6 2026)
+
+From the 14:21 live log (every preset 20 s, piano silent): Passionate's δ went 0.4 → 2.3 in 2 s while θ ramped, θ was
+then cut and δ stayed at 1.43 for the rest of the session (its gradient is 0 without tremolo). With α 4–6 carried
+over, Passionate again and Heroic drew the longest duration (995 cs) ~96% of the time, 8–9-note groups every ~10 cs,
+the melody on one pitch. β cut to −1.6 after the overshoot left one item per onset, and the melody (the first item
+at an onset) mostly lost to a group. All model-agnostic:
+- OD / B / N count the accompaniment only; melody durations are drawn without δ.
+- Every lever and the OD guard reset when the TD, the preset's OD or an override changes.
+- δ halves per update while |d log2 CD / dδ| < 1e-3 (no tremolo playing).
+- The OT's release on clash is off only while model 2 draws (it was off for all of v1.6).
+Not measured yet: needs a live run or renders through the presets.
+

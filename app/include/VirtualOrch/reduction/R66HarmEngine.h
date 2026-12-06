@@ -4,6 +4,7 @@
 #include "VirtualOrch/reduction/R66Harm.h"
 
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <algorithm>
@@ -71,12 +72,45 @@ public:
         int pedDeferred = 0, pedAfter = 0, pedAfterNone = 0; // R94
         int melShift = 0, melShiftCut = 0, melShortKeep = 0, melMinRedrawn = 0; // R98, R102
         int melLegato = 0, melPhrMasked = 0, melCont = 0, melContNone = 0;  // R104, R105, R106
+        // the melody precomputed with each held chord candidate (Dec 6 2026): played with its chord, refused at the
+        // match (the rules with the real piano; drawn after the match instead), or none (the branch's next event was
+        // at a later onset, or not a melody note)
+        int melPre = 0, melPreRefused = 0, melPreNone = 0;
         double modelMs = 0, topkMs = 0;
         std::vector<int> topkRank;
     };
 
     auto setModel(Model *m) -> void { model = m; }
     auto setSeed(uint64_t seed) -> void { rng.seed(seed); }
+    /** Pedal notes (program 42) offered (Joel, Dec 6 2026: off in the app for now: melody and chords only). Off, a
+     *  proposal's NOTE slot is masked to the piano, the melody and on-onset chords; nothing waits for a pedal (R94). */
+    auto setPedal(bool on) -> void { pedalOn = on; }
+    /** R105's threshold (--melphr, default 0.5): a melody note that starts a new phrase (no melody sounding in the last
+     *  30 cs) needs p(melody) >= this at its slot. 0 = off; above 1 = no new phrase ever starts. Dec 6 2026: a setting. */
+    auto setMelPhrase(double p) -> void { melPhr = p; }
+    [[nodiscard]] auto melPhrase() const -> double { return melPhr; }
+    /**
+     * Piano onset groups (Joel, Dec 6 2026): a group closes once no new piano note has arrived for quietMs (30) since
+     * its last one, so a chord played together is decided 30 ms after its last note (Joel's playing, Dec 6: keys of
+     * one chord a median 6 ms apart; 15 ms kept 66% of chords whole, 30 ms keeps 90%; separate onsets were never
+     * closer than 84 ms. A split chord's first part is fitted alone and clashes with the rest); a note more than spanCs
+     * (10) after the group's first onset starts a new group (a fast run is not one endless group). The group's notes
+     * join the context when it closes, all at its first note's onset. Before: notes within 5 cs of the first, closed 10
+     * cs after it (a chord's orchestra ~100 ms after the first key), each note in the context at its own onset.
+     */
+    auto setGroupTiming(double quietMs, int32_t spanCs) -> void {
+        groupQuietMs = quietMs;
+        groupSpanCs = spanCs;
+    }
+    /** Wall clock in ms for the quiet window (the app: the hi-res timer); unset: the engine's cs clock x 10 (tests). */
+    std::function<double()> msClock;
+    /** Debug (unset in the app): one line per precomputed melody decision and per matched chord's melody. */
+    std::function<void(const std::string &)> trace;
+    /** Viewer (unset in the app; tools/r66_probe): one JSON object per decision: each proposal with its probabilities
+     *  and what became of it, each piano onset group, each held chord's match (every candidate, p, fit), each
+     *  precomputed melody and each melody drawn after a match or as a continuation. */
+    std::function<void(const std::string &)> probe;
+    [[nodiscard]] auto pedal() const -> bool { return pedalOn; }
     /** The mood preset's pitch bounds (RegisterRange; v1.4's clampToRegister): the orchestra's bass, melody, pedal
      *  and top notes stay within [low, high]; a doubling outside is refused. The piano's guesses are not bounded. */
     auto setPitchBounds(int32_t low, int32_t high) -> void {
@@ -84,6 +118,9 @@ public:
         pitchHi = std::clamp(high, pitchLo, 108);
     }
     auto reset(int32_t nowCs) -> void;
+    /** A melody is playing at t: a melody note (model 2's, or model 1's mirrored melody) sounds at t or ended at most
+     *  gapCs before it (the transformer's mix: chords are only turned down under a melody). */
+    [[nodiscard]] auto melodyAround(int32_t t, int32_t gapCs) const -> bool;
     /** Piano input (absolute cs). */
     auto noteOn(int32_t onsetCs, int32_t pitch, int32_t velocity) -> void;
     auto noteOff(int32_t onsetCs, int32_t pitch, int32_t durationCs) -> void;
@@ -124,7 +161,9 @@ public:
         std::optional<Event> e;      // empty: nothing allowed at the drawn time
         std::vector<Event> top;      // on-onset chords: the ranked candidates
         std::vector<double> topP;
+        std::vector<std::optional<Event>> topMel; // each candidate's melody at its onset, decoded with it (batched)
         int64_t contOf = -1; // R106: a melody continuation of this melody event (decided at its key, no clock move)
+        std::string info;    // probe only: the proposal's probabilities (JSON members)
     };
 
 private:
@@ -136,12 +175,19 @@ private:
         int32_t genKey = 0;
         std::vector<Event> top;
         std::vector<double> topP; // each candidate's p(harmony) (R85: >= kMinP to play)
+        std::vector<std::optional<Event>> topMel; // each candidate's precomputed melody (Proposal::topMel)
         bool melWanted = false; // R86: a melody drawn for its onset waits for the match
         bool pedWanted = false; // R94: a pedal drawn for its onset waits for the match
     };
+    /** probe: one proposal's record (its info + what became of it) */
+    auto probeProposal(const Proposal &p, const char *outcome) -> void;
+    int32_t probeNow = 0;
+    std::string lastForcedInfo; // probe: drawForced's slot
     struct Group {
         int32_t t = 0;
         std::vector<int32_t> pitches;
+        std::vector<Event> notes; // the piano events, into the context at t when the group closes
+        double lastMs = 0;        // when its last note arrived
     };
     struct MirrorNote {
         int32_t on, dur, pitch, vel;
@@ -157,11 +203,15 @@ private:
     auto syncContext(int32_t nowCs) -> bool;
     auto desiredTokens(std::vector<int64_t> &ids, std::vector<int64_t> &vels) const -> void;
     auto takeInput(int32_t nowCs, Out &out) -> void;
-    auto pianoArrived(const Event &piano, Out &out) -> void;
+    auto pianoArrived(const Event &piano, double arrivedMs, Out &out) -> void;
     auto resolveGroup(const Group &g, Out &out) -> void;
     auto flushMirrored(int32_t nowCs, bool all) -> void;
     auto propose(int32_t nowCs) -> Proposal;
     auto topkHarm(const Event &e) -> std::pair<std::vector<Event>, std::vector<double>>;
+    std::vector<std::optional<Event>> lastTopMel; // topkHarm: its candidates' melodies (aligned with its candidates)
+    /** topkHarm's calls 5-7: each candidate's branch decoded on (batched) to a melody note at its onset, or none. */
+    auto precomputeMelodies(const Event &e, const std::vector<Event> &cands, const std::vector<Kv> &p4,
+                            const std::vector<int32_t> &topTok) -> std::vector<std::optional<Event>>;
     /** R66H::allowedNotes with this engine's keys and holds. */
     auto notesAllowed(const Events &ev, int32_t t, int32_t lastKeyCs, const std::vector<int32_t> &progs) const -> std::vector<int32_t>;
     /** An event drawn at a fixed onset tp (r66_replay sample_event(force_t=tp, force_prog=prog)): melody (R86) or pedal (R94). */
@@ -198,9 +248,14 @@ private:
     std::vector<float> lastLogits, lastVel;
     int32_t lastKey = 0;
     int32_t refused = 0;
+    bool pedalOn = true;
+    double melPhr = R66H::kMelPhr;
     bool resolving = false; // step (drawing) vs absorb: only a drawing model 2 resolves held chords / cuts
     std::vector<PianoNote> piano;           // for MELSEMI's keys still down
     std::vector<Event> pianoQueue;          // arrived, not yet in the context
+    std::vector<double> pianoArrivedMs;     // pianoQueue's arrival times (msClock)
+    double groupQuietMs = 30.0;
+    int32_t groupSpanCs = 10;
     std::optional<Group> openGroup;          // the piano onset group being collected
     std::vector<Held> held;
     int32_t pitchLo = 21, pitchHi = 108;

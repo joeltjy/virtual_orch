@@ -1,5 +1,6 @@
 #include "VirtualOrch/leadsheet/LeadSheetRunner.h"
 
+#include <cmath>
 #include <chrono>
 
 namespace leadsheet {
@@ -83,6 +84,23 @@ auto LeadSheetRunner::waitIdle() -> void {
     idle.wait(lock, [this] { return queue.empty() && ! busy && futureSeq == futureDone; });
 }
 
+auto clipToHorizon(Snapshot s, double horizonS) -> Snapshot {
+    const auto h = static_cast<int32_t>(std::lround(horizonS * 100.0));
+    std::erase_if(s.beats, [&](const Snapshot::Beat &b) { return b.t > h; });
+    const auto nBeats = static_cast<int>(s.beats.size());
+    std::erase_if(s.melody, [&](const Snapshot::Mel &m) { return m.beat >= nBeats; });
+    std::erase_if(s.chords, [&](const Snapshot::Chord &c) { return c.unit >= 2 * nBeats; });
+    for (auto &b: s.beats)
+        b.commit = std::min(b.commit, h);
+    for (auto &m: s.melody) {
+        m.commit = std::min(m.commit, h);
+        m.qoCommit = std::min(m.qoCommit, h);
+    }
+    for (auto &c: s.chords)
+        c.commit = std::min(c.commit, h);
+    return s;
+}
+
 auto LeadSheetRunner::loop() -> void {
     using Clock = std::chrono::steady_clock;
     // a speculative run is rebuilt at once when the future changes; when only the heard run moved on, at most every
@@ -159,7 +177,12 @@ auto LeadSheetRunner::loop() -> void {
                         spec.noteOff(n.id, n.off);
                 }
                 spec.advanceTo(horizon);
-                snap = std::make_shared<const Snapshot>(exportSnapshot(spec.get()));
+                // Dec 6 2026: the copy is finished at its horizon (as the end of a piece), so the tracker commits the
+                // last ~1-2 s it would otherwise hold back for more notes; only what lies within the horizon is kept,
+                // committed at the horizon. Those last beats assume silence after the horizon; the copy is rebuilt as
+                // generation goes on, and the look-ahead is drawn faded.
+                spec.finishAll();
+                snap = std::make_shared<const Snapshot>(clipToHorizon(exportSnapshot(spec.get()), horizon));
                 covers = horizon;
                 lastSpec = t0;
             }

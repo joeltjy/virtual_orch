@@ -75,6 +75,8 @@ WorkspacePage::WorkspacePage(AppSession &sessionIn) : session(sessionIn) {
                      UiConstants::workspaceAddMenuTdViewerItem);
         menu.addItem(UiConstants::workspaceAddMenuOnsetGapsItemId,
                      UiConstants::workspaceAddMenuOnsetGapsItem);
+        menu.addItem(UiConstants::workspaceAddMenuModelDelayItemId,
+                     UiConstants::workspaceAddMenuModelDelayItem);
         menu.addItem(UiConstants::workspaceAddMenuActiveModelItemId,
                      UiConstants::workspaceAddMenuActiveModelItem);
         menu.addItem(UiConstants::workspaceAddMenuUserSelectionItemId,
@@ -151,6 +153,8 @@ WorkspacePage::WorkspacePage(AppSession &sessionIn) : session(sessionIn) {
                                    canvas.addWidgetByType(UiConstants::workspaceWidgetTypeTdViewer);
                                else if (result == UiConstants::workspaceAddMenuOnsetGapsItemId)
                                    canvas.addWidgetByType(UiConstants::workspaceWidgetTypeOnsetGaps);
+                               else if (result == UiConstants::workspaceAddMenuModelDelayItemId)
+                                   canvas.addWidgetByType(UiConstants::workspaceWidgetTypeModelDelay);
                                else if (result == UiConstants::workspaceAddMenuActiveModelItemId)
                                    canvas.addWidgetByType(UiConstants::workspaceWidgetTypeActiveModel);
                                else if (result == UiConstants::workspaceAddMenuUserSelectionItemId)

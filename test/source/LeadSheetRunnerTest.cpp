@@ -1,3 +1,4 @@
+#include <cmath>
 #include <gtest/gtest.h>
 
 #include <VirtualOrch/leadsheet/LeadSheetRunner.h>
@@ -92,15 +93,20 @@ TEST(LeadSheetRunner, aLookAheadIsTrackedOnACopyAndRolledBackWhenItGoes) {
         }
     ASSERT_FALSE(future.empty());
     withFuture.advanceTo(horizon);
+    const auto unfinished = exportSnapshot(withFuture.get());
+    withFuture.finishAll(); // Dec 6 2026: the copy is finished at its horizon and clipped to it
     runner.setFuture(future, horizon);
     runner.waitIdle();
     auto [snap, covers] = runner.snapshotWithHorizon();
     ASSERT_NE(snap, nullptr);
     EXPECT_DOUBLE_EQ(covers, horizon);
     EXPECT_GE(runner.speculativeRuns(), 1);
-    const auto want = exportSnapshot(withFuture.get());
+    const auto want = clipToHorizon(exportSnapshot(withFuture.get()), horizon);
     const auto heard = exportSnapshot(heardOnly.get());
     EXPECT_GT(want.beats.size(), heard.beats.size()) << "the look-ahead commits beats past the heard clock";
+    EXPECT_GT(want.melody.size(), unfinished.melody.size()) << "finishing commits the notes held back at the horizon";
+    for (const auto &b: want.beats)
+        EXPECT_LE(b.t, std::lround(horizon * 100.0));
     ASSERT_EQ(snap->beats.size(), want.beats.size());
     for (size_t i = 0; i < want.beats.size(); ++i)
         EXPECT_EQ(snap->beats[i].t, want.beats[i].t);

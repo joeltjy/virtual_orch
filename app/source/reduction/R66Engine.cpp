@@ -35,10 +35,12 @@ auto progOf(int32_t noteToken) -> int32_t { return (noteToken - kNoteOffset) / 1
 
 auto Model::runBranches(const std::vector<const Kv *> &pasts, const std::vector<std::vector<int64_t>> &ids,
                         const std::vector<std::vector<int64_t>> &vels, std::vector<Kv> *presents,
-                        std::vector<std::vector<float>> &logits) -> bool {
+                        std::vector<std::vector<float>> &logits, std::vector<std::vector<float>> *velLogits) -> bool {
     logits.assign(pasts.size(), {});
     if (presents != nullptr)
         presents->assign(pasts.size(), {});
+    if (velLogits != nullptr)
+        velLogits->assign(pasts.size(), {});
     for (size_t i = 0; i < pasts.size(); ++i) {
         Kv present;
         std::vector<float> vel;
@@ -46,6 +48,8 @@ auto Model::runBranches(const std::vector<const Kv *> &pasts, const std::vector<
             return false;
         if (presents != nullptr)
             (*presents)[i] = std::move(present);
+        if (velLogits != nullptr)
+            (*velLogits)[i] = std::move(vel);
     }
     return true;
 }

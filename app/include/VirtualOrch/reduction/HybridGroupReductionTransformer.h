@@ -116,6 +116,45 @@ public:
         model1Melody.store(melody);
         model1Top.store(top);
     }
+    /**
+     * The Model Delay widget (Dec 6 2026): every note sent, with how far ahead of the clock it went out (lead, cs; < 0
+     * = late), and model 2's step times. Kept for the last 60 s of wall time.
+     */
+    struct DelaySample {
+        int64_t wallMs = 0;
+        int32_t leadCs = 0;
+        bool model2 = false;
+    };
+    struct StepSample {
+        int64_t wallMs = 0;
+        float ms = 0;
+    };
+    [[nodiscard]] auto delaySamples() const -> std::vector<DelaySample>;
+    [[nodiscard]] auto model2Steps() const -> std::vector<StepSample>;
+    /** Model 2's KV cache stays on the GPU (R66::OnnxModel::deviceKv). */
+    [[nodiscard]] auto model2DeviceKv() const -> bool;
+    /** v1.6: model 2's pedal notes (checkpoint JSON "model2Pedal", default false: Joel, Dec 6 2026, melody and chords
+     *  only for now). Applied at the next stream reset (Start). */
+    auto setModel2Pedal(bool on) -> void { model2Pedal.store(on); }
+    /** v1.6: model 2's new-phrase threshold (R105; checkpoint JSON "model2MelPhrase", default 0.5; the Reduction
+     *  Temperature widget's "New phrase" slider). Applied at model 2's next step. */
+    auto setModel2MelPhrase(float p) -> void { model2MelPhrase.store(p); }
+    [[nodiscard]] auto getModel2MelPhrase() const -> float { return model2MelPhrase.load(); }
+    /** v1.6: model 2's mix (Joel, Dec 6 2026: a decent melody under chords too loud). Each melody note's velocity +
+     *  melodyBoost (default 8); a chord note's x chordGain (default 0.7, ~ -6 dB; after the / sqrt(n)) only while a
+     *  melody is playing (a melody note sounds at its onset or ended <= 30 cs before: R66H::kPhraseGap), else its
+     *  velocity is kept. Checkpoint
+     *  JSON "model2ChordGain" / "model2MelodyBoost"; live: the Reduction Temperature widget. Only what is played: the
+     *  models' contexts keep the model's own velocity. */
+    auto setModel2ChordGain(float g) -> void { model2ChordGain.store(g); }
+    [[nodiscard]] auto getModel2ChordGain() const -> float { return model2ChordGain.load(); }
+    auto setModel2MelodyBoost(int32_t v) -> void { model2MelodyBoost.store(v); }
+    [[nodiscard]] auto getModel2MelodyBoost() const -> int32_t { return model2MelodyBoost.load(); }
+    /** The velocity a model 2 note is played at: r66_decode.write's (level + 10, 20..127; a chord note of a group of
+     *  n > 1 voiced notes / sqrt(n), at least 20), then the mix (melody + melodyBoost; a chord x chordGain if
+     *  underMelody; 1..127). */
+    [[nodiscard]] static auto model2Velocity(int32_t level, R66::Kind kind, int32_t groupSize, float chordGain, int32_t melodyBoost,
+                                             bool underMelody = true) -> int32_t;
     /** Tests: v1.6's model 1 backend and model 2 (owned). */
     auto initV16WithModels(std::unique_ptr<StreamingKv::Backend> silent, std::unique_ptr<R66::Model> harm) -> void;
     /** Tests: other backends (owned). */
@@ -240,6 +279,14 @@ private:
     auto mirrorIntoHarm(const Token &sent, bool melody) -> void;
     std::atomic<bool> model1Melody{false};
     std::atomic<bool> model1Top{false};
+    std::atomic<bool> model2Pedal{false};
+    std::atomic<float> model2MelPhrase{0.5f};
+    std::atomic<float> model2ChordGain{0.7f};
+    std::atomic<int32_t> model2MelodyBoost{8};
+    auto recordDelay(int32_t onsetCs, bool model2) -> void;
+    mutable std::mutex delayMutex;
+    std::deque<DelaySample> delays;
+    std::deque<StepSample> steps2;
     /** Model 2's settings (v1.4's; split out of applySettings so v1.6 can follow both). */
     auto applyWaitSettings(GroupTokenEngine::Settings &w, const GroupTokenEngine::Settings &s,
                            GroupTokenEngine::Settings::InputCut inputCut, int32_t minOnset, bool biases, int32_t low,
@@ -372,6 +419,16 @@ private:
     std::mutex itemMutex;
     std::deque<ItemRecord> itemRecords; // the reduction's items, for OD / B / N
     auto dropItemsFrom(int32_t cs) -> void;
+    /** The density targets the OD / CD levers were learnt for: a change resets them (resetDensityLevers). */
+    struct DensityTargets {
+        int32_t td = 0, presetOd = 0, odOverride = 0;
+        double cdOverride = 0.0;
+        auto operator==(const DensityTargets &o) const -> bool {
+            return td == o.td && presetOd == o.presetOd && odOverride == o.odOverride && cdOverride == o.cdOverride;
+        }
+    };
+    std::optional<DensityTargets> lastDensityTargets;
+    auto resetDensityLevers(const DensityTargets &to) -> void;
     std::atomic<bool> tdResetRequested{false};
     std::atomic<bool> tdSoftResetRequested{false};
     int64_t lastTdTickMs = -1;

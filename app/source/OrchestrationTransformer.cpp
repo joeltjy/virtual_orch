@@ -1,4 +1,5 @@
 #include "VirtualOrch/OrchestrationTransformer.h"
+#include "VirtualOrch/MelodyNotes.h"
 #include "VirtualOrch/DensitySplit.h"
 #include "VirtualOrch/reduction/GroupChord.h"
 #include "VirtualOrch/CurrentKey.h"
@@ -761,6 +762,8 @@ auto OrchestrationTransformer::releaseClashingHeldNotes(const OrchestrationNote 
     for (auto &held: outputHistory) {
         if (held.token.keyId >= 0 || held.sourceNoteId < 0 || held.token.note == static_cast<int32_t>(Vocab::ClearQueue))
             continue; // the model's notes only (not the pianist's orchestrated keys)
+        if (MelodyNotes::is(held.sourceNoteId))
+            continue; // a melody note is never released (Joel, Dec 6 2026)
         const int32_t start = held.token.time;
         const int32_t length = held.token.getRealDuration();
         if (start >= at || start + length <= at)

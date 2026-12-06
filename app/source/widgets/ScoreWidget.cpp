@@ -698,9 +698,9 @@ auto ScoreWidget::timerCallback() -> void {
             std::stable_sort(ahead.begin(), ahead.end(), [](const NoteRow &a, const NoteRow &b) {
                 return a.onsetCs != b.onsetCs ? a.onsetCs < b.onsetCs : a.pitch < b.pitch;
             });
-            st = buildViewState(*snap, ahead, key, horizonCs, clock, true);
+            st = buildViewState(*snap, ahead, key, horizonCs, clock, true, true); // chord spelling, repeats merged
         } else {
-            st = buildViewState(*snap, rows, key, clock, std::nullopt, true);
+            st = buildViewState(*snap, rows, key, clock, std::nullopt, true, true);
         }
     }
     // the readout: how far past the clock the generation is tracked, and how far the committed lead sheet reaches

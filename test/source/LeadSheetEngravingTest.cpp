@@ -457,4 +457,43 @@ TEST(LeadSheetSpelling, AChromaticNoteIsSpelledNearTheChordsRoot) {
     EXPECT_FALSE(rootFifths("N.C.").has_value());
 }
 
+
+// Repeated notes (Dec 6 2026, the app): one pitch again with no rest between is one note; a rest keeps them apart.
+TEST(LeadSheetView, RepeatedNotesWithNoRestBetweenAreMerged) {
+    Snapshot A;
+    for (int i = 0; i <= 12; ++i)
+        A.beats.push_back({i * 50, i * 50 + 10});
+    const auto mel = [&](int pitch, int beat, int releaseHalfBeats = -1) {
+        Snapshot::Mel m;
+        m.pitch = pitch;
+        m.beat = beat;
+        if (releaseHalfBeats >= 0) {
+            m.hasQo = true;
+            m.qoNum = releaseHalfBeats;
+            m.qoDen = 2;
+        }
+        A.melody.push_back(m);
+    };
+    mel(76, 0);    // E5 E5 E5 (the last released at beat 2.5)
+    mel(76, 1);
+    mel(76, 2, 5);
+    mel(79, 4);    // G5 G5 (released at 5.5)
+    mel(79, 5, 11);
+    mel(79, 7);    // G5 again after a rest
+    const std::vector<NoteRow> rows;
+    const auto plain = buildViewState(A, rows, std::nullopt, 600.0);
+    ASSERT_TRUE(plain.has_value());
+    EXPECT_EQ(plain->treble.size(), 6u) << "the prototype keeps every note";
+    const auto merged = buildViewState(A, rows, std::nullopt, 600.0, std::nullopt, false, true);
+    ASSERT_TRUE(merged.has_value());
+    ASSERT_EQ(merged->treble.size(), 3u);
+    EXPECT_EQ(merged->treble[0].pitch, 76);
+    EXPECT_EQ(merged->treble[0].s, 0);
+    EXPECT_EQ(merged->treble[0].e, 60); // to its release at beat 2.5
+    EXPECT_EQ(merged->treble[1].pitch, 79);
+    EXPECT_EQ(merged->treble[1].s, 96);
+    EXPECT_EQ(merged->treble[1].e, 132);
+    EXPECT_EQ(merged->treble[2].s, 168); // the rest keeps it apart
+}
+
 } // namespace virtual_orch_test

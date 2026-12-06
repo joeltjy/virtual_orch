@@ -301,7 +301,7 @@ auto respell(const std::string &name, const std::optional<KeySpelling> &ks) -> s
 // ============================================================================ view state
 
 auto buildViewState(const Snapshot &A, const std::vector<NoteRow> &rows, const std::optional<Key> &key, double t,
-                    std::optional<double> clockCs, bool chordSpelling) -> std::optional<ViewState> {
+                    std::optional<double> clockCs, bool chordSpelling, bool mergeRepeats) -> std::optional<ViewState> {
     std::vector<Snapshot::Beat> beats;
     for (const auto &b: A.beats)
         if (b.commit <= t)
@@ -388,6 +388,16 @@ auto buildViewState(const Snapshot &A, const std::vector<NoteRow> &rows, const s
         const int gap = line[i + 1].s - line[i].e;
         if (gap > 0 && gap < TPB / 2)
             line[i].e = line[i + 1].s;
+    }
+    // repeated notes (the app, Dec 6 2026): one pitch again with no rest between -> one note
+    if (mergeRepeats) {
+        std::vector<LineNote> merged;
+        for (const auto &m: line)
+            if (! merged.empty() && merged.back().pitch == m.pitch && m.s <= merged.back().e)
+                merged.back().e = std::max(merged.back().e, m.e);
+            else
+                merged.push_back(m);
+        line = std::move(merged);
     }
     // the grand staff: to the bass staff below A3, back to the treble above D4
     bool low = false;

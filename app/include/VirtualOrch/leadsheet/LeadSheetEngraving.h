@@ -174,10 +174,12 @@ struct ViewState {
  * the clock is t (the prototype).
  * chordSpelling (Dec 6 2026, the app): ViewState::chordSpelling, and a chord whose root is outside the key keeps its
  * own name (Eb in G major stays Eb; the prototype respells it D#).
+ * mergeRepeats (Dec 6 2026, the app): consecutive melody notes of one pitch with no rest between them (after the
+ * short rests are absorbed) are written as one note.
  */
 [[nodiscard]] auto buildViewState(const Snapshot &A, const std::vector<NoteRow> &rows, const std::optional<Key> &key,
                                   double t, std::optional<double> clockCs = std::nullopt,
-                                  bool chordSpelling = false) -> std::optional<ViewState>;
+                                  bool chordSpelling = false, bool mergeRepeats = false) -> std::optional<ViewState>;
 
 // ------------------------------------------------------------------ engraving
 

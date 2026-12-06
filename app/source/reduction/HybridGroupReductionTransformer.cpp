@@ -11,6 +11,7 @@
 #include <chrono>
 
 #include "VirtualOrch/KeyLanding.h"
+#include "VirtualOrch/MelodyNotes.h"
 #include "VirtualOrch/OpLog.h"
 #include "VirtualOrch/PolyphonyCap.h"
 #include "VirtualOrch/RegisterRange.h"
@@ -1095,6 +1096,8 @@ auto HybridGroupReductionTransformer::generate(int32_t now) -> bool {
                     static_cast<int32_t>(DenseVocab::NoteOffset) + n.pitch, outVelocity};
         token.noteId = nextNoteId.fetch_add(1, std::memory_order_relaxed);
         token.chordShape = n.shape; // v1.4: a group is its bass + SHAPE x N
+        if (n.melody)
+            MelodyNotes::mark(token.noteId); // the OT's clash release leaves it alone
         // OD and CD count the accompaniment only (Joel, Dec 6 2026): a melody note is neither an onset nor an item
         // (cutting B to bring an overshoot down used to cut the melody: the first item at an onset is melody or a group)
         if (! n.melody) {
@@ -1343,6 +1346,8 @@ auto HybridGroupReductionTransformer::generateV16Model2(int32_t now) -> bool {
         inputData.insert(inputData.end(), quad.begin(), quad.end());
         Token token{n.onsetCs, static_cast<int32_t>(DenseVocab::DurOffset) + dur, static_cast<int32_t>(DenseVocab::NoteOffset) + n.pitch, playedVel};
         token.noteId = nextNoteId.fetch_add(1, std::memory_order_relaxed);
+        if (n.kind == R66::Kind::Mel)
+            MelodyNotes::mark(token.noteId); // the OT's clash release leaves it alone
         pushOutputToken(token);
         afterOutputDelivered(token);
         recordDelay(n.onsetCs, true);

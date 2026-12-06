@@ -49,3 +49,12 @@ target_link_libraries(R66Probe
         juce::juce_recommended_config_flags
         juce::juce_recommended_warning_flags)
 target_compile_definitions(R66Probe PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+
+# cont_ref: an independent sampler for v1.6's model 1 (cont_r5), outside GroupTokenEngine (the ONNX call only).
+juce_add_console_app(ContRef PRODUCT_NAME "cont_ref")
+target_sources(ContRef PRIVATE cont_ref/Main.cpp)
+target_include_directories(ContRef PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../app/include ${ONNXRUNTIME_INCLUDE})
+target_link_directories(ContRef PRIVATE ${ONNXRUNTIME_LIB_DIR})
+target_link_libraries(ContRef PRIVATE onnxruntime VirtualOrchLibrary juce::juce_audio_utils
+    PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
+target_compile_definitions(ContRef PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)

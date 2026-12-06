@@ -1,5 +1,7 @@
 #include "VirtualOrch/leadsheet/LeadSheetRunner.h"
 
+#include <chrono>
+
 namespace leadsheet {
 
 LeadSheetRunner::LeadSheetRunner() : worker([this] { loop(); }) {}
@@ -41,6 +43,31 @@ auto LeadSheetRunner::advanceTo(double nowS) -> void {
     push({Command::Kind::Advance, 0, nowS});
 }
 
+auto LeadSheetRunner::setFuture(std::vector<FutureNote> notes, double horizonS) -> void {
+    {
+        const std::lock_guard<std::mutex> lock(mutex);
+        future = std::make_shared<const std::vector<FutureNote>>(std::move(notes));
+        futureHorizon = horizonS;
+        ++futureSeq;
+    }
+    wake.notify_one();
+}
+
+auto LeadSheetRunner::snapshotHorizon() const -> double {
+    const std::lock_guard<std::mutex> lock(mutex);
+    return publishedHorizon;
+}
+
+auto LeadSheetRunner::snapshotWithHorizon() const -> std::pair<std::shared_ptr<const Snapshot>, double> {
+    const std::lock_guard<std::mutex> lock(mutex);
+    return {published, publishedHorizon};
+}
+
+auto LeadSheetRunner::speculativeRuns() const -> int {
+    const std::lock_guard<std::mutex> lock(mutex);
+    return specRuns;
+}
+
 auto LeadSheetRunner::snapshot() const -> std::shared_ptr<const Snapshot> {
     const std::lock_guard<std::mutex> lock(mutex);
     return published;
@@ -53,33 +80,49 @@ auto LeadSheetRunner::isCurrent() const -> bool {
 
 auto LeadSheetRunner::waitIdle() -> void {
     std::unique_lock<std::mutex> lock(mutex);
-    idle.wait(lock, [this] { return queue.empty() && ! busy; });
+    idle.wait(lock, [this] { return queue.empty() && ! busy && futureSeq == futureDone; });
 }
 
 auto LeadSheetRunner::loop() -> void {
+    using Clock = std::chrono::steady_clock;
+    // a speculative run is rebuilt at once when the future changes; when only the heard run moved on, at most every
+    // kSpecEvery (the copy and up to a few seconds of tracking cost tens of ms)
+    constexpr auto kSpecEvery = std::chrono::milliseconds(100);
     auto feeder = std::make_unique<TrackerFeeder>();
+    double heardT = 0.0;
     uint64_t gen = 0;
     size_t lastBeats = 0, lastMelody = 0, lastChords = 0;
     bool lastMeter = false;
+    bool lastSpeculative = false;
+    auto lastSpec = Clock::time_point{};
     for (;;) {
         std::vector<Command> batch;
         uint64_t batchGen = 0;
+        std::shared_ptr<const std::vector<FutureNote>> fut;
+        double horizon = 0.0;
+        bool futureChanged = false;
+        uint64_t seq = 0;
         {
             std::unique_lock<std::mutex> lock(mutex);
             busy = false;
             idle.notify_all();
-            wake.wait(lock, [this] { return quit || ! queue.empty(); });
+            wake.wait(lock, [this] { return quit || ! queue.empty() || futureSeq != futureDone; });
             if (quit)
                 return;
             batch.swap(queue);
             batchGen = generation;
+            fut = future;
+            horizon = futureHorizon;
+            seq = futureSeq;
+            futureChanged = futureSeq != futureDone;
             busy = true;
         }
-        bool fresh = false;
+        bool fresh = false, advanced = false;
         for (const auto &c: batch) {
             switch (c.kind) {
             case Command::Kind::Reset:
                 feeder = std::make_unique<TrackerFeeder>();
+                heardT = 0.0;
                 fresh = true;
                 break;
             case Command::Kind::On:
@@ -90,23 +133,49 @@ auto LeadSheetRunner::loop() -> void {
                 break;
             case Command::Kind::Advance:
                 feeder->advanceTo(c.t);
+                heardT = std::max(heardT, c.t);
+                advanced = true;
                 break;
             }
         }
         gen = batchGen;
         const auto &A = feeder->get();
-        const bool changed = fresh || A.beats().size() != lastBeats || A.melody().size() != lastMelody
-                             || A.chordCommits().size() != lastChords || A.meter().has_value() != lastMeter;
-        if (! changed)
-            continue;
+        const bool heardChanged = fresh || A.beats().size() != lastBeats || A.melody().size() != lastMelody
+                                  || A.chordCommits().size() != lastChords || A.meter().has_value() != lastMeter;
         lastBeats = A.beats().size();
         lastMelody = A.melody().size();
         lastChords = A.chordCommits().size();
         lastMeter = A.meter().has_value();
-        auto snap = std::make_shared<const Snapshot>(exportSnapshot(A));
+        const bool speculative = fut != nullptr && ! fut->empty() && horizon > heardT;
+        std::shared_ptr<const Snapshot> snap;
+        double covers = heardT;
+        if (speculative) {
+            const auto t0 = Clock::now();
+            if (futureChanged || heardChanged || fresh || ! lastSpeculative || (advanced && t0 - lastSpec >= kSpecEvery)) {
+                TrackerFeeder spec = *feeder; // the checkpoint: everything heard
+                for (const auto &n: *fut) {
+                    spec.noteOn(n.id, n.on, n.pitch, n.velocity);
+                    if (n.off > n.on)
+                        spec.noteOff(n.id, n.off);
+                }
+                spec.advanceTo(horizon);
+                snap = std::make_shared<const Snapshot>(exportSnapshot(spec.get()));
+                covers = horizon;
+                lastSpec = t0;
+            }
+        } else if (heardChanged || lastSpeculative) {
+            snap = std::make_shared<const Snapshot>(exportSnapshot(A)); // back to the heard run (the look-ahead went)
+        }
         const std::lock_guard<std::mutex> lock(mutex);
+        futureDone = seq;
+        if (snap == nullptr)
+            continue;
+        lastSpeculative = speculative;
+        if (speculative)
+            ++specRuns;
         published = std::move(snap);
         publishedGeneration = gen;
+        publishedHorizon = covers;
     }
 }
 

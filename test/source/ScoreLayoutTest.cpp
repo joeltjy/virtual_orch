@@ -172,4 +172,30 @@ TEST(LeadSheetView, rendersASampleFrame) {
     }
 }
 
+TEST(LeadSheetView, rendersALookAheadFrame) {
+    // Dec 5 2026: a speculative run's music past the nowbar is drawn faded (VIRTUAL_ORCH_SCORE_PNG_AHEAD: a PNG)
+    const juce::ScopedJuceInitialiser_GUI gui;
+    LeadSheetView view;
+    view.setBounds(0, 0, 960, 260);
+    leadsheet::ViewState st;
+    st.treble = {{0, 12, 72}, {12, 24, 74}, {24, 48, 75}, {48, 60, 77}, {60, 72, 79}, {84, 108, 77},
+                 {120, 128, 74}, {128, 136, 72}, {136, 144, 70}, {144, 150, 69}, {150, 156, 70}, {156, 168, 72}};
+    st.bass = {{168, 192, 53}};
+    st.chords = {{0, "Bb"}, {48, "F7"}, {96, "Gm"}, {144, "Eb"}, {168, "F"}};
+    st.bars = {{0, 4}, {96, 4}, {192, 4}};
+    st.cutoff = 192;
+    st.nowTick = 110.0; // the clock inside the committed music: the rest is look-ahead
+    st.provisional = false;
+    const auto engraved = leadsheet::engrave(st);
+    view.setFrame(st, engraved);
+    const auto image = view.createComponentSnapshot(view.getLocalBounds(), false);
+    ASSERT_EQ(image.getWidth(), 960);
+    if (const char *path = std::getenv("VIRTUAL_ORCH_SCORE_PNG_AHEAD")) {
+        juce::File file(path);
+        file.deleteFile();
+        juce::FileOutputStream out(file);
+        juce::PNGImageFormat().writeImageToStream(image, out);
+    }
+}
+
 } // namespace virtual_orch_test

@@ -43,6 +43,8 @@ constexpr int32_t kFeedDelayCs = 15;   // notes reach the tracker this long afte
 constexpr int32_t kWindowCs = 3000;    // history read per frame; cuts are detected inside it
 constexpr int32_t kClockJumpCs = 50;   // a backward jump larger than this restarts the run
 constexpr int32_t kKeepRowsCs = 6000;  // heard notes kept for the key (30 s) and the grey heads
+constexpr int32_t kLookAheadCs = 500;  // generated notes up to this far past the clock are tracked speculatively
+constexpr float kNowbarAt = 0.6f;      // the nowbar's place in the strip (0.72 before the look-ahead): room ahead
 
 auto musicTypeface() -> juce::Typeface::Ptr {
     static const auto typeface = juce::Typeface::createSystemTypefaceFor(
@@ -145,7 +147,7 @@ auto LeadSheetView::paint(juce::Graphics &g) -> void {
     const float sigW = fifths != 0 ? s * (0.4f + 1.0f * static_cast<float>(std::abs(fifths))) : 0.0f;
     const float gutter = clefGutter + sigW + s * 3.2f; // + the time signature
     const float pxb = 6.4f * s;                        // per beat
-    const float nowX = gutter + (w - gutter) * 0.72f;
+    const float nowX = gutter + (w - gutter) * kNowbarAt;
     const double nowTick = state.has_value() ? state->nowTick : 0.0;
     const auto headX = [&](double tick) {
         return nowX + static_cast<float>((tick - nowTick) / kTicksPerBeat) * pxb;
@@ -463,6 +465,10 @@ auto LeadSheetView::paint(juce::Graphics &g) -> void {
         }
     }
 
+    // Past the nowbar: generated, not heard yet; it may still be regenerated (the look-ahead), so it is drawn faded.
+    g.setColour(UiConstants::pianoRollBackground.withAlpha(0.45f));
+    g.fillRect(juce::Rectangle<float>(nowX, 0.0f, w - nowX, h));
+
     // Nowbar.
     g.setColour(kNowbar.withAlpha(0.85f));
     g.fillRect(juce::Rectangle<float>(nowX - 1.0f, trebleTop - s * 3.0f, 2.0f, systemBottom + s * 2.0f - (trebleTop - s * 3.0f)));
@@ -517,6 +523,9 @@ auto ScoreWidget::resetRun() -> void {
     originCs.reset();
     lastEndCs = 0;
     staleOk = false;
+    lastFuture.clear();
+    lastFutureHorizon = -1.0;
+    runner.setFuture({}, 0.0); // the look-ahead belongs to the old run
 }
 
 auto ScoreWidget::replayWithout(const std::vector<int32_t> &cut) -> void {
@@ -630,6 +639,28 @@ auto ScoreWidget::timerCallback() -> void {
             return true;
         });
         runner.advanceTo((feedCs - origin) / 100.0);
+        // the look-ahead: generated notes not handed over as heard yet, up to kLookAheadCs past the clock. The runner
+        // tracks them on a copy of the heard tracker; a cut or a regenerated note only changes this list.
+        std::vector<leadsheet::LeadSheetRunner::FutureNote> future;
+        double horizon = 0.0;
+        for (const auto &t: history) {
+            if (t.time <= feedCs || t.time < origin)
+                continue;
+            if (t.time > now + kLookAheadCs)
+                break;
+            const double on = (t.time - origin) / 100.0;
+            future.push_back({keyOf(t), on, on + std::max(1, t.getRealDuration()) / 100.0, t.getPitch(), t.velocity});
+            horizon = std::max(horizon, on);
+        }
+        const auto same = [](const leadsheet::LeadSheetRunner::FutureNote &a, const leadsheet::LeadSheetRunner::FutureNote &b) {
+            return a.id == b.id && a.on == b.on && a.off == b.off && a.pitch == b.pitch && a.velocity == b.velocity;
+        };
+        if (horizon != lastFutureHorizon || future.size() != lastFuture.size()
+            || ! std::equal(future.begin(), future.end(), lastFuture.begin(), same)) {
+            lastFuture = future;
+            lastFutureHorizon = horizon;
+            runner.setFuture(std::move(future), horizon);
+        }
         // keep the last kKeepRowsCs of heard notes, sorted by (onset, pitch)
         const int32_t keepFrom = now - origin - kKeepRowsCs;
         if (unsorted || (! rows.empty() && rows.front().onsetCs < keepFrom - 500)) {
@@ -646,10 +677,25 @@ auto ScoreWidget::timerCallback() -> void {
     }
 
     std::optional<ViewState> st;
-    const auto snap = runner.snapshot();
+    const auto [snap, snapHorizonS] = runner.snapshotWithHorizon();
     if (snap != nullptr && originCs.has_value() && (staleOk || runner.isCurrent())) {
         const std::optional<Key> key = UserSettings::showKeySignature() ? keyTimeline.current() : std::nullopt;
-        st = buildViewState(*snap, rows, key, static_cast<double>(now - *originCs));
+        const double clock = static_cast<double>(now - *originCs);
+        const double horizonCs = snapHorizonS * 100.0;
+        if (horizonCs > clock) {
+            // a speculative run: what it committed up to its horizon, the generated notes up to there as grey heads
+            std::vector<NoteRow> ahead = rows;
+            for (const auto &f: lastFuture)
+                if (f.on * 100.0 > clock && f.on * 100.0 <= horizonCs)
+                    ahead.push_back({f.id, static_cast<int32_t>(std::lround(f.on * 100.0)),
+                                     static_cast<int32_t>(std::lround((f.off - f.on) * 100.0)), f.pitch});
+            std::stable_sort(ahead.begin(), ahead.end(), [](const NoteRow &a, const NoteRow &b) {
+                return a.onsetCs != b.onsetCs ? a.onsetCs < b.onsetCs : a.pitch < b.pitch;
+            });
+            st = buildViewState(*snap, ahead, key, horizonCs, clock);
+        } else {
+            st = buildViewState(*snap, rows, key, clock);
+        }
     }
     auto engraved = st.has_value() ? engrave(*st) : Engraving{};
     view.setFrame(std::move(st), std::move(engraved));

@@ -2,6 +2,10 @@
 
 #include <VirtualOrch/leadsheet/LeadSheetRunner.h>
 
+#include <algorithm>
+#include <tuple>
+#include <vector>
+
 #include "LeadSheetFixtures.h"
 
 namespace virtual_orch_test {
@@ -55,6 +59,61 @@ TEST(LeadSheetRunner, aResetStartsAnEmptyRun) {
     EXPECT_TRUE(runner.isCurrent());
     ASSERT_NE(runner.snapshot(), nullptr);
     EXPECT_TRUE(runner.snapshot()->beats.empty()) << "nothing of the old run once the new one has published";
+}
+
+TEST(LeadSheetRunner, aLookAheadIsTrackedOnACopyAndRolledBackWhenItGoes) {
+    // Dec 5 2026: generated notes not heard yet are tracked on a copy of the heard tracker; dropping them returns to
+    // the heard run without a replay
+    const auto g = leadsheet_fixtures::loadGolden("maestro_150");
+    ASSERT_TRUE(g.ok);
+    const double heardT = 20.0;
+    TrackerFeeder heardOnly, withFuture;
+    LeadSheetRunner runner;
+    runner.reset();
+    std::vector<LeadSheetRunner::FutureNote> future;
+    double horizon = heardT;
+    for (const auto &n: g.notes) {
+        if (n.on <= heardT) {
+            heardOnly.addNote(n.id, n.on, n.off, n.pitch, n.vel);
+            withFuture.addNote(n.id, n.on, n.off, n.pitch, n.vel);
+            runner.noteOn(n.id, n.on, n.pitch, n.vel);
+            runner.noteOff(n.id, n.off);
+        }
+    }
+    for (double t = 0.0; t <= heardT; t += 0.25)
+        runner.advanceTo(t);
+    heardOnly.advanceTo(heardT);
+    withFuture.advanceTo(heardT);
+    for (const auto &n: g.notes)
+        if (n.on > heardT && n.on <= heardT + 4.0) {
+            future.push_back({n.id, n.on, n.off, n.pitch, n.vel});
+            withFuture.addNote(n.id, n.on, n.off, n.pitch, n.vel);
+            horizon = std::max(horizon, n.on);
+        }
+    ASSERT_FALSE(future.empty());
+    withFuture.advanceTo(horizon);
+    runner.setFuture(future, horizon);
+    runner.waitIdle();
+    auto [snap, covers] = runner.snapshotWithHorizon();
+    ASSERT_NE(snap, nullptr);
+    EXPECT_DOUBLE_EQ(covers, horizon);
+    EXPECT_GE(runner.speculativeRuns(), 1);
+    const auto want = exportSnapshot(withFuture.get());
+    const auto heard = exportSnapshot(heardOnly.get());
+    EXPECT_GT(want.beats.size(), heard.beats.size()) << "the look-ahead commits beats past the heard clock";
+    ASSERT_EQ(snap->beats.size(), want.beats.size());
+    for (size_t i = 0; i < want.beats.size(); ++i)
+        EXPECT_EQ(snap->beats[i].t, want.beats[i].t);
+    EXPECT_EQ(snap->melody.size(), want.melody.size());
+    // the generation was cut: back to the heard run
+    runner.setFuture({}, 0.0);
+    runner.waitIdle();
+    std::tie(snap, covers) = runner.snapshotWithHorizon();
+    ASSERT_NE(snap, nullptr);
+    EXPECT_DOUBLE_EQ(covers, heardT);
+    ASSERT_EQ(snap->beats.size(), heard.beats.size());
+    for (size_t i = 0; i < heard.beats.size(); ++i)
+        EXPECT_EQ(snap->beats[i].t, heard.beats[i].t);
 }
 
 } // namespace virtual_orch_test

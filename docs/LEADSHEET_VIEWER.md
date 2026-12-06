@@ -32,6 +32,17 @@ The ScoreWidget now draws a live lead sheet: a C++ port of the Python / JS proto
 - Key-signature toggle kept; off = the old rule (C major, sharps or flats from the chord root).
 - The widget stores every note it fed (the reduction keeps only its last 256). A cut of already-fed notes drops them and replays the whole run on the worker (the old lead sheet stays up until the replay publishes). A clock jump back > 50 cs or a switch of active reduction: full reset from the last 30 s of notes.
 
+## Look-ahead (Dec 5 2026)
+
+The viewer used only heard notes (fed 15 cs late), and beats commit about 1.7 s after the music, so the lead sheet ran behind the playing. Now the generated notes that have not sounded yet are tracked too:
+- The widget hands the runner every generated note past the feed point, up to 5 s past the clock (`kLookAheadCs`), as `LeadSheetRunner::setFuture`. The horizon is the last generated onset, so nothing is tracked into time that has not been generated yet.
+- The worker keeps the heard tracker as before. For the look-ahead it copies it (the checkpoint), feeds the future notes into the copy and publishes the copy's run. It rebuilds at once when the future changes, and at most every 100 ms when only the heard run moved on.
+- Rollback: a regenerated or cut future note only changes the list, and the next build starts from the heard tracker again. No replay. A cut of already-heard notes still replays the run, as before.
+- `buildViewState(..., t, clockCs)`: what the run committed up to its horizon `t` is shown. The nowbar follows the clock and is placed between committed beats when the clock lies inside them. Bars are drawn up to the horizon. Without `clockCs` it is the prototype, unchanged (the golden tests pass).
+- Drawing: the nowbar moved from 72 % to 60 % of the strip (`kNowbarAt`) to leave room ahead. Everything past it is faded, since it may still be regenerated.
+- Gain: while model 1 plays (it draws up to 5 s ahead), the bars are committed before they are heard. While model 2 plays, it is only ~15 cs ahead (it waits for the piano), so there the tracker's own commit lag remains.
+- Tests: `LeadSheetRunner.aLookAheadIsTrackedOnACopyAndRolledBackWhenItGoes`, `LeadSheetView.aLookAheadPlacesTheNowbarBetweenCommittedBeats`, `LeadSheetView.rendersALookAheadFrame` (PNG via `VIRTUAL_ORCH_SCORE_PNG_AHEAD`).
+
 ## Verified (cluster, g++ 13.3 -O2, clean under -Wall -Wextra -Wshadow -Wconversion -Wsign-conversion -Wpedantic)
 
 - 23 tests pass.

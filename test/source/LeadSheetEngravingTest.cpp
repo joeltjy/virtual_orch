@@ -415,4 +415,21 @@ TEST(LeadSheetEngraving, keyFromScaleFit) {
     EXPECT_FALSE(k->minor);
 }
 
+TEST(LeadSheetView, aLookAheadPlacesTheNowbarBetweenCommittedBeats) {
+    // Dec 5 2026: a speculative run commits beats past the clock; the nowbar follows the clock, not the horizon
+    Snapshot A;
+    for (int i = 0; i <= 20; ++i)
+        A.beats.push_back({i * 50, i * 50 + 10});
+    const std::vector<NoteRow> rows;
+    const auto ahead = buildViewState(A, rows, std::nullopt, 1010.0, 525.0);
+    ASSERT_TRUE(ahead.has_value());
+    EXPECT_DOUBLE_EQ(ahead->nowTick, 10.5 * kTicksPerBeat);
+    EXPECT_EQ(ahead->cutoff, 20 * kTicksPerBeat);
+    EXPECT_GE(ahead->bars.back().start, 20 * kTicksPerBeat) << "bars reach the horizon";
+    // without a clock: the prototype (the clock is t, extrapolated past the last committed beat)
+    const auto plain = buildViewState(A, rows, std::nullopt, 1010.0);
+    ASSERT_TRUE(plain.has_value());
+    EXPECT_DOUBLE_EQ(plain->nowTick, 20.2 * kTicksPerBeat);
+}
+
 } // namespace virtual_orch_test

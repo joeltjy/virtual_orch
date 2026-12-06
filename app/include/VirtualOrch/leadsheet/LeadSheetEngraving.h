@@ -156,9 +156,14 @@ struct ViewState {
 /**
  * newState(t): the lead sheet at clock t (cs). `rows`: the heard notes sorted by (onset, pitch). None until
  * two beats are committed.
+ *
+ * Look-ahead (Dec 5 2026): with clockCs, t is only the horizon (what the run committed up to t is shown, a
+ * speculative run's beats past the clock included; rows may hold generated notes up to t) and the nowbar and the
+ * bars around it follow clockCs, placed between the committed beats when the clock lies inside them. Without it
+ * the clock is t (the prototype).
  */
 [[nodiscard]] auto buildViewState(const Snapshot &A, const std::vector<NoteRow> &rows, const std::optional<Key> &key,
-                                  double t) -> std::optional<ViewState>;
+                                  double t, std::optional<double> clockCs = std::nullopt) -> std::optional<ViewState>;
 
 // ------------------------------------------------------------------ engraving
 

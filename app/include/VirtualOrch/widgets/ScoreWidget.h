@@ -87,6 +87,8 @@ private:
     std::optional<int32_t> originCs;                  // the clock at tracker time 0 (1 s before the first note)
     int32_t lastNowCs = INT32_MIN;
     int32_t lastEndCs = 0;                            // latest note end heard (relative)
+    std::vector<leadsheet::LeadSheetRunner::FutureNote> lastFuture; // the look-ahead last handed to the runner
+    double lastFutureHorizon = -1.0;
     bool staleOk = false; // after a cut, the previous run stays up until the replay publishes (same origin)
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ScoreWidget)

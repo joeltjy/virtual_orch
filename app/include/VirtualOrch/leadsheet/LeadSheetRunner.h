@@ -5,6 +5,7 @@
 #include <memory>
 #include <mutex>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "VirtualOrch/leadsheet/LeadSheetEngraving.h"
@@ -15,6 +16,11 @@
  * a commit recomputes up to ~1 s of DP frames (measured up to ~3 ms on a cluster CPU), and a rebuild after a
  * cut or a clock jump replays the whole history. The UI thread hands over note ons / offs and the clock and
  * reads the latest published Snapshot; it never waits for the tracker.
+ *
+ * Look-ahead (Dec 5 2026): the notes the reduction generated but that have not sounded yet can be handed over
+ * with setFuture. The worker then publishes a speculative run: a copy of the heard tracker (the checkpoint) fed the
+ * future notes up to the horizon. Whenever the future changes (a regenerated note, a cut, a new length) the copy is
+ * rebuilt from the heard tracker, so a rollback never replays the run. The heard tracker never sees future notes.
  */
 namespace leadsheet {
 
@@ -30,6 +36,28 @@ public:
     auto noteOn(int64_t id, double onS, int pitch, int velocity) -> void;
     auto noteOff(int64_t id, double offS) -> void;
     auto advanceTo(double nowS) -> void;
+
+    /** A generated note that has not been handed over as heard yet (seconds, as noteOn / noteOff). */
+    struct FutureNote {
+        int64_t id = 0;
+        double on = 0.0, off = 0.0;
+        int pitch = 60;
+        int velocity = 64;
+    };
+    /**
+     * The look-ahead: replaces the future notes (empty: none). horizonS = how far the generation is known (the
+     * speculative run is tracked up to there, not into time nothing has been generated for yet).
+     */
+    auto setFuture(std::vector<FutureNote> notes, double horizonS) -> void;
+    /**
+     * The tracker time (s) the latest snapshot covers: the heard run's clock, or the horizon of a speculative run.
+     * Show what it committed up to here.
+     */
+    [[nodiscard]] auto snapshotHorizon() const -> double;
+    /** snapshot() and snapshotHorizon() together (one lock, so they belong to the same publish). */
+    [[nodiscard]] auto snapshotWithHorizon() const -> std::pair<std::shared_ptr<const Snapshot>, double>;
+    /** Speculative runs built (tests). */
+    [[nodiscard]] auto speculativeRuns() const -> int;
 
     /**
      * The latest published output (none before the first). After a reset the previous run stays visible
@@ -60,6 +88,12 @@ private:
     uint64_t generation = 0; // reset count (UI side)
     std::shared_ptr<const Snapshot> published;
     uint64_t publishedGeneration = 0;
+    double publishedHorizon = 0.0;
+    std::shared_ptr<const std::vector<FutureNote>> future; // the latest look-ahead (UI side)
+    double futureHorizon = 0.0;
+    uint64_t futureSeq = 0;
+    uint64_t futureDone = 0; // the futureSeq the worker has taken (waitIdle)
+    int specRuns = 0;
     std::thread worker;
 };
 

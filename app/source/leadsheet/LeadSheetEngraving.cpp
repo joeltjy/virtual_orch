@@ -260,8 +260,8 @@ auto respell(const std::string &name, const std::optional<KeySpelling> &ks) -> s
 
 // ============================================================================ view state
 
-auto buildViewState(const Snapshot &A, const std::vector<NoteRow> &rows, const std::optional<Key> &key, double t)
-    -> std::optional<ViewState> {
+auto buildViewState(const Snapshot &A, const std::vector<NoteRow> &rows, const std::optional<Key> &key, double t,
+                    std::optional<double> clockCs) -> std::optional<ViewState> {
     std::vector<Snapshot::Beat> beats;
     for (const auto &b: A.beats)
         if (b.commit <= t)
@@ -313,7 +313,17 @@ auto buildViewState(const Snapshot &A, const std::vector<NoteRow> &rows, const s
     const double bl = beats[static_cast<size_t>(nb - 1)].t;
     const double per = std::max(10.0, bl - beats[static_cast<size_t>(nb - 2)].t);
     const auto beatAt = [&](double tc) { return lastBeat + (tc - bl) / per; };
-    const double nowBeat = beatAt(t);
+    // the clock inside the committed beats (a speculative run's): between the two beats around it
+    const auto clockBeat = [&](double tc) {
+        if (tc >= bl)
+            return beatAt(tc);
+        if (tc <= beats[0].t)
+            return (tc - beats[0].t) / std::max(10.0, static_cast<double>(beats[1].t - beats[0].t));
+        const auto it = std::upper_bound(beats.begin(), beats.end(), tc, [](double x, const Snapshot::Beat &b) { return x < b.t; });
+        const auto i = static_cast<size_t>(it - beats.begin()) - 1;
+        return static_cast<double>(i) + (tc - beats[i].t) / std::max(1.0, static_cast<double>(beats[i + 1].t - beats[i].t));
+    };
+    const double nowBeat = clockCs.has_value() ? clockBeat(*clockCs) : beatAt(t);
     // heard after the last committed beat: the top note of each onset group (40 ms), not yet placed
     for (const auto &r: rows) {
         if (r.onsetCs <= bl || r.onsetCs > t)
@@ -327,7 +337,8 @@ auto buildViewState(const Snapshot &A, const std::vector<NoteRow> &rows, const s
     // bars: downbeat db, bpb beats each; the 6 before the clock's bar, it, and the next
     const auto barOf = [&](double beat) { return static_cast<int>(std::floor((beat - db) / bpb)); };
     const int nowBar = barOf(nowBeat);
-    for (int k = std::max(barOf(0), nowBar - 6); k <= nowBar + 1; ++k)
+    const int lastBar = std::max(nowBar + 1, barOf(beatAt(t)) + 1); // a look-ahead's bars up to its horizon
+    for (int k = std::max(barOf(0), nowBar - 6); k <= lastBar; ++k)
         st.bars.push_back({(db + k * bpb) * TPB, bpb});
     if (! st.bars.empty() && st.bars.front().start < 0) // the pickup bar
         st.bars.front() = {0, db != 0 ? db : bpb};

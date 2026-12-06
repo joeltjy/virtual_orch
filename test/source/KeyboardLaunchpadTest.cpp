@@ -29,6 +29,7 @@ TEST(KeyboardLaunchpad, mapsEveryButtonTheAppUsesToItsOwnKey) {
     wanted.insert({LaunchpadGrid::kAccompRow, LaunchpadGrid::kHybridCol});
     wanted.insert({LaunchpadGrid::kAccompRow, LaunchpadGrid::kSimultaneousAutoCol});
     wanted.insert({LaunchpadGrid::kPresetRow, LaunchpadGrid::kSideCol}); // no preset
+    wanted.insert({LaunchpadGrid::kAllRow, LaunchpadGrid::kUserColFirst + LaunchpadGrid::kAllColInSide}); // ALL
     for (int c = 0; c < LaunchpadGrid::kPresetCount; ++c) wanted.insert({LaunchpadGrid::kPresetRow, c});
 
     std::set<std::pair<int, int>> mapped;
@@ -73,6 +74,7 @@ TEST(KeyboardLaunchpad, groupedByFunctionLayout) {
     EXPECT_EQ(targetFor(juce::KeyPress::F1Key), (Target{-1, -1, 0}));
     EXPECT_FALSE(targetFor('R').has_value()); // the unmapped pad after tremolo
     EXPECT_EQ(targetFor('P'), (Target{LaunchpadGrid::kPresetRow, LaunchpadGrid::kSideCol, -1}));
+    EXPECT_EQ(targetFor('B'), (Target{kStrings + 3, 3, -1})); // ALL, below the tuba
     EXPECT_EQ(KeyboardLaunchpad::labelForTarget({kStrings, 0, -1}), "Q");
     EXPECT_EQ(KeyboardLaunchpad::labelForTarget({kStrings, LaunchpadGrid::kModelColFirst, -1}), "Q")
         << "the model's pad shows the same key (it presses it in Jam)";

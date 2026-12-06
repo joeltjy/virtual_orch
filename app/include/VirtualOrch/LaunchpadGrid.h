@@ -44,6 +44,8 @@
  *                        Side of row 2 = FLUSH (Edit only): your instruments are added to the
  *                        model's (yours stay on). Side of row 3 = RESET (Edit only): every
  *                        model instrument switches off.
+ *                        Row 5, col 3 of each side (below the tuba) = ALL (Dec 1 2026): that side's
+ *                        instruments all on, or all off if they already are (white while all on).
  *    kRegisterRow (6)    register LOW / MEDIUM / HIGH (cols 0..2) + AUTO side pad; a register
  *                        other than AUTO switches TD to AUTO (TD 4 for the model).
  *                        Same row, cols 4..6 (kAccompRow): the simultaneous modes MONO / HYBRID / AUTO
@@ -74,7 +76,7 @@ public:
      * (input / model instrument rows); 2 = two-sided (your instruments cols 0-3, the model's 4-7,
      * presets on row 7). See NEW_LAUNCHPAD_LAYOUT.txt.
      */
-    static constexpr int kLayoutVersion = 4; // 3: mode pads Jam / Accompaniment / Step-in; 4: HYBRID / AUTO pads, NO PRESET (Nov 30 2026)
+    static constexpr int kLayoutVersion = 5; // 3: mode pads Jam / Accompaniment / Step-in; 4: HYBRID / AUTO pads, NO PRESET (Nov 30 2026); 5: ALL pads (Dec 1 2026)
     static constexpr int kRows = 8;
     static constexpr int kCols = 8;
     /** Right-hand side column (MIDI notes 19,29,...,89). */
@@ -113,6 +115,10 @@ public:
     static constexpr int kSimultaneousAutoCol = kPolyphonyColFirst + 2;
     /** The local id NO PRESET leaves on (String Ensemble, AppSession kInstrumentPads). */
     static constexpr int32_t kNoPresetInstrument = 6;
+    /** ALL (Dec 1 2026): the pad below each side's tuba (row 5, col 3 of the side) turns that side's instruments
+     *  all on, or all off when they already are. */
+    static constexpr int kAllRow = kInstrumentRowFirst + 3;
+    static constexpr int kAllColInSide = 3;
     /** Bottom row: the mood presets. */
     static constexpr int kPresetRow = 7;
     static constexpr int kPresetCount = MoodPresets::kCount;
@@ -338,7 +344,40 @@ public:
             return;
         }
 
+        if (const auto side = allPadSide(rowIdx, colIdx)) {
+            set_led(*note, allPadColour(*side));
+            return;
+        }
+
         set_led(*note, instrumentPadColour(rowIdx, colIdx));
+        if (const auto side = targetForPad(rowIdx, colIdx); side.has_value() && isInstrumentPad(rowIdx, colIdx))
+            refreshPadLed(kAllRow, sideColFirst(*side) + kAllColInSide); // an instrument changed: its side's ALL
+    }
+
+    /** The side whose ALL pad this is, or nullopt. */
+    [[nodiscard]] static auto allPadSide(int rowIdx, int colIdx) -> std::optional<InstrumentUpdateTarget> {
+        if (rowIdx != kAllRow)
+            return std::nullopt;
+        if (colIdx == kUserColFirst + kAllColInSide)
+            return InstrumentUpdateTarget::User;
+        if (colIdx == kModelColFirst + kAllColInSide)
+            return InstrumentUpdateTarget::Model;
+        return std::nullopt;
+    }
+
+    /** Every instrument of this side is on. */
+    [[nodiscard]] auto allInstrumentsOn(InstrumentUpdateTarget side) const -> bool {
+        bool all = true;
+        forEachSidePad(side, [this, &all](int row, int col, int32_t) { all = all && getEffectiveState(row, col) != 0; });
+        return all;
+    }
+
+    /** ALL pad: white while every instrument of its side is on, grey otherwise; dimmer on the side not controlled. */
+    [[nodiscard]] auto allPadColour(InstrumentUpdateTarget side) const -> uint8_t {
+        const bool allOn = allInstrumentsOn(side);
+        if (side != controlledTarget())
+            return LaunchpadLighting::dimmed(LaunchpadLighting::kWhite, allOn ? 1 : 2);
+        return allOn ? LaunchpadLighting::kWhite : LaunchpadLighting::dimmed(LaunchpadLighting::kWhite, 1);
     }
 
     auto refreshTopLed(int idx) -> void {
@@ -670,6 +709,19 @@ public:
                 if (preset_callback)
                     preset_callback(*preset);
             }
+            return;
+        }
+
+        if (const auto side = allPadSide(rowIdx, colIdx)) {
+            auto &lastMs = gridLastAcceptMs[static_cast<size_t>(rowIdx)][static_cast<size_t>(colIdx)];
+            if (! isSidePressable(*side) || ! acceptPress(lastMs, now))
+                return;
+            if (*side == controlledTarget())
+                markPresetModified();
+            const bool on = ! allInstrumentsOn(*side);
+            forEachSidePad(*side, [this, on](int row, int col, int32_t) { setPadOn(row, col, on); });
+            emitAction({PerformanceActivity::LaunchpadAction::Kind::AllInstruments, 0, 0, on,
+                        *side == InstrumentUpdateTarget::Model});
             return;
         }
 

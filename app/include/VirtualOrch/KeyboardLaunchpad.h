@@ -82,6 +82,7 @@ inline auto bindings() -> const std::vector<Binding> & {
         b.push_back({'M', pad(LaunchpadGrid::kAccompRow, LaunchpadGrid::kHybridCol)});
         b.push_back({',', pad(LaunchpadGrid::kAccompRow, LaunchpadGrid::kSimultaneousAutoCol)});
         b.push_back({'P', pad(LaunchpadGrid::kPresetRow, kSide)}); // no preset
+        b.push_back({'B', pad(LaunchpadGrid::kAllRow, LaunchpadGrid::kUserColFirst + LaunchpadGrid::kAllColInSide)}); // ALL (below tuba V)
         const int presetKeys[] = {juce::KeyPress::F5Key,  juce::KeyPress::F6Key,  juce::KeyPress::F7Key,
                                   juce::KeyPress::F8Key,  juce::KeyPress::F9Key,  juce::KeyPress::F10Key,
                                   juce::KeyPress::F11Key, juce::KeyPress::F12Key};

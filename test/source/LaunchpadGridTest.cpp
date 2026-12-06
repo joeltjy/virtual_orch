@@ -535,6 +535,54 @@ TEST(LaunchpadGrid, NoPresetLeavesStringEnsembleWithTdAndRegisterAuto) {
     EXPECT_EQ(ledFor(leds, LaunchpadGrid::kPresetRow, LaunchpadGrid::kSideCol), LaunchpadLighting::kWhite);
 }
 
+TEST(LaunchpadGrid, AllPadBelowTheTubaTurnsItsSideAllOnThenAllOff) {
+    LaunchpadGrid grid;
+    std::map<int, uint8_t> leds;
+    grid.set_led = [&](int note, uint8_t colour) { leds[note] = colour; };
+    mapAppInstruments(grid);
+    std::vector<PerformanceActivity::LaunchpadAction> actions;
+    grid.action_callback = [&](const PerformanceActivity::LaunchpadAction &a) { actions.push_back(a); };
+    grid.setSelectedMode(OrchestrationMode::Jam);
+    ASSERT_EQ(LaunchpadGrid::allPadSide(kPerc, user(3)), InstrumentUpdateTarget::User);
+    ASSERT_EQ(LaunchpadGrid::allPadSide(kPerc, model(3)), InstrumentUpdateTarget::Model);
+    ASSERT_FALSE(grid.isInstrumentPad(kPerc, model(3)));
+    const auto modelPadsOn = [&] {
+        int n = 0;
+        for (int row = kStrings; row <= kPerc; ++row)
+            for (int c = 0; c < LaunchpadGrid::kColsPerSide; ++c)
+                n += grid.isInstrumentPad(row, model(c)) && grid.getGridState(row, model(c));
+        return n;
+    };
+    grid.handleInput(kStrings, model(1), true, 1000); // one instrument on: not all
+    ASSERT_EQ(modelPadsOn(), 1);
+    EXPECT_EQ(ledFor(leds, kPerc, model(3)), LaunchpadLighting::dimmed(LaunchpadLighting::kWhite, 1));
+
+    grid.handleInput(kPerc, model(3), true, 2000); // not all on: all on
+    EXPECT_EQ(modelPadsOn(), 12);
+    EXPECT_EQ(ledFor(leds, kPerc, model(3)), LaunchpadLighting::kWhite);
+    ASSERT_FALSE(actions.empty());
+    EXPECT_EQ(actions.back().kind, PerformanceActivity::LaunchpadAction::Kind::AllInstruments);
+    EXPECT_TRUE(actions.back().on);
+    EXPECT_TRUE(actions.back().model);
+
+    grid.handleInput(kPerc, model(3), true, 3000); // all on: all off
+    EXPECT_EQ(modelPadsOn(), 0);
+    EXPECT_FALSE(actions.back().on);
+
+    // Jam: your side's ALL does nothing; Step-in: it switches your side
+    grid.handleInput(kPerc, user(3), true, 4000);
+    EXPECT_FALSE(grid.getGridState(kStrings, user(0)));
+    grid.setSelectedMode(OrchestrationMode::Edit);
+    grid.handleInput(kPerc, user(3), true, 5000);
+    EXPECT_TRUE(grid.getGridState(kStrings, user(0)));
+    EXPECT_TRUE(grid.getGridState(kPerc, user(0)));
+    EXPECT_EQ(modelPadsOn(), 0);
+
+    // a hand toggle that breaks "all on" relights the pad
+    grid.handleInput(kWinds, user(2), true, 6000);
+    EXPECT_EQ(ledFor(leds, kPerc, user(3)), LaunchpadLighting::dimmed(LaunchpadLighting::kWhite, 1));
+}
+
 TEST(LaunchpadGrid, SimultaneousModesMonoHybridAutoAreOneChoice) {
     const bool hybridBefore = UserSettings::simultaneousHybrid();
     LaunchpadGrid grid;

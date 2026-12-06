@@ -166,6 +166,15 @@ auto ActiveInstrumentsView::rebuildCells(const LaunchpadGrid &grid) -> void {
         cell.onPalette = LaunchpadLighting::colourForPolyphonyPad(true, true);
         cell.lit = LaunchpadGrid::simultaneousModeForPad(LaunchpadGrid::kAccompRow, col) == grid.getSimultaneousMode();
     }
+    // Row 5, col 3 of each side (below the tuba): ALL, white while that side's instruments are all on.
+    for (const auto side: {InstrumentUpdateTarget::User, InstrumentUpdateTarget::Model}) {
+        const int col = (side == InstrumentUpdateTarget::User ? LaunchpadGrid::kUserColFirst : LaunchpadGrid::kModelColFirst)
+                        + LaunchpadGrid::kAllColInSide;
+        auto &cell = cellAt(LaunchpadGrid::kAllRow, col);
+        cell.label = "All";
+        cell.onPalette = grid.allPadColour(side);
+        cell.lit = true;
+    }
     // Side of the preset row: NO PRESET, white while no preset is active.
     {
         auto &none = cellAt(LaunchpadGrid::kPresetRow, LaunchpadGrid::kCols);

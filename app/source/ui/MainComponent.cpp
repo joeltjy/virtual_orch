@@ -1093,7 +1093,9 @@ void MainComponent::loadPresetFromName(const juce::String &presetName) {
     const juce::String reductionKey =
         preset.getProperty("reduction", checkpoint->isDense ? "v1" : "amt").toString().toLowerCase();
     int desiredReductionId = 1;
-    if (reductionKey == "hybridv15")
+    if (reductionKey == "hybridv16")
+        desiredReductionId = 15;
+    else if (reductionKey == "hybridv15")
         desiredReductionId = 14;
     else if (reductionKey == "hybridgroup")
         desiredReductionId = 13;
@@ -1232,7 +1234,7 @@ void MainComponent::clearModel() {
 
 auto MainComponent::selectedReductionIsDense() const -> bool {
     const auto id = reductionTypeList.getSelectedId();
-    return id >= 2 && id <= 14; // 13 = Hybrid v1.4 (it was left out: its presets were "not found for selected type"), 14 = v1.5
+    return id >= 2 && id <= 15; // 13 = Hybrid v1.4 (it was left out: its presets were "not found for selected type"), 14 = v1.5, 15 = v1.6
 }
 
 auto MainComponent::selectedCheckpointName() const -> juce::String {

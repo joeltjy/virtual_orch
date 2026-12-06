@@ -84,6 +84,7 @@ public:
     HybridChordTokenReductionTransformer reductionTransformerHybridChord; // Hybrid v1.2 (chord-token model 2)
     HybridGroupReductionTransformer reductionTransformerHybridGroup; // Hybrid v1.4 (group-token models m1_v4 / m2_v4)
     HybridV15ReductionTransformer reductionTransformerHybridV15; // Hybrid v1.5 (cont_r3 silent / R66 simultaneous)
+    HybridGroupReductionTransformer reductionTransformerHybridV16; // Hybrid v1.6 (v1.4 tokens, v1.5 sampling + R66 rules, OD/CD)
     MelodyFirstReductionTransformer reductionTransformerMelodyFirst;
     OrchestrationTransformer orchestrationTransformer;
     VoiceSeparation voiceSeparation;

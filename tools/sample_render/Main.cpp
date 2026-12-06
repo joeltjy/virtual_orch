@@ -242,9 +242,9 @@ int main(int argc, char **argv) {
                 modelFile.getFileName().toRawUTF8());
     if (! modelFile.existsAsFile() || ! silentFile.existsAsFile())
         fail("model files missing in " + models.getFullPathName());
-    if (type == 13) {
-        s.setMusicModelArch(MusicModelArch::DenseHybridGroup);
-        auto &hy = s.reductionTransformerHybridGroup;
+    if (type == 13 || type == 15) { // v1.4, and v1.6 (the same tokens; v1.6's sampling is fixed in code)
+        s.setMusicModelArch(type == 15 ? MusicModelArch::DenseHybridV16 : MusicModelArch::DenseHybridGroup);
+        auto &hy = type == 15 ? s.reductionTransformerHybridV16 : s.reductionTransformerHybridGroup;
         hy.setWaitMode(static_cast<GroupTokenEngine::Mode>(
             InformativeWaitReductionTransformer::modeFromName(config.getProperty("iwMode", "unconstrained").toString())));
         hy.setPrecompute(static_cast<bool>(config.getProperty("precompute", true)));
@@ -279,7 +279,7 @@ int main(int argc, char **argv) {
         if (bank != juce::File())
             hy.loadVoicingBank(bank.getFullPathName().toStdString());
         if (! hy.init(silentFile.getFullPathName().toRawUTF8(), modelFile.getFullPathName().toRawUTF8()))
-            fail("v1.4 init: " + juce::String(hy.lastInitError));
+            fail(juce::String(hy.label()) + " init: " + juce::String(hy.lastInitError));
     } else if (type == 12) {
         s.setMusicModelArch(MusicModelArch::DenseHybridChordToken);
         auto &hy = s.reductionTransformerHybridChord;

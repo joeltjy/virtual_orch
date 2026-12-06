@@ -228,7 +228,7 @@ auto GroupTokenEngine::pickFrom(std::vector<float> scores, float temperature) ->
     size_t keep = 0;
     for (; keep < probs.size(); ++keep) {
         const double p = probs[keep].first / total;
-        if (cum > static_cast<double>(cfg.topP))
+        if (cum > static_cast<double>(onsetPickTopP >= 0.0f ? onsetPickTopP : cfg.topP))
             break;
         cum += p;
     }
@@ -268,7 +268,7 @@ auto GroupTokenEngine::samplingProbs(const std::vector<float> &scores, float tem
     double cum = 0;
     size_t keep = 0;
     for (; keep < probs.size(); ++keep) {
-        if (cum > static_cast<double>(cfg.topP))
+        if (cum > static_cast<double>(onsetPickTopP >= 0.0f ? onsetPickTopP : cfg.topP))
             break;
         cum += probs[keep].first / total;
     }
@@ -873,6 +873,8 @@ auto GroupTokenEngine::cutFuture(int32_t pianoOnsetCs) -> void {
     // editKeepCs or more after the onset. Accompaniment: none.
     if (cfg.inputCut == Settings::InputCut::Accompaniment)
         return;
+    if (absorbing && cfg.keepSentWhileAbsorbing)
+        return; // v1.6: the other model sent these notes and they play; they stay (closeGroup keeps the onset order)
     const int32_t from = cfg.inputCut == Settings::InputCut::Edit ? pianoOnsetCs + cfg.editKeepCs : pianoOnsetCs - gap();
     mirrored.erase(std::remove_if(mirrored.begin(), mirrored.end(), [&](const auto &n) { return n.onsetCs > nowCs && n.onsetCs >= from; }),
                    mirrored.end());
@@ -1781,7 +1783,7 @@ auto GroupTokenEngine::drawEvent() -> std::vector<OutNote> {
             ++pSameDraws;
         }
     }
-    int32_t t = pick(*logits, ranges, cfg.onsetTemperature, 0.0f);
+    int32_t t = pickOnset(*logits, ranges);
     if (cfg.minWaitCs > 0 && waitOk && t >= kWait0 && t < kCount0 && waitValue(t) < cfg.minWaitCs) {
         // A WAIT under the minimum: the orchestra plays instead. The longer WAITs keep the probability the
         // model gave them. The note goes at the onset the WAIT predicted for the pianist (the event before it
@@ -3039,6 +3041,7 @@ auto GroupTokenEngine::dropGeneratedFrom(int32_t cutCs, int32_t soundingCs) -> v
 }
 
 auto GroupTokenEngine::absorb(int32_t stepNowCs) -> void {
+    absorbing = true;
     nowCs = stepNowCs;
     if (! started)
         return;
@@ -3146,6 +3149,7 @@ auto GroupTokenEngine::step(int32_t stepNowCs) -> std::vector<OutNote> {
 
 auto GroupTokenEngine::stepBody(int32_t stepNowCs, StepKind &kind) -> std::vector<OutNote> {
     const auto stepT0 = std::chrono::steady_clock::now();
+    absorbing = false;
     nowCs = stepNowCs;
     std::vector<OutNote> out;
     if (! started || backend == nullptr)
@@ -3233,4 +3237,34 @@ auto GroupTokenEngine::stepBody(int32_t stepNowCs, StepKind &kind) -> std::vecto
     out = drawEvent();
     maybeShrinkContext();
     return out;
+}
+
+// ---------------------------------------------------------------- Hybrid v1.6 (model 1)
+
+auto GroupTokenEngine::pickOnset(const std::vector<float> &logits, const std::vector<std::pair<int32_t, int32_t>> &ranges)
+    -> int32_t {
+    onsetPickTopP = cfg.onsetTopP.has_value() ? *cfg.onsetTopP : -1.0f;
+    struct Restore {
+        float &x;
+        ~Restore() { x = -1.0f; }
+    } const restore{onsetPickTopP};
+    return pick(logits, ranges, cfg.onsetTemperature, 0.0f);
+}
+
+auto GroupTokenEngine::shortenOrchestraNote(int32_t onsetCs, int32_t pitch, int32_t durationCs) -> bool {
+    const int32_t d = std::max(1, durationCs);
+    bool found = false;
+    for (auto &n: mirrored)
+        if (n.onsetCs == onsetCs && n.pitch == pitch && d < n.durationCs) {
+            n.durationCs = d;
+            found = true;
+        }
+    // an item in the middle of the context changes: the KV cache rolls back to it (CommittedScratchCache)
+    for (auto &it: items)
+        if ((it.kind == Kind::Orch || it.kind == Kind::Chord) && it.onsetCs == onsetCs && it.pitch == pitch
+            && d < it.durationCs) {
+            it.durationCs = std::max(5, (d / 5) * 5); // written as is (the 5 cs grid), so floored onto it
+            found = true;
+        }
+    return found;
 }

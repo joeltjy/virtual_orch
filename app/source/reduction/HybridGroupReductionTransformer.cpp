@@ -1,4 +1,8 @@
 #include "VirtualOrch/reduction/HybridGroupReductionTransformer.h"
+#include "VirtualOrch/reduction/R66OnnxModel.h"
+#include "VirtualOrch/reduction/R66Rules.h"
+#include <cmath>
+#include <set>
 
 #include "VirtualOrch/CurrentKey.h"
 #include "VirtualOrch/UserSettings.h"
@@ -56,8 +60,10 @@ auto mixCurves(const std::optional<DensitySplit::Curve> &a, int na, const std::o
 }
 } // namespace
 
-HybridGroupReductionTransformer::HybridGroupReductionTransformer(ModelConfig &modelConfigIn)
-    : ReductionTransformer("Reduction Transformer Hybrid v1.4", modelConfigIn) {
+HybridGroupReductionTransformer::HybridGroupReductionTransformer(ModelConfig &modelConfigIn, Variant variantIn)
+    : ReductionTransformer(variantIn == Variant::V16 ? "Reduction Transformer Hybrid v1.6" : "Reduction Transformer Hybrid v1.4",
+                           modelConfigIn),
+      variant(variantIn) {
     const auto logger = [this](const char *who) {
         return [this, who](const GroupTokenEngine::Event &e) {
             if (SessionLog::isRunning())
@@ -78,6 +84,27 @@ HybridGroupReductionTransformer::HybridGroupReductionTransformer(ModelConfig &mo
 auto HybridGroupReductionTransformer::init(const char *silentModelPath, const char *waitModelPath) -> bool {
     lastInitError.clear();
     std::string error;
+    if (isV16()) {
+        // v1.6: model 1 = v1.4's group-token continuation model (vocab 12096); model 2 = the harmony-first R66 model
+        auto silent = loadOnnx(silentModelPath, {static_cast<size_t>(GroupTokenEngine::kContinuationVocab)}, error);
+        if (silent == nullptr) {
+            lastInitError = "model 1 (v1.4 group-token continuation, vocab 12096): " + error;
+            reportSamplingError(juce::String(label()) + ": " + juce::String(lastInitError));
+            return false;
+        }
+        auto harm = std::make_unique<R66::OnnxModel>();
+        if (! harm->init(waitModelPath, error, 0, true, R66H::kVocab)) {
+            lastInitError = "model 2 (harmony-first R66, vocab 56075): " + error;
+            reportSamplingError(juce::String(label()) + ": " + juce::String(lastInitError));
+            return false;
+        }
+        if (voicings == nullptr || voicings->empty())
+            SessionLog::add("HYBRID16", "v1.6: no voicing bank v4 loaded: model 1's groups are decoded in close position from the bass");
+        silentName = juce::File(silentModelPath).getFileNameWithoutExtension().toStdString();
+        waitName = juce::File(waitModelPath).getFileNameWithoutExtension().toStdString();
+        initV16WithModels(std::move(silent), std::move(harm));
+        return true;
+    }
     auto silent = loadOnnx(silentModelPath, {static_cast<size_t>(GroupTokenEngine::kContinuationVocab)}, error);
     if (silent == nullptr) {
         lastInitError = "silent-side model (m1_v4 rt_continuation_chordal, vocab 12096): " + error;
@@ -118,6 +145,14 @@ auto HybridGroupReductionTransformer::loadVoicingBank(const std::string &path) -
     lastInitError = error;
     SessionLog::add("HYBRID", juce::String(error));
     return false;
+}
+
+auto HybridGroupReductionTransformer::initV16WithModels(std::unique_ptr<StreamingKv::Backend> silent,
+                                                        std::unique_ptr<R66::Model> harm) -> void {
+    silentBackend = std::move(silent);
+    silentEngine.setBackend(silentBackend.get());
+    harmModel = std::move(harm);
+    harmEngine.setModel(harmModel.get());
 }
 
 auto HybridGroupReductionTransformer::initWithBackends(std::unique_ptr<StreamingKv::Backend> silent,
@@ -210,8 +245,19 @@ auto HybridGroupReductionTransformer::applySettings() -> void {
     // model 1 (continuation): the 5 cs close and no speculative WAIT / late-note rollback, whatever model 2 uses
     s.groupCloseCs = GroupTokenEngine::kMergeCs;
     s.mergeLateNotes = false;
-    silentEngine.setSettings(s);
     auto w = waitEngine.settings();
+    applyWaitSettings(w, s, inputCut, minOnset, biases, low, high);
+    if (isV16()) {
+        applyV16(s);
+        harmEngine.setPitchBounds(low, high); // the preset's pitch bounds: hard bounds on model 2 too (as v1.5)
+    }
+    silentEngine.setSettings(s);
+    waitEngine.setSettings(w);
+}
+
+auto HybridGroupReductionTransformer::applyWaitSettings(GroupTokenEngine::Settings &w, const GroupTokenEngine::Settings &s,
+                                                        GroupTokenEngine::Settings::InputCut inputCut, int32_t minOnset,
+                                                        bool biases, int32_t low, int32_t high) -> void {
     w.continuation = false;
     w.mode = static_cast<GroupTokenEngine::Mode>(waitMode.load());
     w.precompute = precompute.load();
@@ -288,12 +334,38 @@ auto HybridGroupReductionTransformer::applySettings() -> void {
     w.maxLates = 2;
     w.lateAnyOnset = UserSettings::lateAnyOnset(); // trial: after a LATE, the next piano onset fires
     w.otherTemperature = waitOtherTemperature.load(); // model 2: pitch / velocity / SHAPE (its fire blocks too)
-    waitEngine.setSettings(w);
+}
+
+auto HybridGroupReductionTransformer::applyV16(GroupTokenEngine::Settings &s) -> void {
+    // Hybrid v1.6 (docs/HYBRID_V16.md): v1.5's sampling style, fixed here, whatever the checkpoint JSON or the widgets say.
+    // Model 1 as v1.5's (overnight/cont_sample.py): onset at temperature 1 (no min-p, no top-p); duration, pitch / BASS,
+    // SHAPE and velocity min-p 0.05 on the masked distribution, then temperature 1; no top-p. Durations 5..995 cs, at
+    // most 12 notes a chord. No logit adjustment but OD / CD (DensitySplit, set above as v1.4's model 1).
+    s.onsetTemperature = 1.0f;
+    s.onsetTopP = 1.0f;
+    s.otherTemperature = 1.0f;
+    s.minP = 0.05f;
+    s.topP = 1.0f;
+    s.durationTemperature = 1.0f;
+    s.durationMinP = 0.05f;
+    s.minDurationCs = 5;
+    s.maxDurationCs = 995;
+    s.maxChordNotes = 12;
+    s.minChordNoteShare = 0.0f;
+    s.pitchBias = s.durationBias = s.onsetGapBias = s.shortGap = s.logitTd = s.tdDurationTaper = false;
+    s.coarseDurationBins = false;
+    s.keepSentWhileAbsorbing = true; // both models keep the past context (model 2's sent notes stay)
 }
 
 auto HybridGroupReductionTransformer::resetStreams(int32_t now) -> void {
     silentEngine.reset(now);
     waitEngine.reset(now);
+    if (isV16()) {
+        harmEngine.setSeed(harmSeed);
+        harmEngine.reset(now);
+        harmTokens.clear();
+        m1Tokens.clear();
+    }
     CurrentKey::clear();
     waitTracker.clear();
     startedAtCs = now;
@@ -328,6 +400,11 @@ auto HybridGroupReductionTransformer::drainInput() -> bool {
             if (! held)
                 e->noteOff(in.time, pitch, std::max(1, in.getRealDuration()));
         }
+        if (isV16()) {
+            harmEngine.noteOn(in.time, pitch, velocity);
+            if (! held)
+                harmEngine.noteOff(in.time, pitch, std::max(1, in.getRealDuration()));
+        }
         const auto quad = denseQuad(in.time, DenseQuantize::snapDurationCs(in.getRealDuration()),
                                     DenseConfig::PianoReductionInputInstrument, pitch, DenseQuantize::snapVelocity(velocity));
         inputData.insert(inputData.end(), quad.begin(), quad.end());
@@ -342,6 +419,8 @@ auto HybridGroupReductionTransformer::drainInput() -> bool {
         const int32_t finalDur = std::max(1, update.newNote.getRealDuration());
         silentEngine.noteOff(update.oldNote.time, pitch, finalDur);
         waitEngine.noteOff(update.oldNote.time, pitch, finalDur);
+        if (isV16())
+            harmEngine.noteOff(update.oldNote.time, pitch, finalDur);
         for (size_t i = 0; i + 3 < inputData.size(); i += kEventWidth)
             if (inputData[i] == update.oldNote.time
                 && DenseQuantize::instrumentOfNoteToken(inputData[i + 2]) == DenseConfig::PianoReductionInputInstrument
@@ -359,7 +438,10 @@ auto HybridGroupReductionTransformer::setSilent(bool silent, Reason why, int32_t
     reasonValue.store(why);
     if (silentActive.exchange(silent) == silent)
         return;
-    (silent ? waitEngine : silentEngine).interrupt(); // the model that stops drawing forgets its pending WAIT
+    if (isV16() && silent)
+        harmEngine.interrupt(); // v1.6: model 2 stops: its proposal and held chords go
+    else
+        (silent ? waitEngine : silentEngine).interrupt(); // the model that stops drawing forgets its pending WAIT
     if (silent)
         waitTracker.cancel();
     if (! silent)
@@ -383,6 +465,8 @@ auto HybridGroupReductionTransformer::cutGeneratedFrom(int32_t now) -> void {
     pushOutputToken(Token{now, static_cast<int32_t>(DenseVocab::DurOffset), static_cast<int32_t>(Vocab::ClearQueue)});
     silentEngine.dropGeneratedFrom(now, std::max(now, nowCs()));
     waitEngine.dropGeneratedFrom(now, std::max(now, nowCs()));
+    if (isV16())
+        harmEngine.dropGeneratedFrom(now);
     eraseStridedFrom(inputData, kEventWidth, now);
     notifyInputDataChanged();
     resetGenerationClock(now); // the generation clock goes back with the cut (see generate)
@@ -880,7 +964,7 @@ auto HybridGroupReductionTransformer::updateHybrid(int32_t now) -> void {
 auto HybridGroupReductionTransformer::publishKey(int32_t now) -> void {
     // the key for the orchestration model's rules (CurrentKey: the timpani on the root / dominant), from the engine
     // drawing now (both engines hold the piano and every orchestra note)
-    const int32_t key = (silentActive.load() ? silentEngine : waitEngine).estimatedKey(now);
+    const int32_t key = (silentActive.load() || isV16() ? silentEngine : waitEngine).estimatedKey(now);
     if (key != CurrentKey::value.load()) {
         CurrentKey::value.store(key);
         if (OpLog::on() && key >= 0)
@@ -897,9 +981,14 @@ auto HybridGroupReductionTransformer::generate(int32_t now) -> bool {
     publishKey(now);
     if (silentActive.load() && (now < startedAtCs + silentStartDelayMs.load() / 10 || silentHeldForPiano)) {
         silentEngine.absorb(now); // model 1's start delay, or the piano is playing (silentModelOnlyInSilence): it listens
-        waitEngine.absorb(now);
+        if (isV16())
+            applyHarmUpdates(harmEngine.absorb(now, playingSinceMs >= 0).updates);
+        else
+            waitEngine.absorb(now);
         return false;
     }
+    if (isV16() && ! silentActive.load())
+        return generateV16Model2(now); // v1.6: model 2 is the harmony-first R66 model
     auto &active = silentActive.load() ? silentEngine : waitEngine;
     auto &other = silentActive.load() ? waitEngine : silentEngine;
     const bool logging = OpLog::on();
@@ -908,7 +997,10 @@ auto HybridGroupReductionTransformer::generate(int32_t now) -> bool {
     const auto tStep = std::chrono::steady_clock::now();
     const auto out = active.step(now);
     const auto tAbsorb = std::chrono::steady_clock::now();
-    other.absorb(now);
+    if (isV16()) // model 2 reads model 1's notes only once the pianist plays (as v1.5's, Dec 5 2026): no forward pass per chord
+        applyHarmUpdates(harmEngine.absorb(now, playingSinceMs >= 0).updates);
+    else
+        other.absorb(now);
     const auto tAbsorbEnd = std::chrono::steady_clock::now();
     genStepMs = std::chrono::duration<double, std::milli>(tAbsorb - tStep).count();
     genAbsorbMs = std::chrono::duration<double, std::milli>(tAbsorbEnd - tAbsorb).count();
@@ -923,7 +1015,10 @@ auto HybridGroupReductionTransformer::generate(int32_t now) -> bool {
         dropOutputHistoryFrom(cancel);
         dropItemsFrom(cancel);
         pushOutputToken(Token{cancel, static_cast<int32_t>(DenseVocab::DurOffset), static_cast<int32_t>(Vocab::ClearQueue)});
-        other.dropGeneratedFrom(cancel, nowCs());
+        if (isV16())
+            harmEngine.dropGeneratedFrom(cancel);
+        else
+            other.dropGeneratedFrom(cancel, nowCs());
         eraseStridedFrom(inputData, kEventWidth, cancel);
         resetAheadThrottle(); // as the legacy cut on input
         // the generation clock (and so the polyphony lower bound, onsetLowerBoundCs) goes back with the cut:
@@ -934,7 +1029,8 @@ auto HybridGroupReductionTransformer::generate(int32_t now) -> bool {
     }
     const OutputBatch batch(*this); // the step's notes (a fired chord) reach the playback and the OT together
     for (const auto &n: out) {
-        other.mirrorNote(n);
+        if (! isV16())
+            other.mirrorNote(n); // v1.6: mirrorIntoHarm below, with the sent note's id
         const int32_t dur = std::clamp(n.durationCs, 1, 995);
         const auto quad = denseQuad(n.onsetCs, dur, 1, n.pitch, n.velocity);
         inputData.insert(inputData.end(), quad.begin(), quad.end());
@@ -989,10 +1085,14 @@ auto HybridGroupReductionTransformer::generate(int32_t now) -> bool {
                     notes[i].noteId = nextNoteId.fetch_add(1, std::memory_order_relaxed);
                 pushOutputToken(notes[i]);
                 afterOutputDelivered(notes[i]);
+                if (isV16())
+                    mirrorIntoHarm(notes[i]);
             }
         } else {
             pushOutputToken(token);
             afterOutputDelivered(token); // more than outputMaxAheadSeconds ahead: generation pauses (the legacy throttle)
+            if (isV16())
+                mirrorIntoHarm(token);
         }
         currentTime = std::max(currentTime, n.onsetCs);
         logGeneratedTokenIfResumed(n.onsetCs);
@@ -1024,6 +1124,10 @@ auto HybridGroupReductionTransformer::rewindFrom(int32_t cut) -> void {
         e->interrupt(); // a pending WAIT, its anticipation and any stack being decoded
         e->dropGeneratedFrom(cut, nowCs());
     }
+    if (isV16()) {
+        harmEngine.interrupt();
+        harmEngine.dropGeneratedFrom(cut);
+    }
     waitTracker.cancel();
     dropItemsFrom(cut);
     eraseStridedFrom(inputData, kEventWidth, cut);
@@ -1038,7 +1142,136 @@ auto HybridGroupReductionTransformer::absorbWhileStopped(int32_t now) -> void {
     // one go at the pedal press, possibly many seconds later, and model 1 then drew 5 cs
     // velocity-120 runs from that context (Nov 23 2026).
     silentEngine.absorb(now);
-    waitEngine.absorb(now);
+    if (isV16())
+        applyHarmUpdates(harmEngine.absorb(now, playingSinceMs >= 0).updates);
+    else
+        waitEngine.absorb(now);
+}
+
+// ---------------------------------------------------------------- v1.6: model 2 = the harmony-first R66 model
+
+auto HybridGroupReductionTransformer::harmStats() const -> R66::HarmEngine::Stats {
+    const std::lock_guard<std::mutex> lock(harmStatsMutex);
+    return harmStatsValue;
+}
+
+auto HybridGroupReductionTransformer::mirrorIntoHarm(const Token &sent) -> void {
+    // model 1's sent note (a group: its voiced pitches, as the OT / playback decode it) joins model 2's context; R66's
+    // mirror makes one group per onset when it is one chord (else the biggest chord + lone notes) and labels its harmony
+    m1Tokens[sent.noteId] = sent;
+    if (m1Tokens.size() > 4096)
+        m1Tokens.erase(m1Tokens.begin());
+    const int32_t dur = std::max(1, sent.getRealDuration());
+    if (sent.chordShape >= 0) {
+        for (const auto &n: GroupChord::expand(sent))
+            harmEngine.mirror(sent.time, dur, n.getPitch(), sent.velocity, false, sent.noteId);
+    } else {
+        harmEngine.mirror(sent.time, dur, sent.getPitch(), sent.velocity, false, sent.noteId);
+    }
+}
+
+auto HybridGroupReductionTransformer::shortenSent(Token &old, int32_t durationCs) -> void {
+    Token now = old;
+    now.duration = static_cast<int32_t>(DenseVocab::DurOffset) + std::clamp(durationCs, 1, 995);
+    if (now.duration >= old.duration)
+        return;
+    if (orchestrationUpdatesIncoming != nullptr)
+        orchestrationUpdatesIncoming->push(TokenUpdate{old, now});
+    {
+        const juce::ScopedLock lock(outputHistoryLock);
+        for (auto &t: outputHistory)
+            if (t.noteId == old.noteId)
+                t.duration = now.duration;
+    }
+    for (size_t i = 0; i + 3 < inputData.size(); i += kEventWidth)
+        if (inputData[i] == old.time && DenseQuantize::instrumentOfNoteToken(inputData[i + 2]) != DenseConfig::PianoReductionInputInstrument
+            && (inputData[i + 2] - static_cast<int32_t>(DenseVocab::NoteOffset)) % DenseConfig::MaxPitch == old.getPitch())
+            inputData[i + 1] = now.duration;
+    // both contexts keep what was heard: model 1's (its own group by its bass, or model 2's mirrored note)
+    silentEngine.shortenOrchestraNote(old.time, old.getPitch(), std::clamp(durationCs, 1, 995));
+    old = now;
+}
+
+auto HybridGroupReductionTransformer::applyHarmUpdates(const std::vector<R66::HarmEngine::Update> &updates) -> void {
+    for (const auto &u: updates) {
+        if (const auto it = harmTokens.find(u.eventId); it != harmTokens.end())
+            for (auto &t: it->second)
+                shortenSent(t, u.durationCs);
+        for (const int32_t id: u.external) // a mirrored model-1 group cut on a clash (R66 CUT_CLASH)
+            if (const auto it = m1Tokens.find(id); it != m1Tokens.end())
+                shortenSent(it->second, u.durationCs);
+    }
+    if (! updates.empty())
+        notifyInputDataChanged();
+}
+
+auto HybridGroupReductionTransformer::generateV16Model2(int32_t now) -> bool {
+    const auto o = harmEngine.step(now);
+    silentEngine.absorb(now);
+    applyHarmUpdates(o.updates);
+    const OutputBatch batch(*this); // a matched chord's notes reach the playback and the OT together
+    std::map<int64_t, std::vector<Token>> byEvent; // this step's notes per event (model 1 gets a chord as one group)
+    std::map<int64_t, R66::Kind> kindOf;
+    for (const auto &n: o.notes) {
+        // r66_decode.write's velocity: the model's level + 10, 20..127; each note of a group of n > 1 voiced notes
+        // / sqrt(n) (Python's round, half to even), at least 20, so the melody stands out
+        int32_t vel = std::clamp(n.velocity + 10, 20, 127);
+        if (n.kind == R66::Kind::Chord && n.groupSize > 1)
+            vel = std::max(20, static_cast<int32_t>(std::nearbyint(static_cast<double>(vel) / std::sqrt(static_cast<double>(n.groupSize)))));
+        const int32_t dur = std::clamp(n.durationCs, 1, 995);
+        const auto quad = denseQuad(n.onsetCs, dur, 1, n.pitch, vel);
+        inputData.insert(inputData.end(), quad.begin(), quad.end());
+        Token token{n.onsetCs, static_cast<int32_t>(DenseVocab::DurOffset) + dur, static_cast<int32_t>(DenseVocab::NoteOffset) + n.pitch, vel};
+        token.noteId = nextNoteId.fetch_add(1, std::memory_order_relaxed);
+        pushOutputToken(token);
+        afterOutputDelivered(token);
+        currentTime = std::max(currentTime, n.onsetCs);
+        logGeneratedTokenIfResumed(n.onsetCs);
+        harmTokens[n.eventId].push_back(token);
+        byEvent[n.eventId].push_back(token);
+        kindOf[n.eventId] = n.kind;
+        if (OpLog::on())
+            OpLog::emit(OpLog::Src::Rt, "RT_DRAW",
+                        {{"model", "m2"}, {"r", OpLog::id('r', token.noteId)}, {"onset", n.onsetCs}, {"pitch", n.pitch},
+                         {"dur", dur}, {"vel", vel}, {"kind", n.kind == R66::Kind::Chord ? "chord" : n.kind == R66::Kind::Mel ? "melody" : "pedal"},
+                         {"fallback", n.fallback ? 1 : 0}});
+    }
+    if (harmTokens.size() > 2048)
+        harmTokens.erase(harmTokens.begin());
+    // model 2's notes into model 1's context: a chord as one v1.4 group when its shape exists there, else note by note
+    for (const auto &[event, tokens]: byEvent) {
+        std::vector<int32_t> pitches;
+        for (const auto &t: tokens)
+            pitches.push_back(t.getPitch());
+        std::sort(pitches.begin(), pitches.end());
+        int32_t offset = -1;
+        if (kindOf[event] == R66::Kind::Chord && pitches.size() >= 2) {
+            std::set<int32_t> iv;
+            for (const int32_t q: pitches)
+                iv.insert(((q - pitches.front()) % 12 + 12) % 12);
+            offset = GroupChord::offsetOf({iv.begin(), iv.end()}, static_cast<int32_t>(pitches.size()));
+        }
+        const auto &first = tokens.front();
+        if (offset >= 0) {
+            GroupTokenEngine::OutNote g{first.time, std::max(1, first.getRealDuration()), pitches.front(), first.velocity};
+            g.shape = offset;
+            silentEngine.mirrorNote(g);
+        } else {
+            for (const auto &t: tokens)
+                silentEngine.mirrorNote(GroupTokenEngine::OutNote{t.time, std::max(1, t.getRealDuration()), t.getPitch(), t.velocity});
+        }
+    }
+    {
+        const std::lock_guard<std::mutex> lock(harmStatsMutex);
+        harmStatsValue = harmEngine.stats();
+    }
+    if (! harmEngine.lastError.empty()) {
+        reportSamplingError(juce::String(label()) + " model 2: " + juce::String(harmEngine.lastError));
+        harmEngine.lastError.clear();
+    }
+    if (! o.notes.empty())
+        notifyInputDataChanged();
+    return ! o.notes.empty();
 }
 
 auto HybridGroupReductionTransformer::stepOnce() -> bool {
@@ -1069,6 +1302,7 @@ void HybridGroupReductionTransformer::threadRun() {
         std::random_device rd; // a different sequence every run, as the legacy samplers
         silentSeed = (static_cast<uint64_t>(rd()) << 32) | rd();
         waitSeed = (static_cast<uint64_t>(rd()) << 32) | rd();
+        harmSeed = (static_cast<uint64_t>(rd()) << 32) | rd();
     }
     inputData.clear();
     clearInputTokenQueue();

@@ -421,7 +421,15 @@ public:
         /** The Launchpad register range: orchestra pitches drawn in [pitchLow, pitchHigh]. */
         int32_t pitchLow = 21;
         int32_t pitchHigh = 108;
+        /** Hybrid v1.6 (model 1): the onset step's top-p (unset = topP); v1.5's cont_sample.py draws onsets with none (1). */
+        std::optional<float> onsetTopP;
+        /** Hybrid v1.6: while absorbing, a piano onset does not cut the other model's sent notes (they play); as
+         *  InformativeWaitEngine's. Off: the cut also runs while absorbing (v1.4). */
+        bool keepSentWhileAbsorbing = false;
     };
+    /** Hybrid: an orchestra item already in the context (or still to be mirrored in) was shortened after it was sent;
+     *  onsetCs / pitch (a group: its bass). Only shortens. True if one was found. */
+    auto shortenOrchestraNote(int32_t onsetCs, int32_t pitch, int32_t durationCs) -> bool;
 
     struct OutNote {
         int32_t onsetCs = 0;
@@ -1042,4 +1050,8 @@ private:
     int32_t cancelFrom = INT32_MAX;
     std::vector<int32_t> emittedFuture;                 // onsets of generated notes not yet started (for cuts)
     Stats st;
+    bool absorbing = false;      // v1.6: the last call was absorb (the other model draws)
+    float onsetPickTopP = -1.0f; // v1.6: pickFrom's top-p for the current onset-step pick (< 0: cfg.topP)
+    /** An onset-step pick (onset / WAIT / K): cfg.onsetTopP if set. */
+    auto pickOnset(const std::vector<float> &logits, const std::vector<std::pair<int32_t, int32_t>> &ranges) -> int32_t;
 };

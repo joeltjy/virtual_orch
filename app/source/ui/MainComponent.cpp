@@ -39,6 +39,8 @@ MainComponent::MainComponent(AppSession &sessionIn) : session(sessionIn) {
     session.presetStore.setLogitAdjustmentsProvider([this] { return session.logitAdjustmentsToVar(); });
     session.presetStore.setReductionTypeProvider([this]() -> juce::String {
         switch (reductionTypeList.getSelectedId()) {
+            case 15:
+                return "hybridV16";
             case 14:
                 return "hybridV15";
             case 13:
@@ -539,6 +541,7 @@ MainComponent::MainComponent(AppSession &sessionIn) : session(sessionIn) {
     reductionTypeList.addItem("Hybrid v1.2 (model 1 silent / chord-token model 2 playing)", 12);
     reductionTypeList.addItem("Hybrid v1.4 (group tokens: m1_v4 silent / m2_v4 playing)", 13);
     reductionTypeList.addItem("Hybrid v1.5 (cont_r3 silent / R66 simultaneous playing)", 14);
+    reductionTypeList.addItem("Hybrid v1.6 (v1.4 tokens, v1.5 sampling + R66 rules, OD/CD)", 15);
     reductionTypeList.addItem("Hybrid v1.3 (event models: m1e silent / m2e playing)", 11);
     reductionTypeList.setSelectedId(10, juce::dontSendNotification); // Hybrid v1.1
     reductionTypeList.onChange = [this] {
@@ -1293,6 +1296,9 @@ auto MainComponent::selectPreferredCheckpointForCurrentReduction() -> bool {
         case 14: // Hybrid v1.5
             preferred = "hybrid_v15";
             break;
+        case 15: // Hybrid v1.6
+            preferred = "hybrid_v16";
+            break;
         case 11: // Hybrid v1.3
             preferred = "hybrid_v13";
             break;
@@ -1500,14 +1506,16 @@ void MainComponent::updateModel(const bool loadDefaultPreset) {
                     return;
                 }
                 SessionLog::add("HYBRID12", "loaded " + modelName);
-            } else if (reductionId == 13) {
-                session.setMusicModelArch(MusicModelArch::DenseHybridGroup);
+            } else if (reductionId == 13 || reductionId == 15) {
+                // Hybrid v1.4, and v1.6 (the same token syntax; v1.6 fixes its sampling in code, so its JSON's sampling
+                // keys are read but not used: HybridGroupReductionTransformer::applyV16)
+                session.setMusicModelArch(reductionId == 15 ? MusicModelArch::DenseHybridV16 : MusicModelArch::DenseHybridGroup);
                 // "onnx" = model 2 (piano playing), "silentOnnx" = model 1 (piano silent)
                 juce::String silentStem = parsedJson.getProperty("silentOnnx", {}).toString().trim();
                 if (silentStem.endsWithIgnoreCase(".onnx"))
                     silentStem = silentStem.dropLastCharacters(5);
                 const auto silentFile = silentStem.isNotEmpty() ? modelsDir().getChildFile(silentStem + ".onnx") : juce::File();
-                auto &hy = session.reductionTransformerHybridGroup;
+                auto &hy = reductionId == 15 ? session.reductionTransformerHybridV16 : session.reductionTransformerHybridGroup;
                 hy.setWaitMode(static_cast<GroupTokenEngine::Mode>(InformativeWaitReductionTransformer::modeFromName(
                     parsedJson.getProperty("iwMode", "unconstrained").toString())));
                 hy.setPrecompute(static_cast<bool>(parsedJson.getProperty("precompute", true)));
@@ -1577,13 +1585,13 @@ void MainComponent::updateModel(const bool loadDefaultPreset) {
                     || ! hy.init(silentFile.getFullPathName().toRawUTF8(), modelPathStr.toRawUTF8())) {
                     juce::AlertWindow::showMessageBoxAsync(
                         juce::AlertWindow::WarningIcon, "Error",
-                        "Failed to load '" + modelName + "' for Hybrid v1.4: it needs m1_v4's export ('" + silentStem
+                        "Failed to load '" + modelName + "' for " + juce::String(hy.label()) + ": it needs m1_v4's export ('" + silentStem
                             + "', vocab 12096) and m2_v4's export (vocab 12239) in virtual_orch_models. "
                             + juce::String(hy.lastInitError));
                     checkpointList.setSelectedId(0, juce::dontSendNotification);
                     return;
                 }
-                SessionLog::add("HYBRID14", "loaded " + modelName);
+                SessionLog::add(reductionId == 15 ? "HYBRID16" : "HYBRID14", "loaded " + modelName);
             } else if (reductionId == 14) {
                 // Hybrid v1.5: "onnx" = model 2 (R66, piano playing), "silentOnnx" = model 1 (cont_r3, piano silent).
                 // No sampling settings: both models' rules are fixed in code (HYBRID_V15.md).

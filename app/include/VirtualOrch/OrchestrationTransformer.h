@@ -273,6 +273,8 @@ public:
      * chord against long tremolo chords still sounding. SampleRender "releaseOnClash" (default true).
      */
     static inline std::atomic<bool> releaseOnClash{true};
+    /** Hybrid v1.6 cuts clashes in the RT (R66's CUT_CLASH): the release above is off while it is active (AppSession). */
+    static inline std::atomic<bool> rtCutsClashes{false};
 
 private:
     juce::Atomic<int> modeStorage{static_cast<int>(OrchestrationMode::Jam)};

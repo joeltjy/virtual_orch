@@ -12,7 +12,7 @@ namespace R66 {
 OnnxModel::OnnxModel() = default;
 OnnxModel::~OnnxModel() = default;
 
-auto OnnxModel::init(const std::string &path, std::string &error, int threads, bool allowCuda) -> bool {
+auto OnnxModel::init(const std::string &path, std::string &error, int threads, bool allowCuda, int32_t expectedVocab) -> bool {
     session.reset();
     onCuda = false;
 #ifdef __linux__
@@ -61,8 +61,9 @@ auto OnnxModel::init(const std::string &path, std::string &error, int threads, b
     }
     const auto logits = session->GetOutputTypeInfo(0).GetTensorTypeAndShapeInfo().GetShape();
     V = logits.empty() ? 0 : static_cast<int32_t>(logits.back());
-    if (V != vocab()) {
-        error = path + ": vocab " + std::to_string(V) + ", expected " + std::to_string(vocab());
+    const int32_t want = expectedVocab > 0 ? expectedVocab : vocab();
+    if (V != want) {
+        error = path + ": vocab " + std::to_string(V) + ", expected " + std::to_string(want);
         session.reset();
         return false;
     }

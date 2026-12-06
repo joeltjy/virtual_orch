@@ -1,0 +1,1094 @@
+#include "VirtualOrch/reduction/R66HarmEngine.h"
+
+#include <chrono>
+#include <cmath>
+#include <set>
+
+// Hybrid v1.6, model 2: a copy of R66::Engine (v1.5, Dec 5 2026) ported to the harmony-first model and samplingV1
+// (R66Harm.h). v1.5's engine is untouched.
+
+namespace R66 {
+
+namespace {
+
+auto msSince(std::chrono::steady_clock::time_point t0) -> double {
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+}
+
+/** The masked softmax over `allowed` (ids), in the same order. */
+auto maskedSoftmax(const std::vector<float> &logits, const std::vector<int32_t> &allowed) -> std::vector<double> {
+    std::vector<double> p(allowed.size(), 0.0);
+    double peak = -1e300;
+    for (const int32_t i: allowed)
+        peak = std::max(peak, static_cast<double>(logits[static_cast<size_t>(i)]));
+    double total = 0;
+    for (size_t j = 0; j < allowed.size(); ++j) {
+        p[j] = std::exp(static_cast<double>(logits[static_cast<size_t>(allowed[j])]) - peak);
+        total += p[j];
+    }
+    for (auto &x: p)
+        x /= total;
+    return p;
+}
+
+auto pitchOf(int32_t noteToken) -> int32_t { return (noteToken - kNoteOffset) % 128; }
+auto progOf(int32_t noteToken) -> int32_t { return (noteToken - kNoteOffset) / 128; }
+
+} // namespace
+
+// ------------------------------------------------------------------ context
+
+auto HarmEngine::reset(int32_t nowCs) -> void {
+    all.clear();
+    ctx.clear();
+    off = nowCs - 50;
+    lastKey = nowCs;
+    refused = 0;
+    piano.clear();
+    pianoQueue.clear();
+    openGroup.reset();
+    held.clear();
+    melHold.clear();
+    melAfterAt.reset();
+    pedHold.clear();
+    pedAfterAt.reset();
+    pending.reset();
+    mirrored.clear();
+    groupTimes.clear();
+    kv = {};
+    fedIds.clear();
+    fedVels.clear();
+    lastLogits.clear();
+    lastVel.clear();
+    st = {};
+    lastError.clear();
+}
+
+auto HarmEngine::addEvent(Event e, bool inContext) -> int64_t {
+    e.id = nextId++;
+    const int64_t id = e.id;
+    all[id] = e;
+    if (inContext) {
+        const auto at = std::upper_bound(ctx.begin(), ctx.end(), id, [this](int64_t a, int64_t b) {
+            return before(all.at(a), all.at(b));
+        });
+        ctx.insert(at, id);
+    }
+    return id;
+}
+
+auto HarmEngine::find(int64_t id) -> Event * {
+    const auto it = all.find(id);
+    return it == all.end() ? nullptr : &it->second;
+}
+
+auto HarmEngine::removeEvent(int64_t id) -> void {
+    all.erase(id);
+    ctx.erase(std::remove(ctx.begin(), ctx.end(), id), ctx.end());
+}
+
+auto HarmEngine::orchestra(bool excludeHeld) const -> Events {
+    std::set<int64_t> heldIds;
+    if (excludeHeld)
+        for (const auto &h: held)
+            heldIds.insert(h.e.id);
+    Events out;
+    for (const auto &[id, e]: all)
+        if ((e.kind == Kind::Chord || e.kind == Kind::Mel || e.kind == Kind::Ped) && heldIds.count(id) == 0)
+            out.push_back(&e);
+    return out;
+}
+
+auto HarmEngine::window(int32_t t) const -> Events {
+    // Every rule looks at most ~1 s back (a group / pedal / melody sounding, a melody leap within 1 s): older events
+    // add the same count with and without a candidate.
+    Events out;
+    for (const auto &[id, e]: all)
+        if (e.t + std::max(0, e.d) >= t - 300 || e.t >= t - 300)
+            out.push_back(&e);
+    return out;
+}
+
+auto HarmEngine::contextEvents() const -> std::vector<Event> {
+    std::vector<Event> out;
+    for (const auto id: ctx)
+        out.push_back(all.at(id));
+    return out;
+}
+
+auto HarmEngine::desiredTokens(std::vector<int64_t> &ids, std::vector<int64_t> &vels) const -> void {
+    ids.assign(1, kAutoregress);
+    vels.assign(1, 0);
+    for (const auto id: ctx)
+        R66H::appendTokens(all.at(id), off, ids, vels); // the harmony layout
+}
+
+auto HarmEngine::runModel(const Kv &past, const std::vector<int64_t> &ids, const std::vector<int64_t> &vels, Kv &present,
+                      std::vector<float> &logits, std::vector<float> &velLogits) -> bool {
+    const auto t0 = std::chrono::steady_clock::now();
+    const bool ok = model->run(past, ids, vels, present, logits, velLogits);
+    st.modelMs += msSince(t0);
+    if (! ok)
+        lastError = "R66 model: " + model->lastError;
+    return ok;
+}
+
+auto HarmEngine::syncContext(int32_t nowCs) -> bool {
+    if (model == nullptr) {
+        lastError = "no R66 model";
+        return false;
+    }
+    std::vector<int64_t> ids, vels;
+    desiredTokens(ids, vels);
+    // r66_replay Stream.reencode: above 1000 tokens keep the last ~600 tokens of whole events, rebased. Live also when
+    // the clock nears the 9999 cs TIME range (a long rest), keeping the events of the last 50 s.
+    const int32_t head = std::max(nowCs, lastKey);
+    if (static_cast<int32_t>(ids.size()) > kSlideTokens || head - off > kMaxT - 1000) {
+        int32_t n = 0;
+        size_t first = ctx.size();
+        while (first > 0) {
+            const auto &e = all.at(ctx[first - 1]);
+            n += tokenCount(e);
+            if (n > kKeepTokens || keyOf(e) < head - 5000)
+                break;
+            --first;
+        }
+        ctx.erase(ctx.begin(), ctx.begin() + static_cast<std::ptrdiff_t>(first));
+        off = ctx.empty() ? head - 50 : keyOf(all.at(ctx.front())) - 50;
+        ++st.slides;
+        desiredTokens(ids, vels);
+    }
+    size_t m = 0;
+    while (m < ids.size() && m < fedIds.size() && ids[m] == fedIds[m] && vels[m] == fedVels[m])
+        ++m;
+    if (m == ids.size() && m == fedIds.size() && ! lastLogits.empty())
+        return true;
+    if (m == ids.size())
+        --m; // shortened: re-run the last token for its logits
+    model->cut(kv, static_cast<int32_t>(m));
+    const std::vector<int64_t> feedIds(ids.begin() + static_cast<std::ptrdiff_t>(m), ids.end());
+    const std::vector<int64_t> feedVels(vels.begin() + static_cast<std::ptrdiff_t>(m), vels.end());
+    Kv present;
+    if (! runModel(kv, feedIds, feedVels, present, lastLogits, lastVel))
+        return false;
+    if (feedIds.size() > 8)
+        ++st.reencodes;
+    kv = std::move(present);
+    fedIds = std::move(ids);
+    fedVels = std::move(vels);
+    // forget what no rule reads any more
+    for (auto it = all.begin(); it != all.end();) {
+        const auto &e = it->second;
+        if (e.t + std::max(0, e.d) < head - 3000 && std::find(ctx.begin(), ctx.end(), it->first) == ctx.end())
+            it = all.erase(it);
+        else
+            ++it;
+    }
+    piano.erase(std::remove_if(piano.begin(), piano.end(), [&](const PianoNote &p) { return p.off < head - 3000; }), piano.end());
+    if (groupTimes.size() > 64)
+        groupTimes.erase(groupTimes.begin(), groupTimes.end() - 64);
+    return true;
+}
+
+// ------------------------------------------------------------------ input
+
+auto HarmEngine::noteOn(int32_t onsetCs, int32_t pitch, int32_t velocity) -> void {
+    Event e;
+    e.kind = Kind::Piano;
+    e.t = onsetCs;
+    e.d = kPianoDur;
+    e.prog = kPiano;
+    e.p = std::clamp(pitch, 21, 108);
+    e.v = velocity;
+    pianoQueue.push_back(e);
+    piano.push_back({onsetCs, INT32_MAX, e.p});
+}
+
+auto HarmEngine::noteOff(int32_t onsetCs, int32_t pitch, int32_t durationCs) -> void {
+    for (auto &p: piano)
+        if (p.on == onsetCs && p.pitch == std::clamp(pitch, 21, 108) && p.off == INT32_MAX) {
+            p.off = onsetCs + std::max(1, durationCs);
+            break;
+        }
+}
+
+auto HarmEngine::mirror(int32_t onsetCs, int32_t durationCs, int32_t pitch, int32_t velocity, bool melody, int32_t externalId) -> void {
+    mirrored.push_back({onsetCs, durationCs, std::clamp(pitch, 21, 108), velocity, melody, externalId});
+}
+
+auto HarmEngine::flushMirrored(int32_t nowCs, bool everything) -> void {
+    if (mirrored.empty())
+        return;
+    int32_t newest = INT32_MIN;
+    for (const auto &n: mirrored)
+        newest = std::max(newest, n.on);
+    std::map<int32_t, std::vector<MirrorNote>> byOnset;
+    std::vector<MirrorNote> keep;
+    for (const auto &n: mirrored) {
+        // an onset is complete once a later one exists or it has started (model 1 never adds to a past onset)
+        if (everything || n.on < newest || n.on <= nowCs)
+            byOnset[n.on].push_back(n);
+        else
+            keep.push_back(n);
+    }
+    mirrored = std::move(keep);
+    for (auto &[on, notes]: byOnset) {
+        std::vector<MirrorNote> acc;
+        for (const auto &n: notes) {
+            if (n.melody) {
+                Event e;
+                e.kind = Kind::Mel;
+                e.t = on;
+                e.d = std::clamp(n.dur, 1, 999);
+                e.prog = kMel;
+                e.p = n.pitch;
+                e.v = n.vel;
+                if (n.ext >= 0)
+                    e.ext.push_back(n.ext);
+                addEvent(e, true);
+            } else {
+                acc.push_back(n);
+            }
+        }
+        if (acc.empty())
+            continue;
+        std::sort(acc.begin(), acc.end(), [](const auto &a, const auto &b) { return a.pitch < b.pitch; });
+        // the onset's notes as one group if they form a chord; else the biggest chord from the bass up + lone notes
+        std::vector<MirrorNote> group, rest;
+        Pcs pcs = 0;
+        for (const auto &n: acc) {
+            const Pcs with = static_cast<Pcs>(pcs | pcBit(n.pitch));
+            if (group.empty() || isChord(with)) {
+                group.push_back(n);
+                pcs = with;
+            } else {
+                rest.push_back(n);
+            }
+        }
+        // 48 within 10 cs of a piano onset group (at its time), else 49 (r66_tok.events_of)
+        int32_t at = on, prog = kOff;
+        for (const int32_t g: groupTimes)
+            if (std::abs(g - on) <= kOnTol && (prog == kOff || std::abs(g - on) < std::abs(at - on))) {
+                at = g;
+                prog = kOn;
+            }
+        const auto make = [&](const std::vector<MirrorNote> &ns) {
+            const int32_t b = ns.front().pitch;
+            std::set<int32_t> iv;
+            int32_t d = 1, v = 0, top = b;
+            for (const auto &n: ns) {
+                if ((n.pitch - b) % 12 != 0)
+                    iv.insert((n.pitch - b) % 12);
+                d = std::max(d, n.dur);
+                v = std::max(v, n.vel);
+                top = std::max(top, n.pitch);
+            }
+            const int32_t shape = shapeIndex({iv.begin(), iv.end()});
+            if (shape < 0)
+                return;
+            Event e;
+            e.kind = Kind::Chord;
+            e.t = at;
+            e.d = std::clamp(d, 1, 999);
+            e.prog = prog;
+            e.p = b;
+            e.top = top;
+            e.shape = shape;
+            e.n = std::min(12, std::max(static_cast<int32_t>(ns.size()), static_cast<int32_t>(iv.size()) + 1));
+            e.v = v;
+            e.h = R66H::labelOf(chordPcs(e), b); // model 1 wrote no harmony: the one that contains the group
+            for (const auto &n: ns)
+                if (n.ext >= 0)
+                    e.ext.push_back(n.ext);
+            addEvent(e, true);
+        };
+        make(group);
+        for (const auto &n: rest)
+            make({n});
+    }
+}
+
+auto HarmEngine::takeInput(int32_t nowCs, Out &out) -> void {
+    std::stable_sort(pianoQueue.begin(), pianoQueue.end(), [](const Event &a, const Event &b) { return a.t < b.t; });
+    for (const auto &p: pianoQueue) {
+        if (openGroup.has_value() && p.t - openGroup->t > kOnsetTol) {
+            resolveGroup(*openGroup, out);
+            openGroup.reset();
+        }
+        pianoArrived(p, out);
+    }
+    pianoQueue.clear();
+    // a group is complete 5 cs after its first note; 5 cs more for input that arrives late
+    if (openGroup.has_value() && nowCs >= openGroup->t + 2 * kOnsetTol) {
+        resolveGroup(*openGroup, out);
+        openGroup.reset();
+    }
+}
+
+auto HarmEngine::pianoArrived(const Event &p, Out & /*out*/) -> void {
+    // the real piano note: a proposal decided after it is discarded
+    if (pending.has_value() && pending->e.has_value() && keyOf(p) <= keyOf(*pending->e)) {
+        ++st.rejects;
+        pending.reset();
+    } else if (pending.has_value() && ! pending->e.has_value()) {
+        pending.reset();
+    }
+    addEvent(p, true);
+    lastKey = std::max(lastKey, p.t);
+    if (openGroup.has_value())
+        openGroup->pitches.push_back(p.p);
+    else
+        openGroup = Group{p.t, {p.p}};
+}
+
+// ------------------------------------------------------------------ piano onset groups
+
+auto HarmEngine::resolveGroup(const Group &g, Out &out) -> void {
+    const int32_t tp = g.t;
+    groupTimes.push_back(tp);
+    if (resolving == false) {
+        // not drawing (absorb): the group is only remembered (mirrored chords near it are on-onset)
+        return;
+    }
+    Pcs pcs = 0;
+    std::set<int32_t> distinct;
+    int32_t lowest = 127;
+    for (const int32_t q: g.pitches) {
+        pcs = static_cast<Pcs>(pcs | pcBit(q));
+        distinct.insert(q);
+        lowest = std::min(lowest, q);
+    }
+    const auto sndPcs = [&] {
+        Pcs s = 0;
+        for (const auto *x: orchestra(true))
+            if (x->kind == Kind::Chord && ((x->t <= tp && tp < x->t + x->d - 5) || x->t == tp))
+                s = static_cast<Pcs>(s | chordPcs(*x));
+        return s;
+    };
+    const auto cut = [&](Event &x, int32_t d) {
+        x.d = d;
+        out.updates.push_back({x.id, x.t, d, x.ext});
+    };
+    // CUT_CLASH: carried groups (any earlier group) that clash with a struck group of >= 2 pitches end here
+    if (distinct.size() >= 2) {
+        std::vector<int64_t> carried;
+        std::set<int64_t> heldIds;
+        for (const auto &h: held)
+            heldIds.insert(h.e.id);
+        for (const auto &[id, x]: all)
+            if (x.kind == Kind::Chord && heldIds.count(id) == 0 && x.t < tp && tp < x.t + x.d)
+                carried.push_back(id);
+        for (const auto id: carried) {
+            auto &x = all.at(id);
+            if (! pianoFit(chordPcs(x), pcs)) {
+                cut(x, tp - x.t);
+                ++st.cutClash;
+            }
+        }
+        if (! pianoFit(sndPcs(), pcs))
+            for (const auto id: carried) {
+                auto &x = all.at(id);
+                if (x.t + x.d > tp) {
+                    cut(x, tp - x.t);
+                    ++st.cutClash;
+                }
+            }
+    }
+    // R80 + R90: x + every group sounding fits the struck piano (pianoFit) at the onset and after each other group ends
+    const auto fits = [&](const Event &x) {
+        Events oth;
+        for (const auto *y: orchestra(true))
+            if (y->kind == Kind::Chord && ((y->t <= tp && tp < y->t + y->d - 5) || y->t == tp))
+                oth.push_back(y);
+        const int32_t xe = tp + x.d;
+        std::set<int32_t> taus{tp};
+        for (const auto *y: oth)
+            if (tp < y->t + y->d && xe - (y->t + y->d) > 5)
+                taus.insert(y->t + y->d);
+        for (const int32_t tau: taus) {
+            Pcs sp = 0;
+            for (const auto *y: oth)
+                if (y->t + y->d > tau || (tau == tp && y->t == tp))
+                    sp = static_cast<Pcs>(sp | chordPcs(*y));
+            if (! pianoFit(static_cast<Pcs>(chordPcs(x) | sp), pcs))
+                return false;
+        }
+        return true;
+    };
+    const auto badAt = [&](const Event &x) {
+        Event at = x;
+        at.t = tp;
+        at.prog = kOn;
+        return R66H::addsViolation(orchestra(true), at);
+    };
+    for (auto it = held.begin(); it != held.end();) {
+        if (it->genKey + 10 > tp) {
+            ++it;
+            continue;
+        }
+        const Held h = *it;
+        it = held.erase(it);
+        removeEvent(h.e.id); // out before the checks: its copy at the old time would hide a violation
+        // R85 + R100: the first candidate (rank order) with p(harmony) >= 0.1 that fits and adds no invariant break.
+        // No doubling (--double 0): otherwise nothing plays.
+        const Event *chosen = nullptr;
+        bool fitUnderMinP = false;
+        for (size_t r = 0; r < h.top.size(); ++r) {
+            const double pr = r < h.topP.size() ? h.topP[r] : 0.0;
+            const bool ok = fits(h.top[r]) && ! badAt(h.top[r]);
+            if (ok && pr >= R66H::kMinP) {
+                chosen = &h.top[r];
+                st.topkRank.push_back(static_cast<int>(r) + 1);
+                break;
+            }
+            fitUnderMinP = fitUnderMinP || ok;
+        }
+        if (chosen == nullptr) {
+            ++st.dropNoCandidate;
+            if (fitUnderMinP)
+                ++st.dropMinP;
+        }
+        (void) lowest;
+        if (chosen != nullptr) {
+            Event ce = *chosen;
+            ce.t = tp;
+            ce.prog = kOn;
+            ce.mine = true;
+            const int64_t id = addEvent(ce, true);
+            emit(all.at(id), out);
+            if (! ce.fb)
+                ++st.soundedHeld;
+        }
+        if (h.melWanted) {
+            melAfterAt = tp;
+            unhold(h.e.t);
+        }
+        if (h.pedWanted) { // R94: the pedal is drawn at the onset, only if a chord plays there
+            pedHold.erase(std::remove(pedHold.begin(), pedHold.end(), h.e.t), pedHold.end());
+            if (chosen != nullptr)
+                pedAfterAt = tp;
+            else
+                ++st.pedAfterNone;
+        }
+    }
+    // MELSEMI + MELSTART (R82, R99): at every piano onset, a melody note within 5 cs that is a semitone from anything
+    // sounding (groups, the piano struck or still down, the pedal) is dropped if not started; one already sounding is
+    // left to MELSHIFT
+    Pcs keys = 0; // keys still down (known live)
+    for (const auto &k: piano)
+        if (k.on < tp - 5 && k.off > tp)
+            keys = static_cast<Pcs>(keys | pcBit(k.pitch));
+    Pcs pedal = 0;
+    for (const auto &[id, x]: all)
+        if (x.kind == Kind::Ped && x.t <= tp && tp < x.t + x.d)
+            pedal = static_cast<Pcs>(pedal | pcBit(x.p));
+    {
+        const Pcs avoid = static_cast<Pcs>(sndPcs() | pcs | keys | pedal);
+        std::vector<int64_t> mel;
+        for (const auto &[id, x]: all)
+            if (x.kind == Kind::Mel && std::abs(x.t - tp) <= 5)
+                mel.push_back(id);
+        for (const auto id: mel) {
+            auto &x = all.at(id);
+            if ((static_cast<Pcs>(pcBit(x.p + 1) | pcBit(x.p - 1)) & avoid) == 0 || x.t < tp)
+                continue; // started: MELSHIFT below
+            out.updates.push_back({id, x.t, 0, x.ext});
+            removeEvent(id);
+            ++st.melSemiDrop;
+        }
+    }
+    // MELSHIFT (R98): a melody note sounding over this onset that now clashes (a semitone from the piano struck or down,
+    // a sounding group or the pedal) ends here; its rest moves to the nearest pitch that clashes with none of them (ties:
+    // a pitch class of the sounding harmony first, then upward), within C4..C7 and an octave. R102: never a piece < 8 cs.
+    {
+        const Pcs avoid2 = static_cast<Pcs>(sndPcs() | pcs | keys | pedal);
+        const Pcs harm2 = static_cast<Pcs>(sndPcs() | pcs | pedal);
+        std::vector<int64_t> mel;
+        for (const auto &[id, x]: all)
+            if (x.kind == Kind::Mel && x.t < tp && x.t + x.d > tp + 5)
+                mel.push_back(id);
+        for (const auto id: mel) {
+            auto &x = all.at(id);
+            if ((static_cast<Pcs>(pcBit(x.p + 1) | pcBit(x.p - 1)) & avoid2) == 0)
+                continue;
+            const int32_t rest = x.t + x.d - tp;
+            if (tp - x.t < R66H::kMelMin) {
+                ++st.melShortKeep; // ending it here would leave a piece under 8 cs: kept as it is
+                continue;
+            }
+            std::vector<int32_t> cands;
+            if (rest >= R66H::kMelMin)
+                for (int32_t q = std::max(R66H::kMelLo, x.p - 12); q <= std::min(R66H::kMelHi, x.p + 12); ++q)
+                    if (q != x.p && (static_cast<Pcs>(pcBit(q + 1) | pcBit(q - 1)) & avoid2) == 0 && q >= pitchLo && q <= pitchHi)
+                        cands.push_back(q);
+            cut(x, std::max(1, tp - x.t));
+            if (cands.empty()) {
+                ++st.melShiftCut;
+                continue;
+            }
+            const int32_t from = x.p;
+            const auto key = [&](int32_t q) {
+                return std::make_tuple(std::abs(q - from), ((harm2 >> (((q % 12) + 12) % 12)) & 1u) == 0, q < from);
+            };
+            const int32_t q = *std::min_element(cands.begin(), cands.end(), [&](int32_t a, int32_t b) { return key(a) < key(b); });
+            Event nx = x;
+            nx.t = tp;
+            nx.d = rest;
+            nx.p = q;
+            nx.mine = true;
+            nx.ext.clear();
+            const int64_t nid = addEvent(nx, true);
+            emit(all.at(nid), out);
+            ++st.melShift;
+        }
+    }
+    // held chords with no onset 1 s after their own time (r66_replay: checked at every piano note)
+    int32_t lastNote = tp;
+    for (const auto &k: piano)
+        if (k.on >= tp && k.on <= tp + kOnsetTol)
+            lastNote = std::max(lastNote, k.on);
+    for (auto it = held.begin(); it != held.end();) {
+        if (lastNote > it->e.t + 100) {
+            ++st.dropNoOnset;
+            unhold(it->e.t);
+            removeEvent(it->e.id);
+            it = held.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+// ------------------------------------------------------------------ drawing
+
+auto HarmEngine::nucleus(const std::vector<float> &logits, const std::vector<int32_t> &allowed, double topp) -> int32_t {
+    if (allowed.empty())
+        return -1;
+    const auto p = maskedSoftmax(logits, allowed);
+    std::vector<size_t> order(allowed.size());
+    for (size_t i = 0; i < order.size(); ++i)
+        order[i] = i;
+    std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return p[a] > p[b]; });
+    double cum = 0, kept = 0;
+    size_t keep = 0;
+    for (; keep < order.size(); ++keep) {
+        if (cum >= topp) // r66_replay.nucleus: keep while (cumsum - p) < topp
+            break;
+        cum += p[order[keep]];
+        kept += p[order[keep]];
+    }
+    keep = std::max<size_t>(keep, 1);
+    std::uniform_real_distribution<double> u(0.0, kept);
+    double r = u(rng);
+    for (size_t i = 0; i < keep; ++i) {
+        r -= p[order[i]];
+        if (r <= 0)
+            return allowed[order[i]];
+    }
+    return allowed[order[keep - 1]];
+}
+
+auto HarmEngine::bounded(std::vector<int32_t> noteIds) const -> std::vector<int32_t> {
+    if (pitchLo <= 21 && pitchHi >= 108)
+        return noteIds;
+    noteIds.erase(std::remove_if(noteIds.begin(), noteIds.end(),
+                                 [&](int32_t id) {
+                                     if (R66H::isHarmToken(id))
+                                         return false; // a harmony: the bass / top are bounded at their own draws
+                                     const int32_t p = pitchOf(id);
+                                     return progOf(id) != kPiano && (p < pitchLo || p > pitchHi);
+                                 }),
+                  noteIds.end());
+    return noteIds;
+}
+
+auto HarmEngine::unhold(int32_t t) -> void {
+    const auto it = std::find(melHold.begin(), melHold.end(), t);
+    if (it != melHold.end())
+        melHold.erase(it);
+}
+
+auto HarmEngine::withoutHeldMelody(std::vector<int32_t> notes, int32_t t) const -> std::vector<int32_t> {
+    // R86 MEL_HOLD: no melody within 5 cs of a held chord whose melody waits for the match
+    bool hold = false;
+    for (const int32_t x: melHold)
+        hold = hold || std::abs(t - x) <= kOnsetTol;
+    if (hold)
+        notes.erase(std::remove_if(notes.begin(), notes.end(), [](int32_t id) { return progOf(id) == kMel; }), notes.end());
+    return notes;
+}
+
+auto HarmEngine::notesAllowed(const Events &ev, int32_t t, int32_t lastKeyCs, const std::vector<int32_t> &progs) const
+    -> std::vector<int32_t> {
+    std::vector<R66H::PianoKey> keys;
+    keys.reserve(piano.size());
+    for (const auto &k: piano)
+        keys.push_back({k.on, k.off, k.pitch});
+    return R66H::allowedNotes(ev, t, lastKeyCs, progs, keys, melHold, pedHold);
+}
+
+auto HarmEngine::drawAfter(int32_t tp, int32_t prog, Out &out) -> bool {
+    // r66_replay sample_event(force_t=tp, force_prog=prog): TIME fixed at the onset, the duration drawn (no marker), the
+    // note masked to the program; kept if it adds no invariant violation. Melody: R102 (>= 8 cs).
+    const int32_t ti = tp - off;
+    if (ti < 0 || ti > kMaxT)
+        return false;
+    const auto ev = window(tp);
+    Kv p1, p2;
+    std::vector<float> l, v;
+    if (! runModel(kv, {ti}, {0}, p1, l, v))
+        return false;
+    const auto lDur = l;
+    std::vector<int32_t> durs;
+    for (int32_t d = kDurOffset + 1; d < kDurOffset + 1000; ++d)
+        durs.push_back(d);
+    int32_t si = nucleus(l, durs, kTopP);
+    if (! runModel(p1, {si}, {0}, p2, l, v))
+        return false;
+    const auto notes = bounded(notesAllowed(ev, tp, tp - kLead, {prog}));
+    if (notes.empty())
+        return false;
+    const int32_t ni = nucleus(l, notes, kTopP);
+    std::vector<int32_t> levels(kVelLevels);
+    for (int32_t i = 0; i < kVelLevels; ++i)
+        levels[static_cast<size_t>(i)] = i;
+    const int32_t vl = nucleus(v, levels, 1.0) + 1;
+    if (prog == kMel && si - kDurOffset < R66H::kMelMin) { // R102: redrawn from the same length distribution, >= 8 cs
+        std::vector<int32_t> longer;
+        for (int32_t d = kDurOffset + R66H::kMelMin; d < kDurOffset + 1000; ++d)
+            longer.push_back(d);
+        si = nucleus(lDur, longer, kTopP);
+        ++st.melMinRedrawn;
+    }
+    Event e;
+    e.kind = prog == kMel ? Kind::Mel : Kind::Ped;
+    e.t = tp;
+    e.d = si - kDurOffset;
+    e.prog = prog;
+    e.p = pitchOf(ni);
+    e.v = (vl - 1) * 8 + 4;
+    if (R66H::addsViolation(orchestra(true), e))
+        return false;
+    e.mine = true;
+    const int64_t id = addEvent(e, true);
+    emit(all.at(id), out);
+    return true;
+}
+
+auto HarmEngine::propose(int32_t nowCs) -> Proposal {
+    Proposal out;
+    ++st.proposals;
+    const int32_t lo = std::max(0, std::max(lastKey, nowCs) - off);
+    std::vector<int32_t> times;
+    for (int32_t t = lo; t <= kMaxT; ++t)
+        times.push_back(t);
+    const int32_t ti = nucleus(lastLogits, times, 1.0); // the full distribution on TIME
+    if (ti < 0)
+        return out;
+    const int32_t t = ti + off;
+    const auto ev = window(t);
+    Kv p1, p2, p3, p4, p5;
+    std::vector<float> l, v;
+    if (! runModel(kv, {ti}, {0}, p1, l, v))
+        return out;
+    const auto lDur = l;
+    std::vector<int32_t> durs;
+    for (int32_t d = kDurOffset + 1; d < kDurOffset + 1000; ++d)
+        durs.push_back(d);
+    bool markerOk = t - kLead >= lastKey;
+    for (const auto *e: ev)
+        markerOk = markerOk && ! ((e->kind == Kind::None || e->kind == Kind::Chord) && std::abs(e->t - t) <= kOnsetTol);
+    if (markerOk)
+        durs.push_back(noChord()); // one marker per onset, never next to a chord
+    const int32_t si = nucleus(l, durs, kTopP);
+    if (si == noChord()) {
+        Event e;
+        e.kind = Kind::None;
+        e.t = t;
+        e.prog = kOn;
+        e.v = 0;
+        out.e = e;
+        return out;
+    }
+    int32_t d = si - kDurOffset;
+    if (! runModel(p1, {si}, {0}, p2, l, v))
+        return out;
+    const auto notes = bounded(withoutHeldMelody(notesAllowed(ev, t, lastKey, {kPiano, kMel, kPed, kOn}), t)); // NO_OFF, R86, bounds
+    if (notes.empty())
+        return out;
+    const int32_t ni = nucleus(l, notes, kTopP);
+    std::vector<int32_t> levels(kVelLevels);
+    for (int32_t i = 0; i < kVelLevels; ++i)
+        levels[static_cast<size_t>(i)] = i;
+    const int32_t vl = nucleus(v, levels, 1.0) + 1; // the velocity head at the slot before NOTE / HARM, full distribution
+    Event e;
+    e.t = t;
+    e.d = d;
+    e.v = (vl - 1) * 8 + 4;
+    if (R66H::isHarmToken(ni)) {
+        // R100: the harmony, then the bass inside it, the shape inside it, the top
+        const auto [prog, h] = R66H::idHarm(ni);
+        if (! runModel(p2, {ni}, {vl}, p3, l, v))
+            return out;
+        const auto basses = bounded(R66H::allowedBass(ev, t, prog, h));
+        const int32_t bi = nucleus(l, basses, kTopP);
+        if (bi < 0)
+            return out;
+        const int32_t b = pitchOf(bi);
+        if (! runModel(p3, {bi}, {0}, p4, l, v))
+            return out;
+        const auto shapesOk = R66H::allowedShapes(ev, t, b, h);
+        const int32_t sni = nucleus(l, shapesOk, kTopP);
+        if (sni < 0)
+            return out;
+        const auto sn = shapeNs()[static_cast<size_t>(sni - kBaseVocab)];
+        if (! runModel(p4, {sni}, {0}, p5, l, v))
+            return out;
+        const auto tops = bounded(allowedTops(prog, b, sn.shape, sn.n, hasPartner(ev, t)));
+        e.kind = Kind::Chord;
+        e.prog = prog;
+        e.p = b;
+        e.h = h;
+        e.shape = sn.shape;
+        e.n = sn.n;
+        e.top = tops.empty() ? b : pitchOf(nucleus(l, tops, kTopP));
+        out.e = e;
+        if (prog == kOn) {
+            const auto t0 = std::chrono::steady_clock::now();
+            auto [top8, scores] = topkHarm(e);
+            st.topkMs += msSince(t0);
+            out.top = std::move(top8);
+            out.topP = std::move(scores);
+        }
+        return out;
+    }
+    const int32_t prog = progOf(ni), p = pitchOf(ni);
+    e.prog = prog;
+    e.p = p;
+    if (prog == kPiano) {
+        e.kind = Kind::Piano;
+        e.d = kPianoDur;
+        e.v = 64;
+        out.e = e;
+        return out;
+    }
+    if (prog == kMel && d < R66H::kMelMin) { // R102: the length was drawn before "melody"; redrawn >= 8 cs
+        std::vector<int32_t> longer;
+        for (int32_t x = kDurOffset + R66H::kMelMin; x < kDurOffset + 1000; ++x)
+            longer.push_back(x);
+        d = nucleus(lDur, longer, kTopP) - kDurOffset;
+        e.d = d;
+        ++st.melMinRedrawn;
+    }
+    e.kind = prog == kMel ? Kind::Mel : Kind::Ped;
+    out.e = e;
+    return out;
+}
+
+auto HarmEngine::topkHarm(const Event &e) -> std::pair<std::vector<Event>, std::vector<double>> {
+    // R100 topk_harm: the top 8 HARMONIES of the HARM slot (renormalized over the allowed harmony tokens), then one voicing
+    // per harmony drawn inside it (bass, shape, top), batched over the harmonies: 4 model calls
+    std::vector<Event> cands;
+    std::vector<double> scores;
+    const int32_t t = e.t;
+    const int32_t ti = std::min(kMaxT, std::max(0, t - off));
+    const auto ev = window(t);
+    Kv p1;
+    std::vector<float> l, v;
+    if (! runModel(kv, {ti, kDurOffset + e.d}, {0, 0}, p1, l, v))
+        return {};
+    const auto harms = notesAllowed(ev, t, keyOf(e), {kOn}); // HARM ids (program 48)
+    if (harms.empty())
+        return {};
+    const auto pm = maskedSoftmax(l, harms);
+    std::vector<size_t> order(harms.size());
+    for (size_t i = 0; i < order.size(); ++i)
+        order[i] = i;
+    std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return pm[a] > pm[b]; });
+    struct Cand {
+        int32_t id, h;
+        double p;
+        std::vector<int32_t> basses;
+    };
+    std::vector<Cand> cand;
+    for (size_t r = 0; r < order.size() && r < static_cast<size_t>(kTopK); ++r) {
+        if (pm[order[r]] <= 0)
+            break;
+        const int32_t id = harms[order[r]];
+        const int32_t h = R66H::idHarm(id).second;
+        auto bm = bounded(R66H::allowedBass(ev, t, kOn, h));
+        if (! bm.empty())
+            cand.push_back({id, h, pm[order[r]], std::move(bm)});
+    }
+    if (cand.empty())
+        return {};
+    const auto batch = [&](const std::vector<const Kv *> &pasts, const std::vector<int32_t> &tok, const std::vector<int64_t> &vel,
+                           std::vector<Kv> *presents, std::vector<std::vector<float>> &logits) {
+        std::vector<std::vector<int64_t>> ids, vels;
+        for (size_t i = 0; i < tok.size(); ++i) {
+            ids.push_back({tok[i]});
+            vels.push_back({vel[i]});
+        }
+        const auto t0 = std::chrono::steady_clock::now();
+        const bool ok = model->runBranches(pasts, ids, vels, presents, logits);
+        st.modelMs += msSince(t0);
+        if (! ok)
+            lastError = "R66 model (batched): " + model->lastError;
+        return ok;
+    };
+    // call 2: each harmony token (with the chord's velocity level) -> its bass, drawn inside it
+    std::vector<const Kv *> pasts(cand.size(), &p1);
+    std::vector<int32_t> tok;
+    std::vector<int64_t> vel;
+    for (const auto &c: cand) {
+        tok.push_back(c.id);
+        vel.push_back(vlev(e.v));
+    }
+    std::vector<Kv> p2;
+    std::vector<std::vector<float>> l2;
+    if (! batch(pasts, tok, vel, &p2, l2))
+        return {};
+    std::vector<int32_t> bass(cand.size());
+    for (size_t r = 0; r < cand.size(); ++r)
+        bass[r] = nucleus(l2[r], cand[r].basses, kTopP);
+    // call 3: the bass -> the shape, drawn inside the harmony
+    std::vector<const Kv *> pasts3;
+    for (auto &k: p2)
+        pasts3.push_back(&k);
+    std::vector<int64_t> zeros(cand.size(), 0);
+    std::vector<Kv> p3;
+    std::vector<std::vector<float>> l3;
+    if (! batch(pasts3, bass, zeros, &p3, l3))
+        return {};
+    std::vector<int32_t> shp(cand.size(), -1);
+    std::vector<size_t> rows;
+    for (size_t r = 0; r < cand.size(); ++r) {
+        const auto sm = R66H::allowedShapes(ev, t, pitchOf(bass[r]), cand[r].h);
+        if (! sm.empty()) {
+            shp[r] = nucleus(l3[r], sm, kTopP);
+            rows.push_back(r);
+        }
+    }
+    if (rows.empty())
+        return {};
+    // call 4: the shape -> the top note, drawn
+    std::vector<const Kv *> pasts4;
+    std::vector<int32_t> tok4;
+    for (const size_t r: rows) {
+        pasts4.push_back(&p3[r]);
+        tok4.push_back(shp[r]);
+    }
+    std::vector<std::vector<float>> l4;
+    if (! batch(pasts4, tok4, std::vector<int64_t>(rows.size(), 0), nullptr, l4))
+        return {};
+    const bool partner = hasPartner(ev, t);
+    for (size_t q = 0; q < rows.size(); ++q) {
+        const size_t r = rows[q];
+        const int32_t b = pitchOf(bass[r]);
+        const auto sn = shapeNs()[static_cast<size_t>(shp[r] - kBaseVocab)];
+        const auto tm = bounded(allowedTops(kOn, b, sn.shape, sn.n, partner));
+        Event c = e;
+        c.prog = kOn;
+        c.p = b;
+        c.h = cand[r].h;
+        c.shape = sn.shape;
+        c.n = sn.n;
+        c.top = tm.empty() ? b : pitchOf(nucleus(l4[q], tm, kTopP));
+        cands.push_back(c);
+        scores.push_back(cand[r].p);
+    }
+    return {cands, scores};
+}
+
+auto HarmEngine::emit(const Event &e, Out &out) -> void {
+    if (e.kind == Kind::Chord) {
+        std::set<int32_t> seen;
+        const auto ps = voicing(e);
+        for (const int32_t q: ps)
+            if ((q >= pitchLo && q <= pitchHi) && seen.insert(q).second) // a voiced note outside the bounds is dropped (as v1.4)
+                out.notes.push_back({e.id, e.kind, e.t, e.d, q, e.v, e.fb, static_cast<int32_t>(ps.size())});
+    } else if (e.kind == Kind::Mel || e.kind == Kind::Ped) {
+        out.notes.push_back({e.id, e.kind, e.t, e.d, e.p, e.v, false, 1});
+    }
+}
+
+auto HarmEngine::decide(Out &out) -> void {
+    if (! pending.has_value())
+        return;
+    if (! pending->e.has_value()) { // nothing allowed at the drawn time: the clock moves on 1 cs
+        lastKey += 1;
+        pending.reset();
+        return;
+    }
+    const Event e = *pending->e;
+    if (e.kind == Kind::Piano) {
+        // the model expected the piano at e.t and nothing came by then: the clock moves to e.t
+        ++st.clockAdvances;
+        lastKey = e.t > lastKey ? e.t : lastKey + 1;
+        pending.reset();
+        return;
+    }
+    if (e.kind == Kind::Mel) {
+        // R86: a melody at a held chord's onset is not kept; it is drawn again once the chord is matched
+        bool deferred = false;
+        for (auto &h: held)
+            if (std::abs(e.t - h.e.t) <= kOnsetTol) {
+                h.melWanted = true;
+                melHold.push_back(h.e.t);
+                deferred = true;
+            }
+        if (deferred) {
+            ++st.melDeferred;
+            pending.reset();
+            return;
+        }
+    }
+    if (e.kind == Kind::Ped) {
+        // R94: a pedal at a held chord's onset waits for the match; drawn there only if a chord plays
+        bool deferred = false;
+        for (auto &h: held)
+            if (std::abs(e.t - h.e.t) <= kOnsetTol) {
+                h.pedWanted = true;
+                pedHold.push_back(h.e.t);
+                deferred = true;
+            }
+        if (deferred) {
+            ++st.pedDeferred;
+            pending.reset();
+            return;
+        }
+    }
+    if ((e.kind == Kind::Mel || e.kind == Kind::Ped || e.kind == Kind::Chord) && ! (e.kind == Kind::Chord && e.prog == kOn)) {
+        // the final guard: never add an invariant violation (held on-onset chords are checked when they sound)
+        if (R66H::addsViolation(orchestra(true), e)) {
+            ++st.guard;
+            if (++refused >= kMaxGuard) {
+                lastKey += 1;
+                refused = 0;
+            }
+            pending.reset();
+            return;
+        }
+    }
+    refused = 0;
+    Event in = e;
+    in.mine = true;
+    const int64_t id = addEvent(in, true);
+    lastKey = keyOf(e);
+    if (e.kind == Kind::Chord && e.prog == kOn) {
+        ++st.held;
+        held.push_back({all.at(id), keyOf(e), pending->top, pending->topP});
+    } else {
+        emit(all.at(id), out);
+    }
+    pending.reset();
+}
+
+auto HarmEngine::step(int32_t nowCs) -> Out {
+    Out out;
+    resolving = true;
+    flushMirrored(nowCs, true);
+    takeInput(nowCs, out);
+    if (! syncContext(nowCs))
+        return out;
+    if (pedAfterAt.has_value()) { // R94: the matched chord is in the context now; its pedal first (r66_replay's order)
+        const int32_t tp = *pedAfterAt;
+        pedAfterAt.reset();
+        if (drawAfter(tp, kPed, out))
+            ++st.pedAfter;
+        else
+            ++st.pedAfterNone;
+        if (! syncContext(nowCs))
+            return out;
+    }
+    if (melAfterAt.has_value()) { // R86: then the melody
+        const int32_t tp = *melAfterAt;
+        melAfterAt.reset();
+        if (drawAfter(tp, kMel, out))
+            ++st.melAfter;
+        else
+            ++st.melAfterNone;
+        if (! syncContext(nowCs))
+            return out;
+    }
+    if (openGroup.has_value()) // the group's held chords are resolved before anything else is drawn
+        return out;
+    if (pending.has_value() && pending->e.has_value() && nowCs < keyOf(*pending->e))
+        return out; // decided at its key
+    if (! pending.has_value())
+        pending = propose(nowCs);
+    if (pending.has_value() && pending->e.has_value() && nowCs < keyOf(*pending->e))
+        return out;
+    decide(out);
+    syncContext(nowCs);
+    return out;
+}
+
+auto HarmEngine::absorb(int32_t nowCs, bool syncModel) -> Out {
+    Out out;
+    resolving = false;
+    flushMirrored(nowCs, false);
+    takeInput(nowCs, out);
+    if (syncModel)
+        syncContext(nowCs);
+    return out;
+}
+
+auto HarmEngine::interrupt() -> void {
+    pending.reset();
+    for (const auto &h: held)
+        removeEvent(h.e.id);
+    held.clear();
+    melHold.clear();
+    melAfterAt.reset();
+    pedHold.clear();
+    pedAfterAt.reset();
+}
+
+auto HarmEngine::dropGeneratedFrom(int32_t cutCs) -> void {
+    interrupt();
+    std::vector<int64_t> gone;
+    int32_t lastPiano = INT32_MIN;
+    for (const auto &[id, e]: all) {
+        if (e.kind != Kind::Piano && e.t >= cutCs)
+            gone.push_back(id);
+        if (e.kind == Kind::Piano)
+            lastPiano = std::max(lastPiano, e.t);
+    }
+    for (const auto id: gone)
+        removeEvent(id);
+    mirrored.erase(std::remove_if(mirrored.begin(), mirrored.end(), [&](const MirrorNote &n) { return n.on >= cutCs; }),
+                   mirrored.end());
+    lastKey = std::max(std::min(lastKey, cutCs), lastPiano);
+}
+
+auto HarmEngine::eventOfExternal(int32_t externalId) const -> int64_t {
+    if (externalId < 0)
+        return -1;
+    for (const auto &[id, e]: all)
+        if (std::find(e.ext.begin(), e.ext.end(), externalId) != e.ext.end())
+            return id;
+    return -1;
+}
+
+auto HarmEngine::externalsOf(int64_t eventId) const -> std::vector<int32_t> {
+    const auto it = all.find(eventId);
+    return it == all.end() ? std::vector<int32_t>{} : it->second.ext;
+}
+
+auto HarmEngine::shortenEventTo(int64_t eventId, int32_t endCs) -> bool {
+    // as resolveGroup's cut: the duration changes in place and syncContext re-runs from the changed token
+    for (const auto &h: held)
+        if (h.e.id == eventId)
+            return false; // not sent yet
+    Event *e = find(eventId);
+    if (e == nullptr || e->kind == Kind::Piano)
+        return false;
+    const int32_t d = std::clamp(endCs - e->t, 1, 999);
+    if (d >= e->d)
+        return false;
+    e->d = d;
+    return true;
+}
+
+} // namespace R66

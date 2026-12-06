@@ -17,6 +17,8 @@
 
 #include "VirtualOrch/MusicToken.h"
 #include "VirtualOrch/reduction/GroupTokenEngine.h"
+#include "VirtualOrch/reduction/R66HarmEngine.h"
+#include <map>
 #include "VirtualOrch/reduction/ReductionTransformer.h"
 #include "VirtualOrch/reduction/RtLogitAdjustments.h"
 #include "VirtualOrch/reduction/StreamingKvCache.h"
@@ -72,7 +74,16 @@ public:
 
     enum class Reason { Start, PedalReleased, Playing, Stopped, PredictedSilence, Accompaniment };
 
-    explicit HybridGroupReductionTransformer(ModelConfig &modelConfig);
+    /**
+     * Hybrid v1.6 (Dec 5 2026, docs/HYBRID_V16.md) is this class with Variant::V16: model 1 = v1.4's group-token
+     * continuation model with v1.5's sampling style fixed in code (no logit adjustments, no knobs) and OD/CD; model 2 =
+     * the harmony-first R66 model (orchestration docs/v1.6_simultaneous_docs.md) run by R66::HarmEngine with samplingV1's
+     * rules (it cuts clashes itself, so the OT's clash release is off while v1.6 is active). v1.4's switching rules; each
+     * model's notes mirrored into the other's context.
+     */
+    enum class Variant { V14, V16 };
+    explicit HybridGroupReductionTransformer(ModelConfig &modelConfig, Variant variant = Variant::V14);
+    [[nodiscard]] auto isV16() const -> bool { return variant == Variant::V16; }
 
     [[nodiscard]] auto hasSilentSide() const -> bool override { return true; }
     [[nodiscard]] auto usesWaitMinPlay() const -> bool override { return false; }
@@ -94,13 +105,19 @@ public:
     auto setVoicingBank(std::shared_ptr<const GroupChord::VoicingBankV4> bank) -> void { voicings = std::move(bank); GroupChord::setSharedBank(voicings); }
     auto setChordModel(bool on) -> void { chordModel.store(on); }
     [[nodiscard]] auto isChordModel() const -> bool { return chordModel.load(); }
-    [[nodiscard]] auto label() const -> const char * { return "Hybrid v1.4"; }
+    [[nodiscard]] auto label() const -> const char * { return isV16() ? "Hybrid v1.6" : "Hybrid v1.4"; }
+    /** v1.6: model 2's counters (R66::HarmEngine). */
+    [[nodiscard]] auto harmStats() const -> R66::HarmEngine::Stats;
+    /** Tests: v1.6's model 1 backend and model 2 (owned). */
+    auto initV16WithModels(std::unique_ptr<StreamingKv::Backend> silent, std::unique_ptr<R66::Model> harm) -> void;
     /** Tests: other backends (owned). */
     auto initWithBackends(std::unique_ptr<StreamingKv::Backend> silent, std::unique_ptr<StreamingKv::Backend> wait)
         -> void;
     std::string lastInitError;
 
-    [[nodiscard]] auto isModelLoaded() const -> bool override { return silentBackend != nullptr && waitBackend != nullptr; }
+    [[nodiscard]] auto isModelLoaded() const -> bool override {
+        return silentBackend != nullptr && (isV16() ? harmModel != nullptr : waitBackend != nullptr);
+    }
     [[nodiscard]] auto inputEventWidth() const -> size_t override { return 4; }
 
     /** Model 2's mode (unconstrained by default). */
@@ -193,6 +210,29 @@ public:
     std::string waitName = "informative WAIT";
 
 private:
+    const Variant variant;
+    // ---- v1.6: model 2 = the harmony-first R66 model
+    R66::HarmEngine harmEngine;
+    std::unique_ptr<R66::Model> harmModel;
+    uint64_t harmSeed = 1;
+    std::map<int64_t, std::vector<Token>> harmTokens; // model 2 event id -> the notes it sent (cut / drop later)
+    std::map<int32_t, Token> m1Tokens;                 // model 1's sent tokens by note id (model 2 may cut them)
+    mutable std::mutex harmStatsMutex;
+    R66::HarmEngine::Stats harmStatsValue;
+    /** v1.6: model 1's settings on top of v1.4's: v1.5's sampling style, OD/CD kept. */
+    auto applyV16(GroupTokenEngine::Settings &silent) -> void;
+    /** v1.6: model 2 drew (or the piano came): its notes out, its cuts applied, its notes mirrored into model 1. */
+    auto generateV16Model2(int32_t now) -> bool;
+    /** v1.6: model 2 cut / dropped notes already sent (its own, or model 1's mirrored ones). */
+    auto applyHarmUpdates(const std::vector<R66::HarmEngine::Update> &updates) -> void;
+    /** v1.6: a sent token gets a shorter length (TokenUpdate to the OT, the history, both contexts). */
+    auto shortenSent(Token &old, int32_t durationCs) -> void;
+    /** v1.6: model 1's sent note joins model 2's context (a group: its voiced pitches). */
+    auto mirrorIntoHarm(const Token &sent) -> void;
+    /** Model 2's settings (v1.4's; split out of applySettings so v1.6 can follow both). */
+    auto applyWaitSettings(GroupTokenEngine::Settings &w, const GroupTokenEngine::Settings &s,
+                           GroupTokenEngine::Settings::InputCut inputCut, int32_t minOnset, bool biases, int32_t low,
+                           int32_t high) -> void;
     /** The operation log: an RT_DRAW per generated note, an RT_WAIT per WAIT event of model 2. */
     auto logDraw(const GroupTokenEngine &engine, const char *model, const GroupTokenEngine::OutNote &n,
                  int32_t noteId, int32_t now) -> void;

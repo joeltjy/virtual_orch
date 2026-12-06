@@ -46,7 +46,9 @@ enum class MusicModelArch : uint8_t {
     /** Hybrid v1.4 (group tokens: m1_v4 silent / m2_v4 playing): HybridGroupReductionTransformer. */
     DenseHybridGroup,
     /** Hybrid v1.5 (cont_r3 silent / R66 simultaneous playing): HybridV15ReductionTransformer. */
-    DenseHybridV15
+    DenseHybridV15,
+    /** Hybrid v1.6 (v1.4 group tokens, v1.5 sampling + R66 rules, OD/CD): HybridGroupReductionTransformer::Variant::V16. */
+    DenseHybridV16
 };
 
 [[nodiscard]] inline auto isDenseMusicArch(MusicModelArch arch) -> bool {
@@ -57,7 +59,8 @@ enum class MusicModelArch : uint8_t {
         || arch == MusicModelArch::DenseAnticipatedWait || arch == MusicModelArch::DenseHybrid
         || arch == MusicModelArch::DenseInformativeWait || arch == MusicModelArch::DenseHybridInformativeWait
         || arch == MusicModelArch::DenseHybridEvent || arch == MusicModelArch::DenseHybridChordToken
-        || arch == MusicModelArch::DenseHybridGroup || arch == MusicModelArch::DenseHybridV15;
+        || arch == MusicModelArch::DenseHybridGroup || arch == MusicModelArch::DenseHybridV15
+        || arch == MusicModelArch::DenseHybridV16;
 }
 
 /**

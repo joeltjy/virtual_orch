@@ -74,6 +74,7 @@ AppSession::AppSession()
       reductionTransformerHybridChord(modelConfig),
       reductionTransformerHybridGroup(modelConfig),
       reductionTransformerHybridV15(modelConfig),
+      reductionTransformerHybridV16(modelConfig, HybridGroupReductionTransformer::Variant::V16),
       reductionTransformerMelodyFirst(modelConfig),
       orchestrationModel(createOrchestrationModel("IodPretrained")),
       inputFilter(createInputFilter(modelConfig.inputFilterType,
@@ -128,6 +129,7 @@ AppSession::AppSession()
     reductionTransformerHybridChord.pianoSilentForMs = pianoSilent;
     reductionTransformerHybridGroup.pianoSilentForMs = pianoSilent;
     reductionTransformerHybridV15.pianoSilentForMs = pianoSilent;
+    reductionTransformerHybridV16.pianoSilentForMs = pianoSilent;
     // Hybrid v1.1's TD controller steers on the orchestra as it will sound (after the OT, tremolo 8 a second)
     reductionTransformerHybridIW.measuredTdProvider = [this]() -> std::optional<double> {
         if (const auto r = orchestrationTransformer.orchestraTd())
@@ -150,6 +152,12 @@ AppSession::AppSession()
             return r->td;
         return std::nullopt;
     };
+    reductionTransformerHybridV16.measuredTdProvider = [this]() -> std::optional<double> { // as v1.4's
+        if (const auto r = orchestrationTransformer.orchestraTd())
+            return r->td;
+        return std::nullopt;
+    };
+    reductionTransformerHybridV16.orchestraReadingProvider = [this] { return orchestrationTransformer.orchestraTd(); };
     reductionTransformerMelodyFirst.pianoSilentForMs = pianoSilent;
     midiInputProcess.activityLog = &activityLog;
     SessionLog::setClock(&clock);
@@ -335,6 +343,7 @@ AppSession::AppSession()
     reductionTransformerHybridChord.clock = &clock;
     reductionTransformerHybridGroup.clock = &clock;
     reductionTransformerHybridV15.clock = &clock;
+    reductionTransformerHybridV16.clock = &clock;
     reductionTransformerMelodyFirst.clock = &clock;
     musicTransformer.samplingAlert = &modelSamplingAlert;
     reductionTransformerV1.samplingAlert = &modelSamplingAlert;
@@ -349,6 +358,7 @@ AppSession::AppSession()
     reductionTransformerHybridChord.samplingAlert = &modelSamplingAlert;
     reductionTransformerHybridGroup.samplingAlert = &modelSamplingAlert;
     reductionTransformerHybridV15.samplingAlert = &modelSamplingAlert;
+    reductionTransformerHybridV16.samplingAlert = &modelSamplingAlert;
     reductionTransformerMelodyFirst.samplingAlert = &modelSamplingAlert;
     if (orchestrationModel != nullptr) {
         orchestrationModel->samplingAlert = &modelSamplingAlert;
@@ -370,6 +380,7 @@ AppSession::AppSession()
     reductionTransformerHybridChord.onPausedChanged = syncLeds;
     reductionTransformerHybridGroup.onPausedChanged = syncLeds;
     reductionTransformerHybridV15.onPausedChanged = syncLeds;
+    reductionTransformerHybridV16.onPausedChanged = syncLeds;
     reductionTransformerMelodyFirst.onPausedChanged = syncLeds;
 }
 
@@ -397,6 +408,7 @@ AppSession::~AppSession() {
     reductionTransformerHybridChord.stopThread(threadStopTimeoutMs);
     reductionTransformerHybridGroup.stopThread(threadStopTimeoutMs);
     reductionTransformerHybridV15.stopThread(threadStopTimeoutMs);
+    reductionTransformerHybridV16.stopThread(threadStopTimeoutMs);
     reductionTransformerMelodyFirst.stopThread(threadStopTimeoutMs);
     orchestrationTransformer.stopThread(threadStopTimeoutMs);
     outputPlayback.stopThread(threadStopTimeoutMs);
@@ -433,6 +445,8 @@ auto AppSession::activeReduction() -> ReductionTransformer & {
             return reductionTransformerHybridGroup;
         case MusicModelArch::DenseHybridV15:
             return reductionTransformerHybridV15;
+        case MusicModelArch::DenseHybridV16:
+            return reductionTransformerHybridV16;
         case MusicModelArch::DenseMelodyFirst:
             return reductionTransformerMelodyFirst;
         case MusicModelArch::Amt:
@@ -467,6 +481,8 @@ auto AppSession::activeReduction() const -> const ReductionTransformer & {
             return reductionTransformerHybridGroup;
         case MusicModelArch::DenseHybridV15:
             return reductionTransformerHybridV15;
+        case MusicModelArch::DenseHybridV16:
+            return reductionTransformerHybridV16;
         case MusicModelArch::DenseMelodyFirst:
             return reductionTransformerMelodyFirst;
         case MusicModelArch::Amt:
@@ -505,6 +521,7 @@ auto AppSession::bindActiveMusicBackend() -> void {
     reductionTransformerHybridChord.orchestrationReductionIncoming = nullptr;
     reductionTransformerHybridGroup.orchestrationReductionIncoming = nullptr;
     reductionTransformerHybridV15.orchestrationReductionIncoming = nullptr;
+    reductionTransformerHybridV16.orchestrationReductionIncoming = nullptr;
     reductionTransformerMelodyFirst.orchestrationReductionIncoming = nullptr;
     reductionTransformerPianoReduction.orchestrationUpdatesIncoming = nullptr;
     reductionTransformerAnticipated.orchestrationUpdatesIncoming = nullptr;
@@ -516,6 +533,7 @@ auto AppSession::bindActiveMusicBackend() -> void {
     reductionTransformerHybridChord.orchestrationUpdatesIncoming = nullptr;
     reductionTransformerHybridGroup.orchestrationUpdatesIncoming = nullptr;
     reductionTransformerHybridV15.orchestrationUpdatesIncoming = nullptr;
+    reductionTransformerHybridV16.orchestrationUpdatesIncoming = nullptr;
     reductionTransformerMelodyFirst.orchestrationUpdatesIncoming = nullptr;
     musicTransformer.orchestrationRestampsIncoming = nullptr;
     reductionTransformerV1.orchestrationRestampsIncoming = nullptr;
@@ -530,6 +548,7 @@ auto AppSession::bindActiveMusicBackend() -> void {
     reductionTransformerHybridChord.orchestrationRestampsIncoming = nullptr;
     reductionTransformerHybridGroup.orchestrationRestampsIncoming = nullptr;
     reductionTransformerHybridV15.orchestrationRestampsIncoming = nullptr;
+    reductionTransformerHybridV16.orchestrationRestampsIncoming = nullptr;
     reductionTransformerMelodyFirst.orchestrationRestampsIncoming = nullptr;
 
     auto &reduction = activeReduction();
@@ -550,6 +569,7 @@ auto AppSession::bindActiveMusicBackend() -> void {
     reductionTransformerHybridChord.voiceSeparation = nullptr;
     reductionTransformerHybridGroup.voiceSeparation = nullptr;
     reductionTransformerHybridV15.voiceSeparation = nullptr;
+    reductionTransformerHybridV16.voiceSeparation = nullptr;
     reductionTransformerMelodyFirst.voiceSeparation = nullptr;
     reduction.voiceSeparation = voiceSeparation.isLoaded() ? &voiceSeparation : nullptr;
 
@@ -557,8 +577,10 @@ auto AppSession::bindActiveMusicBackend() -> void {
     // CC17 on every model switch of a hybrid (OutputPlayback::kModelSwitchCc)
     if (&reduction == &reductionTransformerHybridGroup)
         outputPlayback.setSimultaneousModelActive([this] { return ! reductionTransformerHybridGroup.usesSilentModel(); });
-    if (&reduction == &reductionTransformerHybridV15)
+    else if (&reduction == &reductionTransformerHybridV15)
         outputPlayback.setSimultaneousModelActive([this] { return ! reductionTransformerHybridV15.usesSilentModel(); });
+    else if (&reduction == &reductionTransformerHybridV16)
+        outputPlayback.setSimultaneousModelActive([this] { return ! reductionTransformerHybridV16.usesSilentModel(); });
     else if (&reduction == &reductionTransformerHybridChord)
         outputPlayback.setSimultaneousModelActive([this] { return ! reductionTransformerHybridChord.usesSilentModel(); });
     else if (&reduction == &reductionTransformerHybridEvent)
@@ -575,6 +597,8 @@ auto AppSession::setMusicModelArch(MusicModelArch arch) -> void {
     auto callback = activeReduction().onInputDataChanged;
 
     musicModelArch = arch;
+    // Hybrid v1.6 cuts clashes in the RT (R66's CUT_CLASH): the OT's own clash release is off while it is active
+    OrchestrationTransformer::rtCutsClashes.store(arch == MusicModelArch::DenseHybridV16);
     bindActiveMusicBackend();
     setOnInputDataChanged(std::move(callback));
     // the pedal's silence holds across a switch of model (the pause is the active reduction's own flag)
@@ -612,6 +636,7 @@ auto AppSession::setOnInputDataChanged(std::function<void(std::vector<int32_t>)>
     reductionTransformerHybridChord.onInputDataChanged = nullptr;
     reductionTransformerHybridGroup.onInputDataChanged = nullptr;
     reductionTransformerHybridV15.onInputDataChanged = nullptr;
+    reductionTransformerHybridV16.onInputDataChanged = nullptr;
     reductionTransformerMelodyFirst.onInputDataChanged = nullptr;
     activeReduction().onInputDataChanged = std::move(callback);
 }
@@ -761,6 +786,7 @@ auto AppSession::stopGenerationForReplay() -> void {
           static_cast<ReductionTransformer *>(&reductionTransformerHybridChord),
           static_cast<ReductionTransformer *>(&reductionTransformerHybridGroup),
           static_cast<ReductionTransformer *>(&reductionTransformerHybridV15),
+          static_cast<ReductionTransformer *>(&reductionTransformerHybridV16),
           static_cast<ReductionTransformer *>(&reductionTransformerMelodyFirst)})
         reduction->resetAheadThrottle();
     clock.stop();
@@ -780,6 +806,7 @@ auto AppSession::stopGenerationForReplay() -> void {
           static_cast<ReductionTransformer *>(&reductionTransformerHybridChord),
           static_cast<ReductionTransformer *>(&reductionTransformerHybridGroup),
           static_cast<ReductionTransformer *>(&reductionTransformerHybridV15),
+          static_cast<ReductionTransformer *>(&reductionTransformerHybridV16),
           static_cast<ReductionTransformer *>(&reductionTransformerMelodyFirst)})
         reduction->clearOutputHistory();
     if (outputProcessor != nullptr) {
@@ -805,6 +832,7 @@ auto AppSession::stopGeneration() -> void {
     reductionTransformerHybridChord.signalThreadShouldExit();
     reductionTransformerHybridGroup.signalThreadShouldExit();
     reductionTransformerHybridV15.signalThreadShouldExit();
+    reductionTransformerHybridV16.signalThreadShouldExit();
     reductionTransformerMelodyFirst.signalThreadShouldExit();
     orchestrationTransformer.signalThreadShouldExit();
     outputPlayback.signalThreadShouldExit();
@@ -823,6 +851,7 @@ auto AppSession::stopGeneration() -> void {
     reductionTransformerHybridChord.resetAheadThrottle();
     reductionTransformerHybridGroup.resetAheadThrottle();
     reductionTransformerHybridV15.resetAheadThrottle();
+    reductionTransformerHybridV16.resetAheadThrottle();
     reductionTransformerMelodyFirst.resetAheadThrottle();
     clock.stop();
     outputPlayback.resetProgress();
@@ -840,6 +869,7 @@ auto AppSession::stopGeneration() -> void {
     reductionTransformerHybridChord.clearOutputHistory();
     reductionTransformerHybridGroup.clearOutputHistory();
     reductionTransformerHybridV15.clearOutputHistory();
+    reductionTransformerHybridV16.clearOutputHistory();
     reductionTransformerMelodyFirst.clearOutputHistory();
     if (outputProcessor != nullptr) {
         outputProcessor->clear();
@@ -865,6 +895,7 @@ auto AppSession::stopGeneration() -> void {
         stopThreadOrReport(reductionTransformerHybridChord, modelSamplingAlert);
         stopThreadOrReport(reductionTransformerHybridGroup, modelSamplingAlert);
         stopThreadOrReport(reductionTransformerHybridV15, modelSamplingAlert);
+        stopThreadOrReport(reductionTransformerHybridV16, modelSamplingAlert);
         stopThreadOrReport(reductionTransformerMelodyFirst, modelSamplingAlert);
         stopThreadOrReport(orchestrationTransformer, modelSamplingAlert);
         stopThreadOrReport(outputPlayback, modelSamplingAlert);
@@ -884,6 +915,7 @@ auto AppSession::stopGeneration() -> void {
               static_cast<ReductionTransformer *>(&reductionTransformerHybridChord),
               static_cast<ReductionTransformer *>(&reductionTransformerHybridGroup),
               static_cast<ReductionTransformer *>(&reductionTransformerHybridV15),
+              static_cast<ReductionTransformer *>(&reductionTransformerHybridV16),
               static_cast<ReductionTransformer *>(&reductionTransformerMelodyFirst)})
             reduction->clearOutputHistory();
         stopJoinInFlight.store(false, std::memory_order_release);
@@ -899,7 +931,7 @@ auto AppSession::activeAnticipated() -> RtLogitAdjustments * {
         case MusicModelArch::DenseHybridEvent: return &reductionTransformerHybridEvent;
         case MusicModelArch::DenseHybridChordToken: return &reductionTransformerHybridChord;
         case MusicModelArch::DenseHybridGroup: return &reductionTransformerHybridGroup;
-        default: return nullptr; // Hybrid v1.5 has no logit adjustments
+        default: return nullptr; // Hybrid v1.5 / v1.6 have no logit adjustments
     }
 }
 
@@ -1030,6 +1062,7 @@ auto AppSession::setOrchestrationMode(OrchestrationMode mode) -> void {
           static_cast<ReductionTransformer *>(&reductionTransformerHybridChord),
           static_cast<ReductionTransformer *>(&reductionTransformerHybridGroup),
           static_cast<ReductionTransformer *>(&reductionTransformerHybridV15),
+          static_cast<ReductionTransformer *>(&reductionTransformerHybridV16),
           static_cast<ReductionTransformer *>(&reductionTransformerMelodyFirst)})
     {
         reduction->setKeepQueueOnInput(accompaniment);
@@ -1060,6 +1093,7 @@ auto AppSession::applyAccompanimentCap() -> void {
     reductionTransformerHybridChord.setMaxPolyphony(cap);
     reductionTransformerHybridGroup.setMaxPolyphony(cap);
     reductionTransformerHybridV15.setMaxPolyphony(cap);
+    reductionTransformerHybridV16.setMaxPolyphony(cap);
     reductionTransformerMelodyFirst.setMaxPolyphony(cap);
 }
 

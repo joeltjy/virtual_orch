@@ -24,7 +24,8 @@ public:
     OnnxModel();
     ~OnnxModel() override;
     /** threads: ORT intra-op threads (0 = ORT's default); allowCuda false: the CPU only (tools on shared machines). */
-    auto init(const std::string &path, std::string &error, int threads = 0, bool allowCuda = true) -> bool;
+    /** expectedVocab 0 = v1.5's (R66::vocab(), 55,793); Hybrid v1.6's harmony-first model: R66H::kVocab (56,075). */
+    auto init(const std::string &path, std::string &error, int threads = 0, bool allowCuda = true, int32_t expectedVocab = 0) -> bool;
     [[nodiscard]] auto layers() const -> int32_t override { return L; }
     [[nodiscard]] auto heads() const -> int32_t override { return H; }
     [[nodiscard]] auto headDim() const -> int32_t override { return D; }

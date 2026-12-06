@@ -1,0 +1,14 @@
+{
+  "arch": "dense",
+  "contextNotes": 40,
+  "outputInstruments": [
+    1
+  ],
+  "defaultPreset": {},
+  "onnx": "rt_simultaneous_v16_harmfirst_pdmx_small_fp16",
+  "silentOnnx": "rt_continuation_chordal",
+  "reductionType": 15,
+  "voicingBank": "voicing_bank_v4.json",
+  "startDelayMs": 3000,
+  "notes": "Hybrid v1.6 (2026-12-05, docs/HYBRID_V16.md). 'silentOnnx' = model 1 (piano silent): v1.4's group-token continuation model m1_v4 (rt_continuation_chordal, vocab 12096) with v1.5's sampling style fixed in code and OD/CD. 'onnx' = model 2 (piano playing): the harmony-first R66 model (rt_simultaneous_v16_harmfirst_pdmx_small_fp16, vocab 56075; orchestration docs/v1.6_simultaneous_docs.md), run by R66::HarmEngine with samplingV1's rules. No sampling keys are read."
+}

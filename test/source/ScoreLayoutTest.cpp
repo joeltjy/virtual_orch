@@ -188,6 +188,7 @@ TEST(LeadSheetView, rendersALookAheadFrame) {
     st.provisional = false;
     const auto engraved = leadsheet::engrave(st);
     view.setFrame(st, engraved);
+    view.setLookAhead(std::make_pair(2.1, 0.6)); // the status line's readout
     const auto image = view.createComponentSnapshot(view.getLocalBounds(), false);
     ASSERT_EQ(image.getWidth(), 960);
     if (const char *path = std::getenv("VIRTUAL_ORCH_SCORE_PNG_AHEAD")) {

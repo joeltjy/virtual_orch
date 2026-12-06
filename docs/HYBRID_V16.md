@@ -1,6 +1,6 @@
 # Hybrid v1.6
 
-Hybrid v1.6 (Dec 5 2026) pairs **v1.4's group-token continuation model** (model 1, piano silent) with the **harmony-first R66 simultaneous model** (model 2, piano playing). It switches between them with v1.4's rules. Sampling is fixed in code: there are no knobs, and the only logit adjustments are OD/CD on model 1.
+Hybrid v1.6 (Dec 5 2026) pairs **v1.4's group-token continuation model** (model 1, piano silent) with the **harmony-first R66 simultaneous model** (model 2, piano playing). It switches between them with v1.4's rules, except that model 2 → model 1 happens only after 1 s of piano silence with no key down (a held key is not silence); the predicted-silence switch is off (Dec 5 2026, `kSilenceToModel1Ms`). Sampling is fixed in code: there are no knobs, and the only logit adjustments are OD/CD on model 1.
 
 Selecting it:
 - **Preset:** `version1.6`. It loads the model `hybrid_v16` (reduction "Hybrid v1.6", menu item 15) and IodPretrained (`ot_robust.onnx`).

@@ -482,6 +482,12 @@ auto LeadSheetView::paint(juce::Graphics &g) -> void {
     if (note.isNotEmpty())
         g.drawText(note, juce::Rectangle<float>(gutter + s, h - 1.6f * s * ts, w - gutter - 2.0f * s, 1.5f * s * ts),
                    juce::Justification::centredLeft, true);
+    if (lookAhead.has_value()) {
+        const auto fmt = [](double v) { return (v >= 0 ? "+" : "") + juce::String(v, 1) + " s"; };
+        g.drawText("look-ahead " + fmt(lookAhead->first) + " · committed to " + fmt(lookAhead->second),
+                   juce::Rectangle<float>(gutter + s, h - 1.6f * s * ts, w - gutter - 2.0f * s, 1.5f * s * ts),
+                   juce::Justification::centredRight, true);
+    }
 }
 
 // ============================================================================ ScoreWidget
@@ -697,6 +703,19 @@ auto ScoreWidget::timerCallback() -> void {
             st = buildViewState(*snap, rows, key, clock);
         }
     }
+    // the readout: how far past the clock the generation is tracked, and how far the committed lead sheet reaches
+    std::optional<std::pair<double, double>> readout;
+    if (snap != nullptr && originCs.has_value()) {
+        const double clock = static_cast<double>(now - *originCs);
+        const double horizonCs = std::max(clock, snapHorizonS * 100.0);
+        double lastBeat = -1e9;
+        for (const auto &b: snap->beats)
+            if (b.commit <= horizonCs)
+                lastBeat = std::max(lastBeat, static_cast<double>(b.t));
+        if (lastBeat > -1e8)
+            readout = std::make_pair((horizonCs - clock) / 100.0, (lastBeat - clock) / 100.0);
+    }
+    view.setLookAhead(readout);
     auto engraved = st.has_value() ? engrave(*st) : Engraving{};
     view.setFrame(std::move(st), std::move(engraved));
 }

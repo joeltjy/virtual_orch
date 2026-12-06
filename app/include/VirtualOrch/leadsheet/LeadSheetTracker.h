@@ -56,7 +56,27 @@ struct TrackerParams {
     int chordLag = 4;
     double gridKeep = 0.01;
     int meterAfter = 16;
+    /**
+     * Binary beats (Dec 5 2026, off in the prototype's settings): the DP favours beat lengths of 2 or 4 times the most
+     * common onset spacing of the last 4 s, weight binaryBeatW x log2(ratio)^2 (the nearer of the two). Even notes are
+     * then read as 8ths / 16ths, not as triplets of a beat that holds about 3 of them.
+     */
+    double binaryBeatW = 0.0;
 };
+
+/**
+ * The live viewer's settings (Dec 5 2026): the prototype was tuned on human piano (MAESTRO), whose tempo drifts, so
+ * its beats may drift beat to beat. The app's viewer reads the models' output, whose timing is steady: a stiffer
+ * tempo (ALPHA2 10, MEM 10) and binary beats (weight 1) keep the beat on the notes' spacing. Offline on the
+ * Dec 5 op logs: triplets on an even note grid 21 -> 5 in the run that had them, the other runs unchanged.
+ */
+[[nodiscard]] inline auto liveTrackerParams() -> TrackerParams {
+    TrackerParams p;
+    p.alpha2 = 10.0;
+    p.mem = 10.0;
+    p.binaryBeatW = 1.0;
+    return p;
+}
 
 /** BeatDP2: the online second-order DP beat tracker. */
 class BeatDP2 {
@@ -100,6 +120,7 @@ private:
     static constexpr int kGrids[6] = {1, 2, 4, 3, 8, 6};
     static constexpr double kGridCost[6] = {0.0, 0.02, 0.06, 0.15, 0.2, 0.2};
     std::vector<double> scratchRow, scratchAwk;
+    double tatumF = 0.0; // binaryBeatW: the most common onset spacing of the last 4 s (frames; 0 = none)
 };
 
 /** A committed melody (skyline) note: at beat + num / den of the tracked beats. */

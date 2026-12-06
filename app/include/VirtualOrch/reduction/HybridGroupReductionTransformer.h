@@ -68,6 +68,8 @@ class HybridGroupReductionTransformer : public ReductionTransformer, public RtLo
 public:
     static constexpr int64_t kPlayToWaitMs = 1000;
     static constexpr int64_t kStopMs = 500;
+    /** v1.6, model 2 -> model 1 (Joel, Dec 5 2026): only after this long with no piano key down (v1.4: kStopMs or predicted silence). */
+    static constexpr int64_t kSilenceToModel1Ms = 1000;
     static constexpr int32_t kPredictedSilenceCs = 200;
     /** Added to model 2's output velocities (capped at 127): heard over the pianist. */
     static constexpr int32_t kSimultaneousVelocityBoost = 16;

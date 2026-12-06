@@ -247,7 +247,7 @@ auto HybridV15ReductionTransformer::setSilent(bool silent, Reason why, int32_t n
         silentEngine.interrupt();
     if (! silent)
         simSinceCs = now;
-    static constexpr const char *kWhy[] = {"start", "pedal released", "playing 1 s", "silent 0.5 s",
+    static constexpr const char *kWhy[] = {"start", "pedal released", "playing 1 s", "silent 1 s (no key down)",
                                            "2 s of predicted silence", "Accompaniment: the pianist is ignored"};
     SessionLog::add("HYBRID15", juce::String(silent ? silentName : waitName) + " from " + juce::String(now) + " ("
                                     + kWhy[static_cast<int>(why)] + ")");
@@ -311,13 +311,11 @@ auto HybridV15ReductionTransformer::updateHybrid(int32_t now) -> void {
     if (silentActive.load()) {
         if (! generationPause.get() && playingSinceMs >= 0 && ms - playingSinceMs >= kPlayToWaitMs)
             setSilent(false, Reason::Playing, now);
-    } else if (! playing) {
+    } else if (silentFor >= kSilenceToModel1Ms) {
+        // Joel, Dec 5 2026: back to model 1 only after 1 s of piano silence. pianoSilentForMs is 0 while any key is down,
+        // so a long held note is not silence; model 2's predicted silence no longer switches.
         cutGeneratedFrom(now);
         setSilent(true, Reason::Stopped, now);
-    } else if (! generationPause.get() && predictsSilenceFrom(now)) {
-        cutGeneratedFrom(now);
-        setSilent(true, Reason::PredictedSilence, now);
-        playingSinceMs = ms;
     }
 }
 
@@ -445,7 +443,9 @@ auto HybridV15ReductionTransformer::generate(int32_t now) -> bool {
     bool any = false;
     if (silentActive.load()) {
         const auto out = silentEngine.step(now);
-        applyUpdates(simEngine.absorb(now).updates);
+        // model 2 reads model 1's notes only once the pianist plays (a switch comes after 1 s of playing): until then
+        // it stores them, so model 1 does not wait for model 2's forward pass after every chord (Dec 5 2026)
+        applyUpdates(simEngine.absorb(now, playingSinceMs >= 0).updates);
         const int32_t cancel = silentEngine.takeCancelFrom();
         if (cancel != INT32_MAX) {
             dropOutputHistoryFrom(cancel);
@@ -551,7 +551,7 @@ auto HybridV15ReductionTransformer::rewindFrom(int32_t cut) -> void {
 
 auto HybridV15ReductionTransformer::absorbWhileStopped(int32_t now) -> void {
     silentEngine.absorb(now);
-    applyUpdates(simEngine.absorb(now).updates);
+    applyUpdates(simEngine.absorb(now, playingSinceMs >= 0).updates);
 }
 
 auto HybridV15ReductionTransformer::stepOnce() -> bool {

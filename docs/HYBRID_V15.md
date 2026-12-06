@@ -162,11 +162,11 @@ Presets "should also bias the model", but without the onset / pitch / duration /
 - Until then every batch is doubled onto X: the source is the other instrument whose notes come closest to X's range (kept while it plays); at each of its onsets the note nearest X's range is copied into the closest octave X can play (`GeneralMidiPitchRanges`), with the same onset, length, velocity, voice and reduction note.
 - The session log notes each doubling and why it ended. Tests: `test/source/NewInstrumentDoublingTest.cpp` (5 cases, pass on the cluster against minimal Token stand-ins; not yet built with the app).
 
-## Switching (unchanged from v1.4 / v1.1)
+## Switching
 
 - A pedal release switches to model 1 at once.
 - Pedal up and the pianist playing for 1 s switches to model 2.
-- On model 2, if the pianist is silent for 0.5 s, or 2 s of silence is predicted, the generated notes from now on are cut and model 1 takes over.
+- On model 2, model 1 takes over only after **1 s with no piano key down** (Joel, Dec 5 2026; v1.4: 0.5 s, or 2 s of predicted silence). The generated notes from then on are cut. A key held for a long time without a note-off is not silence (`pianoSilentForMs` is 0 while any key is down). Model 2's own predicted silence, which used to switch while the pianist held a chord and model 2 wrote nothing, no longer switches. v1.6 has the same rule; v1.4 is unchanged. Test: `HybridV15Switch.AHeldKeyKeepsModel2AndOneSecondWithoutAKeyGoesBack`.
 - When model 2 stops, its proposal and held chords are dropped.
 
 ## Speed (mobile01 CPU, 4 threads, small model, Dec 5 2026)

@@ -159,6 +159,10 @@ auto BeatDP2::row(int f, double *outC, int32_t *outBack, double *outEma) -> void
         awkward(f, scratchAwk.data());
     for (size_t ti = 0; ti < Tu; ++ti) {
         double base = o - prior[ti] - P.beatCost * meanSal;
+        if (P.binaryBeatW > 0 && tatumF > 0) { // binary beats: 2 or 4 times the onset spacing
+            const double tau = static_cast<double>(taus[ti]);
+            base -= P.binaryBeatW * std::min(sq(std::log2(tau / (2 * tatumF))), sq(std::log2(tau / (4 * tatumF))));
+        }
         if (P.simple > 0)
             base = base - P.simple * scratchAwk[ti];
         double out = outC[ti];
@@ -190,6 +194,21 @@ auto BeatDP2::update(double tFinal) -> std::vector<double> {
         return {};
     if (F < P.inductS * fps)
         return {};
+    if (P.binaryBeatW > 0) {
+        // the most common spacing of onsets (50 ms bins up to 0.6 s) in the last 4 s; none below 6 of one spacing
+        int h[13] = {0};
+        for (size_t i = 1; i < onF.size(); ++i)
+            if (onF[i - 1] >= F - 4 * fps && onF[i] <= F) {
+                const int b = static_cast<int>(std::lround((onF[i] - onF[i - 1]) / (0.05 * fps)));
+                if (b >= 1 && b <= 12)
+                    ++h[b];
+            }
+        int best = 0;
+        for (int b = 1; b <= 12; ++b)
+            if (h[b] > h[best])
+                best = b;
+        tatumF = h[best] >= 6 ? best * 0.05 * fps : 0.0;
+    }
     compute(done, F);
     done = F;
     const auto Tu = static_cast<size_t>(T);

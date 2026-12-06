@@ -26,7 +26,8 @@ namespace leadsheet {
 
 class LeadSheetRunner {
 public:
-    LeadSheetRunner();
+    /** params: the tracker's settings (the prototype's by default; the app's viewer uses liveTrackerParams()). */
+    explicit LeadSheetRunner(const TrackerParams &params = {});
     ~LeadSheetRunner();
     LeadSheetRunner(const LeadSheetRunner &) = delete;
     auto operator=(const LeadSheetRunner &) -> LeadSheetRunner & = delete;
@@ -80,6 +81,7 @@ private:
     auto push(const Command &c) -> void;
     auto loop() -> void;
 
+    TrackerParams params; // before the worker starts
     mutable std::mutex mutex;
     std::condition_variable wake, idle;
     std::vector<Command> queue;

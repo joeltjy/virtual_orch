@@ -4,7 +4,7 @@
 
 namespace leadsheet {
 
-LeadSheetRunner::LeadSheetRunner() : worker([this] { loop(); }) {}
+LeadSheetRunner::LeadSheetRunner(const TrackerParams &p) : params(p), worker([this] { loop(); }) {}
 
 LeadSheetRunner::~LeadSheetRunner() {
     {
@@ -88,7 +88,7 @@ auto LeadSheetRunner::loop() -> void {
     // a speculative run is rebuilt at once when the future changes; when only the heard run moved on, at most every
     // kSpecEvery (the copy and up to a few seconds of tracking cost tens of ms)
     constexpr auto kSpecEvery = std::chrono::milliseconds(100);
-    auto feeder = std::make_unique<TrackerFeeder>();
+    auto feeder = std::make_unique<TrackerFeeder>(params);
     double heardT = 0.0;
     uint64_t gen = 0;
     size_t lastBeats = 0, lastMelody = 0, lastChords = 0;
@@ -121,7 +121,7 @@ auto LeadSheetRunner::loop() -> void {
         for (const auto &c: batch) {
             switch (c.kind) {
             case Command::Kind::Reset:
-                feeder = std::make_unique<TrackerFeeder>();
+                feeder = std::make_unique<TrackerFeeder>(params);
                 heardT = 0.0;
                 fresh = true;
                 break;

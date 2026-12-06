@@ -128,8 +128,12 @@ public:
     auto mirror(int32_t onsetCs, int32_t durationCs, int32_t pitch, int32_t velocity, bool melody, int32_t externalId = -1) -> void;
     /** Active: input, held chords, one proposal / decision. */
     auto step(int32_t nowCs) -> Out;
-    /** Not drawing: input and mirrored notes go into the context; nothing is proposed. */
-    auto absorb(int32_t nowCs) -> Out;
+    /**
+     * Not drawing: input and mirrored notes go into the context; nothing is proposed. syncModel false (Dec 5 2026):
+     * the events are only stored and the model reads them at the next sync (one batch, ~125 ms for 600 tokens on the
+     * GPU), so model 1 does not wait for model 2's forward pass after every chord.
+     */
+    auto absorb(int32_t nowCs, bool syncModel = true) -> Out;
     /** Stop drawing: the pending proposal and held chords go. */
     auto interrupt() -> void;
     /** Every orchestra event from cutCs on leaves the context (both models' notes). */

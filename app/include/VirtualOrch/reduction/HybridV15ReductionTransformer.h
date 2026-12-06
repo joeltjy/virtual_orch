@@ -39,6 +39,8 @@ class HybridV15ReductionTransformer : public ReductionTransformer {
 public:
     static constexpr int64_t kPlayToWaitMs = 1000;
     static constexpr int64_t kStopMs = 500;
+    /** Model 2 -> model 1 (Joel, Dec 5 2026): only after this long with no piano key down (a held key is not silence). */
+    static constexpr int64_t kSilenceToModel1Ms = 1000;
     static constexpr int32_t kPredictedSilenceCs = 200;
 
     enum class Reason { Start, PedalReleased, Playing, Stopped, PredictedSilence, Accompaniment };

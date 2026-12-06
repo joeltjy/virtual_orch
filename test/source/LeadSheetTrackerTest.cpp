@@ -193,4 +193,26 @@ TEST(ChordTracker, onlineViterbiCommitsWithALag) {
     EXPECT_EQ(v.flush().size(), 4u);
 }
 
+TEST(LeadSheetTracker, liveSettingsReadEvenNotesAsBinaryBeats) {
+    // Dec 5 2026: even notes 0.10 s apart for 30 s (a 16th-note stream at a 0.40 s beat, an accent every 4th note).
+    // The prototype's settings may settle on a beat holding ~3 of them; the live settings keep 2 or 4 per beat.
+    TrackerFeeder live(liveTrackerParams());
+    int64_t id = 0;
+    for (double t = 1.0; t < 31.0; t += 0.10) {
+        const int k = static_cast<int>(id % 4);
+        live.addNote(id++, t, t + 0.09, k == 0 ? 48 : 72 + k, k == 0 ? 100 : 60);
+    }
+    live.finishAll();
+    const auto &b = live.get().beats();
+    ASSERT_GT(b.size(), 20u);
+    int binary = 0, total = 0;
+    for (size_t i = 1; i < b.size(); ++i) {
+        const double perNote = (b[i] - b[i - 1]) / 0.10;
+        ++total;
+        if (std::fabs(perNote - 2.0) < 0.3 || std::fabs(perNote - 4.0) < 0.3)
+            ++binary;
+    }
+    EXPECT_GE(binary, total - 1) << binary << " of " << total << " beats hold 2 or 4 notes (the prototype: 75 of 83)";
+}
+
 } // namespace virtual_orch_test

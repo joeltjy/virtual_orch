@@ -453,10 +453,11 @@ auto HybridGroupReductionTransformer::setSilent(bool silent, Reason why, int32_t
         waitSinceCs = now;
     static constexpr const char *kWhy[] = {"start", "pedal released", "playing 1 s", "silent 0.5 s",
                                            "2 s of predicted silence", "Accompaniment: the pianist is ignored"};
+    const char *whyText = isV16() && why == Reason::Stopped ? "silent 1 s (no key down)" : kWhy[static_cast<int>(why)];
     SessionLog::add("HYBRID", juce::String(silent ? silentName : waitName) + " from " + juce::String(now) + " ("
-                                  + kWhy[static_cast<int>(why)] + ")");
+                                  + whyText + ")");
     if (OpLog::on())
-        OpLog::emit(OpLog::Src::Rt, "RT_HYBRID", {{"model", silent ? "m1" : "m2"}, {"from", now}, {"why", kWhy[static_cast<int>(why)]}});
+        OpLog::emit(OpLog::Src::Rt, "RT_HYBRID", {{"model", silent ? "m1" : "m2"}, {"from", now}, {"why", whyText}});
 }
 
 auto HybridGroupReductionTransformer::cutGeneratedFrom(int32_t now) -> void {
@@ -956,6 +957,13 @@ auto HybridGroupReductionTransformer::updateHybrid(int32_t now) -> void {
     if (silentActive.load()) {
         if (! generationPause.get() && playingSinceMs >= 0 && wallMs - playingSinceMs >= kPlayToWaitMs)
             setSilent(false, Reason::Playing, now);
+    } else if (isV16()) {
+        // Joel, Dec 5 2026: back to model 1 only after 1 s of piano silence (pianoSilentForMs is 0 while any key is down,
+        // so a long held note is not silence); model 2's predicted silence no longer switches
+        if (silentFor >= kSilenceToModel1Ms) {
+            cutGeneratedFrom(now);
+            setSilent(true, Reason::Stopped, now);
+        }
     } else if (! playing) {
         cutGeneratedFrom(now);
         setSilent(true, Reason::Stopped, now);

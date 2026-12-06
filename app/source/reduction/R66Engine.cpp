@@ -941,12 +941,13 @@ auto Engine::step(int32_t nowCs) -> Out {
     return out;
 }
 
-auto Engine::absorb(int32_t nowCs) -> Out {
+auto Engine::absorb(int32_t nowCs, bool syncModel) -> Out {
     Out out;
     resolving = false;
     flushMirrored(nowCs, false);
     takeInput(nowCs, out);
-    syncContext(nowCs);
+    if (syncModel)
+        syncContext(nowCs);
     return out;
 }
 

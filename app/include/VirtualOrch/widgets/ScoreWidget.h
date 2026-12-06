@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <utility>
 #include <unordered_map>
 #include <vector>
 
@@ -28,6 +29,11 @@ public:
 
     /** The lead sheet to draw: none while fewer than two beats are committed. */
     auto setFrame(std::optional<leadsheet::ViewState> state, leadsheet::Engraving engraving) -> void;
+    /**
+     * The look-ahead readout (status line): how far past the clock the generation is tracked and how far the
+     * committed lead sheet reaches (s; negative = behind the nowbar). None: nothing committed yet.
+     */
+    auto setLookAhead(std::optional<std::pair<double, double>> aheadAndCommitted) -> void { lookAhead = aheadAndCommitted; }
     /** Larger chord symbols for an audience. */
     auto setTextScale(float scale) -> void { textScale = scale; repaint(); }
     auto paint(juce::Graphics &g) -> void override;
@@ -42,6 +48,7 @@ private:
     juce::Path blackHead, halfHead, wholeHead;
     juce::Path quarterRest, eighthRest, sixteenthRest, thirtySecondRest;
     float textScale = 1.0f;
+    std::optional<std::pair<double, double>> lookAhead;
     std::optional<leadsheet::ViewState> state;
     leadsheet::Engraving engraving;
 };
@@ -74,7 +81,7 @@ private:
     AppSession &session;
     LeadSheetView view;
     juce::ToggleButton keySignatureToggle{"Key signature"};
-    leadsheet::LeadSheetRunner runner;
+    leadsheet::LeadSheetRunner runner{leadsheet::liveTrackerParams()}; // steady model timing (Dec 5 2026)
     leadsheet::KeyTimeline keyTimeline;
     const ReductionTransformer *reduction = nullptr; // the reduction the run belongs to
     // every note handed to the tracker in this run, kept for a replay after a cut (the reduction's own

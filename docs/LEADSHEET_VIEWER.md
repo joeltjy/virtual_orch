@@ -43,6 +43,16 @@ The viewer used only heard notes (fed 15 cs late), and beats commit about 1.7 s 
 - Gain: while model 1 plays (it draws up to 5 s ahead), the bars are committed before they are heard. While model 2 plays, it is only ~15 cs ahead (it waits for the piano), so there the tracker's own commit lag remains.
 - Tests: `LeadSheetRunner.aLookAheadIsTrackedOnACopyAndRolledBackWhenItGoes`, `LeadSheetView.aLookAheadPlacesTheNowbarBetweenCommittedBeats`, `LeadSheetView.rendersALookAheadFrame` (PNG via `VIRTUAL_ORCH_SCORE_PNG_AHEAD`).
 
+## Steady-timing settings in the app (Dec 5 2026)
+
+Even passages were sometimes written as triplets, or as tuplets that line up with nothing. The beat tracker was tuned on human piano (MAESTRO), so it lets the tempo drift beat to beat. On the models' output, whose timing is steady, the beat slid off the notes' spacing. For example, in the Dec 5 22:04 run the notes stayed 0.10 s apart while the beat wandered from 0.57 s to 0.28 s; at 0.28 s a beat holds 2.8 notes, so even 16ths became triplets. Committed beats are anchors and are never revised, so it lingered.
+
+- `TrackerParams::binaryBeatW` (new, default 0 = the prototype): the beat DP favours beat lengths of 2 or 4 times the most common onset spacing of the last 4 s.
+- `liveTrackerParams()`: ALPHA2 10 and MEM 10 (a stiffer tempo; the prototype has 3 and 3), plus `binaryBeatW` 1. `ScoreWidget` builds its runner with these. The tests and fixtures keep the defaults, so the Python cross-checks are unchanged.
+- Offline on the Dec 5 op logs (triplet beats whose notes sit on an even 0.10 s grid): the 22:04 long run 21 → 5 (all triplet beats 48 → 31); 22:04 run 3 4 → 0; the 22:25 run and 22:04 run 2 unchanged within a point of off-grid onsets.
+- Refreshing the tracker instead (restart after a silence, every 16 s, or when the beat stops dividing the notes evenly) was tested and not kept: wrong triplets 21 → 7–12, but each restart leaves ~1.5 s with no committed beats (13–29 s over a run).
+- Test: `LeadSheetTracker.liveSettingsReadEvenNotesAsBinaryBeats` (an even 16th stream: 84 of 84 beats hold 2 or 4 notes; the prototype's settings 75 of 83).
+
 ## Verified (cluster, g++ 13.3 -O2, clean under -Wall -Wextra -Wshadow -Wconversion -Wsign-conversion -Wpedantic)
 
 - 23 tests pass.

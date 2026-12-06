@@ -63,6 +63,7 @@ public:
     static constexpr int32_t kDur0 = 10000;
     static constexpr int32_t kPiano0 = 11000;
     static constexpr int32_t kOrch0 = 11128;
+    static constexpr int32_t kMel0 = 11256; // continuation cont_r3+: the reduction's melody (melodySplit)
     static constexpr int32_t kVel0 = 11640;
     static constexpr int32_t kWait0 = 11768;
     static constexpr int32_t kCount0 = 11868;
@@ -200,6 +201,12 @@ public:
          */
         bool continuation = false;
         /**
+         * Continuation cont_r3 (hybrid v1.5, overnight/cont_sample.py): the reduction is two instruments, melody
+         * (kMel0 + pitch) and accompaniment (kOrch0 + pitch). At one onset the melody notes come first, ascending,
+         * then the accompaniment, ascending; no melody after an accompaniment note. Off: accompaniment only (v1.1).
+         */
+        bool melodySplit = false;
+        /**
          * Dynamic LogitTD (TdController, set by the transformer): the Launchpad TD level (0 = AUTO) and the
          * strength gamma. At an onset draw the onsets lo..hi (c = t - (lo - 1) cs, c >= 1) get
          * gamma x TdOnsetBias::kernelFor(gamma, tdLevel, c), and then a constant so their total probability
@@ -253,6 +260,8 @@ public:
         bool precomputed = false; // a fire served from the anticipation branches
         /** The draws that made this note (onset, dur, pitch, vel), when draw logging is on (logDraws). */
         std::vector<OpLogDraw::Draw> draws;
+        /** melodySplit: a melody note (kMel0), else accompaniment (kOrch0). */
+        bool melody = false;
     };
 
     struct Stats {
@@ -369,6 +378,7 @@ private:
         int32_t token = 0;   // WAIT / COUNT id
         bool held = false;   // piano: key still down (duration provisional)
         bool provisional = false; // line-mode WAIT / COUNT that is removed at expiry
+        bool melody = false;      // orchestra, melodySplit: kMel0 (else kOrch0)
     };
     /** The sampler's scalar state; one snapshot per item so a cut can restore it. */
     struct Cursor {
@@ -378,6 +388,8 @@ private:
         int32_t chordOnCs = INT32_MIN;
         int32_t chordCount = 0;
         int32_t lastOrchPitch = -1;
+        int32_t melHi = -1; // melodySplit: the highest melody / accompaniment pitch at chordOnCs (-1 none)
+        int32_t accHi = -1;
         int32_t lastPianoCs = INT32_MIN;
         int32_t freeFloorCs = INT32_MIN; // line B: next free onset >= this
         bool afterExpired = false;       // an EXPIRED since the last piano onset

@@ -39,6 +39,8 @@ MainComponent::MainComponent(AppSession &sessionIn) : session(sessionIn) {
     session.presetStore.setLogitAdjustmentsProvider([this] { return session.logitAdjustmentsToVar(); });
     session.presetStore.setReductionTypeProvider([this]() -> juce::String {
         switch (reductionTypeList.getSelectedId()) {
+            case 14:
+                return "hybridV15";
             case 13:
                 return "hybridGroup";
             case 12:
@@ -536,6 +538,7 @@ MainComponent::MainComponent(AppSession &sessionIn) : session(sessionIn) {
     reductionTypeList.addItem("Hybrid v1.1 (model 1 silent / informative WAIT playing)", 10);
     reductionTypeList.addItem("Hybrid v1.2 (model 1 silent / chord-token model 2 playing)", 12);
     reductionTypeList.addItem("Hybrid v1.4 (group tokens: m1_v4 silent / m2_v4 playing)", 13);
+    reductionTypeList.addItem("Hybrid v1.5 (cont_r3 silent / R66 simultaneous playing)", 14);
     reductionTypeList.addItem("Hybrid v1.3 (event models: m1e silent / m2e playing)", 11);
     reductionTypeList.setSelectedId(10, juce::dontSendNotification); // Hybrid v1.1
     reductionTypeList.onChange = [this] {
@@ -1087,7 +1090,9 @@ void MainComponent::loadPresetFromName(const juce::String &presetName) {
     const juce::String reductionKey =
         preset.getProperty("reduction", checkpoint->isDense ? "v1" : "amt").toString().toLowerCase();
     int desiredReductionId = 1;
-    if (reductionKey == "hybridgroup")
+    if (reductionKey == "hybridv15")
+        desiredReductionId = 14;
+    else if (reductionKey == "hybridgroup")
         desiredReductionId = 13;
     else if (reductionKey == "hybridchordtoken")
         desiredReductionId = 12;
@@ -1224,7 +1229,7 @@ void MainComponent::clearModel() {
 
 auto MainComponent::selectedReductionIsDense() const -> bool {
     const auto id = reductionTypeList.getSelectedId();
-    return id >= 2 && id <= 13; // 13 = Hybrid v1.4 (it was left out: its presets were "not found for selected type")
+    return id >= 2 && id <= 14; // 13 = Hybrid v1.4 (it was left out: its presets were "not found for selected type"), 14 = v1.5
 }
 
 auto MainComponent::selectedCheckpointName() const -> juce::String {
@@ -1284,6 +1289,9 @@ auto MainComponent::selectPreferredCheckpointForCurrentReduction() -> bool {
             break;
         case 13: // Hybrid v1.4
             preferred = "hybrid_v14";
+            break;
+        case 14: // Hybrid v1.5
+            preferred = "hybrid_v15";
             break;
         case 11: // Hybrid v1.3
             preferred = "hybrid_v13";
@@ -1576,6 +1584,26 @@ void MainComponent::updateModel(const bool loadDefaultPreset) {
                     return;
                 }
                 SessionLog::add("HYBRID14", "loaded " + modelName);
+            } else if (reductionId == 14) {
+                // Hybrid v1.5: "onnx" = model 2 (R66, piano playing), "silentOnnx" = model 1 (cont_r3, piano silent).
+                // No sampling settings: both models' rules are fixed in code (HYBRID_V15.md).
+                session.setMusicModelArch(MusicModelArch::DenseHybridV15);
+                juce::String silentStem = parsedJson.getProperty("silentOnnx", {}).toString().trim();
+                if (silentStem.endsWithIgnoreCase(".onnx"))
+                    silentStem = silentStem.dropLastCharacters(5);
+                const auto silentFile = silentStem.isNotEmpty() ? modelsDir().getChildFile(silentStem + ".onnx") : juce::File();
+                auto &hy = session.reductionTransformerHybridV15;
+                if (! silentFile.existsAsFile()
+                    || ! hy.init(silentFile.getFullPathName().toRawUTF8(), modelPathStr.toRawUTF8())) {
+                    juce::AlertWindow::showMessageBoxAsync(
+                        juce::AlertWindow::WarningIcon, "Error",
+                        "Failed to load '" + modelName + "' for Hybrid v1.5: it needs model 1's export ('" + silentStem
+                            + "', cont_r3, vocab 11768) and model 2's export (R66, vocab 55793) in virtual_orch_models. "
+                            + juce::String(hy.lastInitError));
+                    checkpointList.setSelectedId(0, juce::dontSendNotification);
+                    return;
+                }
+                SessionLog::add("HYBRID15", "loaded " + modelName);
             } else if (reductionId == 10) {
                 session.setMusicModelArch(MusicModelArch::DenseHybridInformativeWait);
                 // "onnx" = model 2 (piano playing), "silentOnnx" = model 1 (piano silent)

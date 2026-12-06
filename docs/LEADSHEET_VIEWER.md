@@ -1,0 +1,55 @@
+# Lead-sheet score viewer (C++ port, Dec 5 2026)
+
+The ScoreWidget now draws a live lead sheet: a C++ port of the Python / JS prototype in the orchestration repo (`leadsheet/`: `chords.py`, `algo_a.py`, `app.js`). The old `ScoreView` class is gone. The widget keeps its class name, title and widget type, so MainComponent / WorkspaceCanvas are unchanged.
+
+## Files
+
+- `app/include/VirtualOrch/leadsheet/` and `app/source/leadsheet/`:
+  - `PyCompat`: Python's arithmetic (round half to even, numpy's pairwise summation, first-max argmax), checked bit-exact against numpy 1.23 on 25k random arrays.
+  - `ChordTracker`: port of `chords.py`.
+  - `LeadSheetTracker`: port of `algo_a.py`: `BeatDP2`, `LeadSheetTracker` (= LeadSheetA), `TrackerFeeder` (= run_notes, incremental, a tick every 20 ms).
+  - `LeadSheetEngraving`: port of `app.js`: snapshot export, key estimation and the online key timeline, spelling, view state, `chunks()`, `engrave()` (bars, rests, ties, dots, triplets, accidentals, chord symbols, beams, stems, grey heads).
+  - `LeadSheetRunner`: runs the tracker on a background thread and publishes snapshots.
+- `app/include/VirtualOrch/widgets/ScoreWidget.h`, `app/source/widgets/ScoreWidget.cpp`: rewritten.
+- Tests: `test/source/LeadSheetTrackerTest.cpp`, `LeadSheetEngravingTest.cpp`, `LeadSheetRunnerTest.cpp`, the parser `LeadSheetFixtures.h`; golden fixtures in `test/resources/leadsheet/` (see its README).
+- `test/source/ScoreLayoutTest.cpp`: the ScoreView render test became `LeadSheetView.rendersASampleFrame` (writes a PNG when `VIRTUAL_ORCH_SCORE_PNG` is set). `PerformanceTextTest.cpp` uses `LeadSheetView` instead of ScoreView.
+- No CMake changes (the existing globs pick the files up). Noto Music was already in BinaryData.
+- Fixture generators (orchestration repo): `leadsheet/port_fixtures/export_golden.py` (Python -> tracker fixtures), `view_golden.js` (app.js in a node vm with recording VexFlow stubs).
+
+## Ported faithfully
+
+- Adopted settings only: TRACKER 2, FPS 50, SIMPLE 3, MEM 3, BEAT_COST 0.25, CHORD_LAG 4, METER_AFTER 16.
+- Tracker: clusters, salience, the skyline with its register rule, BeatDP2 with tempo memory and the simplicity term, grid choice with the keep-the-previous-grid bonus, sounding lengths, chords, meter, `finish`. The prototype's shared look-behind hint (skyline and sounding-length searches) is kept as a quirk.
+- Viewer: `newState` (short rests absorbed, grand-staff split: to the bass staff below A3, back above D4; grey heads; pickup bar), key estimation (decided after 30 s, re-checked every 5 s, changed only when another scale fits > 5 % better), spelling and chord respelling, `chunks()`, bar building, chord symbols in two rows.
+
+## Simplified or changed
+
+- Spacing is proportional to time (6.4 staff spaces per beat, nowbar at 72 %); VexFlow's formatter is not ported. A bar line sits 1.6 staff spaces before its downbeat. Very dense 32nds at a bar's end can touch the bar line.
+- Drawn by hand in JUCE: Noto Music glyphs for heads, quarter/8th/16th/32nd rests, clefs, accidentals, brace; paths for stems, flags, beams, ties, triplet "3" + bracket, ledger lines, whole/half rests. Beams follow VexFlow's `generateBeams` (quarter-note groups, rests break beams; at least 2 notes). Stem direction: VexFlow's line rule.
+- Not ported (off in the adopted settings): the old BeatDP, the tatum Grouper, SKY_CAP, GAMMA, ALPHA_L, TRIP_EXTRA, oracle beats, the GT and old-viewer panels.
+- The key uses each note's duration as the reduction reports it at that time (the JS used final durations).
+- Feeding: notes reach the tracker 15 cs after their onset at the duration reported then; a later arrival has its onset clamped forward; tracker time 0 is 1 s before the first note.
+- Key-signature toggle kept; off = the old rule (C major, sharps or flats from the chord root).
+- The widget stores every note it fed (the reduction keeps only its last 256). A cut of already-fed notes drops them and replays the whole run on the worker (the old lead sheet stays up until the replay publishes). A clock jump back > 50 cs or a switch of active reduction: full reset from the last 30 s of notes.
+
+## Verified (cluster, g++ 13.3 -O2, clean under -Wall -Wextra -Wshadow -Wconversion -Wsign-conversion -Wpedantic)
+
+- 23 tests pass.
+- Tracker vs Python on 4 fixtures (synthetic, an op-log 60 s, MAESTRO 145 and 150, 45 s each): identical beats (times within 1e-9), grids, melody notes, chords, meter.
+- Feeding at 30 Hz with notes 0.2 s early = the offline run.
+- View state + engraving vs app.js at 169 clock positions: 0 differences (includes key changes G->D, F, Ab). `chunks()`: 3684 cases, 0 differences. Snapshot export = build_viewer's.
+- ASAN + UBSAN clean; TSAN on the runner clean.
+- Cost: about 2.5-7 ms of tracker work per second of music; the worst single 33 ms step 2.7-16 ms, hence the background thread. Per frame the message thread rebuilds only the view and engraving of ~8 bars.
+
+## Not verified: check on the build machine
+
+- AppleClang has never compiled these files. Build the app and the tests; run `--gtest_filter='LeadSheet*:ChordTracker*:ScoreLayout*:PerformanceText*'`.
+- The drawing was never rendered (only syntax-checked against JUCE). Run `VIRTUAL_ORCH_SCORE_PNG=/tmp/score.png` with `--gtest_filter=LeadSheetView*` and look at: glyph sizes and positions (heads, rests, brace, key-signature flats), flag shape, beam slope, tie side, the triplet "3", chord-symbol rows, the bold time signature, and that "ø7" renders in the UI font.
+- In the app: nowbar at 72 %; grey heads before commit, commits lag about 1.7 s; bars "provisional" until the meter is decided (16 beats); the key-signature toggle; a correct rebuild after a mode cut and after a transport rewind.
+
+## Open issues
+
+1. A cut of already-fed notes replays the whole run: about 10-25 s of worker time after an hour, with the stale sheet shown meanwhile. Tracker checkpoints would fix it.
+2. Each snapshot copies the full history at every committed beat (about twice a second); grows linearly over a session.
+3. The chord decoder's back-pointer history is never trimmed (about 3 MB per hour).
+4. With a reduction that shortens notes afterwards (EventReductionTransformer), a note may be released at a provisional length if that runs out before the update arrives.

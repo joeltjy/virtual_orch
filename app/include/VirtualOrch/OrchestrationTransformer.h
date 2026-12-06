@@ -16,6 +16,7 @@
 #include "Fifo.h"
 #include "VirtualOrch/Clock.h"
 #include "VirtualOrch/HoldBackQueue.h"
+#include "VirtualOrch/NewInstrumentDoubling.h"
 #include "VirtualOrch/InstrumentLogitSnapshot.h"
 #include "VirtualOrch/MusicTransformer.h"
 #include "VirtualOrch/OctaveDeltaTracker.h"
@@ -302,6 +303,7 @@ private:
     auto releaseClashingHeldNotes(const OrchestrationNote &incoming) -> void;
 
     OrchestraTdMeter tdMeter;
+    NewInstrumentDoubling newInstrumentDoubling; // a single newly enabled instrument is heard (OT thread only)
     TremoloBiasController tremoloBias;
     /** Notes delivered since the last tremolo tick (OT thread): the bonus grows only after notes were drawn. */
     std::atomic<int> notesSinceTremoloTick{0}; // deliverOutputNote may also run on a replay thread

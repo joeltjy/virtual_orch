@@ -50,10 +50,16 @@ TEST(PerformanceText, rendersTheAudienceViewsLarge) {
         console.setLines({"TD 4", "Register MEDIUM (G3 to D5)", "Model: Str Ens on", "Model: Pizz on",
                           "Input to the reduction open"});
         put(console, 2);
-        ScoreView score;
+        LeadSheetView score;
         score.setTextScale(ts);
-        score.setFrame(1000, {{900, 72, false, false}, {900, 48, false, true}, {1060, 74, false, false}},
-                       {{900, "Cmaj7"}, {1060, "G7/B"}});
+        leadsheet::ViewState st;
+        st.treble = {{0, 12, 72}, {12, 24, 76}, {24, 48, 74}, {48, 96, 72}};
+        st.chords = {{0, "Cmaj7"}, {48, "G7"}};
+        st.bars = {{0, 4}, {96, 4}};
+        st.cutoff = 96;
+        st.nowTick = 100.0;
+        st.provisional = false;
+        score.setFrame(st, leadsheet::engrave(st));
         put(score, 3);
     }
     if (const char *path = std::getenv("VIRTUAL_ORCH_PERFORMANCE_PNG")) {

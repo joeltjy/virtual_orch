@@ -992,6 +992,9 @@ auto OrchestrationTransformer::stepOnce() -> void {
     std::vector<OrchestrationNote> toOutput;
     if (! paused.get()) {
         const auto [userInstrumentList, modelInstrumentList] = copyInstrumentLists();
+        newInstrumentDoubling.onInstrumentSets({userInstrumentList.begin(), userInstrumentList.end()},
+                                               {modelInstrumentList.begin(), modelInstrumentList.end()},
+                                               AppTime::hiResMs());
 
         const auto mode = getMode();
         if (logging && (! midiUpdate.empty() || ! reductionForModel.empty())) {
@@ -1046,6 +1049,17 @@ auto OrchestrationTransformer::stepOnce() -> void {
 
     {
         const ScopedMs packMs(&step.pack);
+        // a single newly enabled instrument with nothing of its own yet doubles the closest line (up to 4 s)
+        if (const auto watched = newInstrumentDoubling.watchedInstrument()) {
+            const int added = newInstrumentDoubling.process(toOutput, AppTime::hiResMs());
+            if (added > 0)
+                SessionLog::add("OT", "new instrument " + juce::String(*watched) + ": " + juce::String(added)
+                                          + " doubled note(s)");
+        }
+        if (const auto why = newInstrumentDoubling.takeStop(); why != NewInstrumentDoubling::Stop::None)
+            SessionLog::add("OT", juce::String("new instrument doubling ended: ")
+                                      + (why == NewInstrumentDoubling::Stop::OwnNotes ? "it has notes of its own"
+                                                                                     : "4 s passed"));
         // Bypass orch model: ClearQueue must reach OutputPlayback as-is.
         for (const auto &token: clearFromMidi)
             toOutput.push_back(OrchestrationNote{

@@ -1,0 +1,66 @@
+#pragma once
+
+#include <condition_variable>
+#include <cstdint>
+#include <memory>
+#include <mutex>
+#include <thread>
+#include <vector>
+
+#include "VirtualOrch/leadsheet/LeadSheetEngraving.h"
+#include "VirtualOrch/leadsheet/LeadSheetTracker.h"
+
+/**
+ * Runs the lead-sheet tracker on a background thread (no JUCE). The beat tracker's work per step is uneven:
+ * a commit recomputes up to ~1 s of DP frames (measured up to ~3 ms on a cluster CPU), and a rebuild after a
+ * cut or a clock jump replays the whole history. The UI thread hands over note ons / offs and the clock and
+ * reads the latest published Snapshot; it never waits for the tracker.
+ */
+namespace leadsheet {
+
+class LeadSheetRunner {
+public:
+    LeadSheetRunner();
+    ~LeadSheetRunner();
+    LeadSheetRunner(const LeadSheetRunner &) = delete;
+    auto operator=(const LeadSheetRunner &) -> LeadSheetRunner & = delete;
+
+    /** Start over (a cut or a clock jump back): the tracker is rebuilt from what is handed over next. */
+    auto reset() -> void;
+    auto noteOn(int64_t id, double onS, int pitch, int velocity) -> void;
+    auto noteOff(int64_t id, double offS) -> void;
+    auto advanceTo(double nowS) -> void;
+
+    /**
+     * The latest published output (none before the first). After a reset the previous run stays visible
+     * until the new one publishes (a replay of a long session takes a few seconds).
+     */
+    [[nodiscard]] auto snapshot() const -> std::shared_ptr<const Snapshot>;
+    /** The latest snapshot belongs to the run since the last reset. */
+    [[nodiscard]] auto isCurrent() const -> bool;
+    /** Wait until every command handed over so far is processed (tests). */
+    auto waitIdle() -> void;
+
+private:
+    struct Command {
+        enum class Kind { Reset, On, Off, Advance } kind;
+        int64_t id = 0;
+        double t = 0.0;
+        int pitch = 0;
+        int velocity = 0;
+    };
+    auto push(const Command &c) -> void;
+    auto loop() -> void;
+
+    mutable std::mutex mutex;
+    std::condition_variable wake, idle;
+    std::vector<Command> queue;
+    bool busy = false;
+    bool quit = false;
+    uint64_t generation = 0; // reset count (UI side)
+    std::shared_ptr<const Snapshot> published;
+    uint64_t publishedGeneration = 0;
+    std::thread worker;
+};
+
+} // namespace leadsheet

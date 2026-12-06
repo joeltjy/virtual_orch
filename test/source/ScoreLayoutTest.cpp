@@ -138,38 +138,29 @@ TEST(ScoreLayout, theBassLineIsKeptApartFromTheMelody) {
     EXPECT_EQ(lines.bass[1].pitch, 43);
 }
 
-// Draws a sample frame; with VIRTUAL_ORCH_SCORE_PNG=<path> it is also saved for a visual check.
-TEST(ScoreView, rendersASampleFrame) {
+// Draws a sample lead-sheet frame; with VIRTUAL_ORCH_SCORE_PNG=<path> it is also saved for a visual check.
+TEST(LeadSheetView, rendersASampleFrame) {
     const juce::ScopedJuceInitialiser_GUI gui;
-    ScoreView view;
+    LeadSheetView view;
     view.setBounds(0, 0, 960, 260);
-    std::vector<ScoreLayout::Note> generated;
-    std::vector<ScoreView::DrawName> names;
-    const auto add = [&](int32_t onset, std::vector<int> pitches, std::string name) {
-        for (const int p: pitches)
-            generated.push_back({onset, 30, p}); // short, so no top note is held into the next chord
-        names.push_back({onset, std::move(name)});
-    };
-    add(840, {48, 64, 67, 72}, "C");
-    add(900, {55, 59, 62, 65, 71}, "G7");
-    add(960, {60, 61, 73}, "");                 // C#5 on top
-    add(1000, {46, 62, 65, 70}, "Bb");          // at the nowbar
-    add(1080, {51, 63, 67, 70, 75}, "Ebmaj7");  // Eb5 on top, drawn flat
-    add(1160, {40, 84, 86}, "");                // ledger lines above
-    std::vector<ScoreView::DrawNote> notes;
-    const auto lines = skylineAndBass(generated);
-    const auto addLine = [&](const std::vector<ScoreLayout::Note> &line, bool bass) {
-        for (const auto &n: line) {
-            const auto sp = spell(n.pitch, n.onsetCs == 1000 || n.onsetCs == 1080);
-            notes.push_back({n.onsetCs, n.pitch, sp.step, sp.accidental, bass});
-        }
-    };
-    addLine(lines.melody, false);
-    addLine(lines.bass, true);
-    notes.push_back({1120, 67, 38, 2, false}); // G4 spelled F double sharp: on the F4 space
-    EXPECT_EQ(lines.melody.size(), 6u) << "one melody note per chord";
-    view.setShowKeySignature(true);
-    view.setFrame(1000, notes, names, {"Bb major", "G minor", false, -2});
+    leadsheet::ViewState st;
+    // 8ths, a dotted quarter tied over the bar line, triplets, a 16th run, an Eb (flat in Bb major)
+    st.treble = {{0, 12, 72}, {12, 24, 74}, {24, 48, 75}, {48, 60, 77}, {60, 72, 79}, {84, 108, 77},
+                 {120, 128, 74}, {128, 136, 72}, {136, 144, 70}, {144, 150, 69}, {150, 156, 70}, {156, 168, 72}};
+    st.bass = {{168, 192, 53}};
+    st.chords = {{0, "Bb"}, {48, "F7"}, {96, "Gm"}, {144, "Eb"}, {168, "F"}};
+    st.bars = {{0, 4}, {96, 4}, {192, 4}};
+    st.cutoff = 192;
+    st.nowTick = 200.0;
+    st.provisional = false;
+    leadsheet::Key bb;
+    bb.fifths = -2;
+    bb.tonic = 10;
+    st.key = bb;
+    st.prov = {{0, 74, 198}, {0, 50, 204}};
+    const auto engraved = leadsheet::engrave(st);
+    EXPECT_FALSE(engraved.ties.empty());
+    view.setFrame(st, engraved);
     const auto image = view.createComponentSnapshot(view.getLocalBounds(), false);
     ASSERT_EQ(image.getWidth(), 960);
 

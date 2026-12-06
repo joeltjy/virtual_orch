@@ -1,0 +1,60 @@
+#include <gtest/gtest.h>
+
+#include <VirtualOrch/leadsheet/LeadSheetRunner.h>
+
+#include "LeadSheetFixtures.h"
+
+namespace virtual_orch_test {
+
+using namespace leadsheet;
+
+TEST(LeadSheetRunner, backgroundRunMatchesTheDirectRun) {
+    const auto g = leadsheet_fixtures::loadGolden("maestro_150");
+    ASSERT_TRUE(g.ok);
+    double tEnd = 0.0;
+    for (const auto &n: g.notes)
+        tEnd = std::max(tEnd, n.off);
+    TrackerFeeder direct;
+    LeadSheetRunner runner;
+    runner.reset();
+    for (const auto &n: g.notes) {
+        direct.addNote(n.id, n.on, n.off, n.pitch, n.vel);
+        runner.noteOn(n.id, n.on, n.pitch, n.vel);
+        runner.noteOff(n.id, n.off);
+    }
+    for (double t = 0.0; t < tEnd + 3.0; t += 0.25)
+        runner.advanceTo(t);
+    direct.advanceTo(tEnd + 2.99);
+    runner.waitIdle();
+    const auto snap = runner.snapshot();
+    ASSERT_NE(snap, nullptr);
+    const auto want = exportSnapshot(direct.get());
+    ASSERT_EQ(snap->beats.size(), want.beats.size());
+    EXPECT_GT(snap->beats.size(), 20u);
+    for (size_t i = 0; i < want.beats.size(); ++i)
+        EXPECT_EQ(snap->beats[i].t, want.beats[i].t);
+    EXPECT_EQ(snap->melody.size(), want.melody.size());
+    EXPECT_EQ(snap->chords.size(), want.chords.size());
+}
+
+TEST(LeadSheetRunner, aResetStartsAnEmptyRun) {
+    const auto g = leadsheet_fixtures::loadGolden("synthetic");
+    ASSERT_TRUE(g.ok);
+    LeadSheetRunner runner;
+    for (const auto &n: g.notes) {
+        runner.noteOn(n.id, n.on, n.pitch, n.vel);
+        runner.noteOff(n.id, n.off);
+    }
+    runner.advanceTo(20.0);
+    runner.waitIdle();
+    ASSERT_NE(runner.snapshot(), nullptr);
+    EXPECT_FALSE(runner.snapshot()->beats.empty());
+    EXPECT_TRUE(runner.isCurrent());
+    runner.reset();
+    runner.waitIdle();
+    EXPECT_TRUE(runner.isCurrent());
+    ASSERT_NE(runner.snapshot(), nullptr);
+    EXPECT_TRUE(runner.snapshot()->beats.empty()) << "nothing of the old run once the new one has published";
+}
+
+} // namespace virtual_orch_test

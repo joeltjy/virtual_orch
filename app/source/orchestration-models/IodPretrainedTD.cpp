@@ -424,3 +424,21 @@ auto IodPretrainedTD::recordPreOrchestrated(const Token &token, const std::vecto
     auto keys = VocsepEnsemble::sortedUnique(pairsFromCombo(combo));
     recordWithResult(token, std::move(keys), dataFromCombo(combo), historyGapClearCs);
 }
+
+auto IodPretrainedTD::voiceOverride(int32_t noteId, const std::vector<int32_t> &instruments)
+    -> std::optional<std::vector<std::pair<int32_t, int32_t>>> {
+    using namespace IodPretrainedTypes;
+    const auto idx = continuingVoiceNote(noteId);
+    if (! idx.has_value())
+        return std::nullopt;
+    // the same B as a model note gets: the ensemble over the voice, then the outer-voice and unique-octave filters
+    const size_t begin = *idx > static_cast<size_t>(kMaxNotesInContext) ? *idx - static_cast<size_t>(kMaxNotesInContext) : 0;
+    const auto comboB = ensembleComboB(*idx, begin, instruments);
+    auto keys = VocsepEnsemble::sortedUnique(pairsFromCombo(comboB));
+    auto &rec = inputNotes[*idx];
+    if (keys.empty() || keys == rec.keysA)
+        return std::nullopt;
+    rec.dataB = dataFromCombo(comboB);
+    rec.keysB = keys;
+    return localPitchPairs(keys, rec.token.getPitch());
+}

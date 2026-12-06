@@ -645,6 +645,16 @@ struct EncoderWindow {
     return out;
 }
 
+/** (GM, Δ) pairs -> the (local instrument id, pitch) pairs that play a note at `pitch` (voiceOverride). */
+[[nodiscard]] inline auto localPitchPairs(const std::vector<int32_t> &pairs, int32_t pitch)
+    -> std::vector<std::pair<int32_t, int32_t>> {
+    std::vector<std::pair<int32_t, int32_t>> out;
+    for (const int32_t key: pairs)
+        if (const auto local = localIdForIodGm(unpackProgram(key)))
+            out.emplace_back(*local, pitch + 12 * unpackDelta(key));
+    return out;
+}
+
 /** Drop (GM,Δ) pairs whose Δ is disallowed for this note's outer-voice role. */
 [[nodiscard]] inline auto filterPairsByDeltaAllows(const std::vector<int32_t> &pairs,
                                                    bool allowMinus1,

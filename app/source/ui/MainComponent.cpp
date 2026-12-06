@@ -122,13 +122,13 @@ MainComponent::MainComponent(AppSession &sessionIn) : session(sessionIn) {
         savePresetButton.setEnabled(false);
     };
     presetList.setSelectedId(1, juce::dontSendNotification);
-    // Default preset: version1.4_small (Hybrid v1.4 with the small fp16 model 2, Nov 30 2026), loaded once the
-    // window exists, through the same path as picking it in the list.
+    // Default preset: version1.6 (Hybrid v1.6: cont_r5 model 1, samplingV2 R66 model 2, Dec 6 2026; before:
+    // version1.4_small), loaded once the window exists, through the same path as picking it in the list.
     juce::MessageManager::callAsync([safe = juce::Component::SafePointer<MainComponent>(this)] {
         if (safe == nullptr)
             return;
         for (int i = 0; i < safe->presetList.getNumItems(); ++i)
-            if (safe->presetList.getItemText(i) == "version1.4_small") {
+            if (safe->presetList.getItemText(i) == "version1.6") {
                 safe->presetList.setSelectedId(safe->presetList.getItemId(i), juce::sendNotification);
                 break;
             }
@@ -1565,6 +1565,8 @@ void MainComponent::updateModel(const bool loadDefaultPreset) {
                 // bank instead of the OT. JSON "chordTemplates": a path (as voicingBank), else chord_templates_v1.json.gz
                 // in virtual_orch_models, else the repo's tools/chord_templates; "chordTemplateParams" tunes it.
                 {
+                    // a templated chord note that continues a vocsep voice plays the voice's instruments (Dec 6 2026)
+                    session.orchestrationTransformer.templateVoices.store(static_cast<bool>(parsedJson.getProperty("templateVoices", true)));
                     const juce::String ctPath = parsedJson.getProperty("chordTemplates", "chord_templates_v1.json.gz").toString().trim();
                     juce::File ct = juce::File::isAbsolutePath(ctPath) ? juce::File(ctPath) : modelsDir().getChildFile(ctPath);
                     if (! ct.existsAsFile())

@@ -48,6 +48,8 @@ public:
 
     auto recordPreOrchestrated(const Token &token, const std::vector<std::pair<int32_t, int32_t>> &gmDelta)
         -> void override;
+    [[nodiscard]] auto voiceOverride(int32_t noteId, const std::vector<int32_t> &instruments)
+        -> std::optional<std::vector<std::pair<int32_t, int32_t>>> override;
 
     [[nodiscard]] auto getOutput(
         const std::vector<Token> &incomingTokens,

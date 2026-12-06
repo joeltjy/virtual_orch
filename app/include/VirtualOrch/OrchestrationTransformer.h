@@ -135,6 +135,11 @@ public:
      */
     auto setChordTemplates(std::shared_ptr<const ChordTemplates> bank) -> void;
     std::atomic<bool> chordTemplatesEnabled{true};
+    /**
+     * Chord templates + vocsep (Dec 6 2026): a templated chord note that continues a vocsep voice plays the voice's
+     * ensemble choice (OrchestrationModel::voiceOverride); new voices keep the template's. Preset "templateVoices".
+     */
+    std::atomic<bool> templateVoices{true};
 
     struct TemplateGrouping {
         int32_t onsetCs = 2;      // onsets within this of the group's first note (the bank's chords: within 2 cs)

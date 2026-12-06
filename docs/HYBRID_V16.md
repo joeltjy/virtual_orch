@@ -4,6 +4,8 @@ Hybrid v1.6 (Dec 5 2026) pairs **v1.4's group-token continuation model** (model 
 
 Selecting it:
 - **Preset:** `version1.6`. It loads the model `hybrid_v16` (reduction "Hybrid v1.6", menu item 15) and IodPretrained (`ot_robust.onnx`).
+  - It is the app's default preset since Dec 6 2026 (before: `version1.4_small`).
+- **OT:** chords of 3+ notes are orchestrated from the chord-template bank (v1.4's setup loads it). Since Dec 6 2026 a templated note that continues a vocsep voice plays that voice's instruments instead (`"templateVoices"`, default true; docs/CHORD_TEMPLATES.md).
 - **Checkpoint file:** `app/hybrid_v16.json`.
   - `"silentOnnx"` is model 1: `rt_continuation_v16_cont_r5_step1400` (cont_r5, vocab 12,096), with `"model1Melody"` and `"model1Top"` true (see Model 1).
   - `"onnx"` is model 2: `rt_simultaneous_v16_harmfirst_pdmx_small_fp16`, vocab 56,075.

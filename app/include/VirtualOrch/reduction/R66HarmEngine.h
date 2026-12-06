@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <optional>
 #include <random>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -69,6 +70,7 @@ public:
         int dropMinP = 0;       // held chords whose fitting candidates were all under p(harmony) 0.1
         int pedDeferred = 0, pedAfter = 0, pedAfterNone = 0; // R94
         int melShift = 0, melShiftCut = 0, melShortKeep = 0, melMinRedrawn = 0; // R98, R102
+        int melLegato = 0, melPhrMasked = 0, melCont = 0, melContNone = 0;  // R104, R105, R106
         double modelMs = 0, topkMs = 0;
         std::vector<int> topkRank;
     };
@@ -122,6 +124,7 @@ public:
         std::optional<Event> e;      // empty: nothing allowed at the drawn time
         std::vector<Event> top;      // on-onset chords: the ranked candidates
         std::vector<double> topP;
+        int64_t contOf = -1; // R106: a melody continuation of this melody event (decided at its key, no clock move)
     };
 
 private:
@@ -163,6 +166,16 @@ private:
     auto notesAllowed(const Events &ev, int32_t t, int32_t lastKeyCs, const std::vector<int32_t> &progs) const -> std::vector<int32_t>;
     /** An event drawn at a fixed onset tp (r66_replay sample_event(force_t=tp, force_prog=prog)): melody (R86) or pedal (R94). */
     auto drawAfter(int32_t tp, int32_t prog, Out &out) -> bool;
+    /** sample_event(force_t=tp, force_prog=prog, min_pmel): the event (no guard); nullopt if nothing / p(melody) < minPMel. */
+    auto drawForced(int32_t tp, int32_t prog, double minPMel) -> std::optional<Event>;
+    /** R105: melody notes leave `notes` when one would start a new phrase at t and p(melody) < 0.5. */
+    auto phraseMask(std::vector<int32_t> notes, const std::vector<float> &logits, int32_t t) -> std::vector<int32_t>;
+    /** R104: a melody note e about to be added holds the previous, still-sounding melody note over to meet it. */
+    auto legatoExtend(const Event &e, Out &out) -> bool;
+    /** R106: the last melody note ends soon with nothing after it: a continuation at its end becomes the proposal. */
+    auto tryContinuation() -> bool;
+    auto decideContinuation(Out &out) -> void;
+    std::set<int64_t> contTried; // R106 CONT_TRIED
     std::vector<int32_t> pedHold;      // R94 PED_HOLD: times of held chords whose pedal waits
     std::optional<int32_t> pedAfterAt; // R94: an onset whose pedal is drawn once the context has the matched chord
     auto decide(Out &out) -> void;

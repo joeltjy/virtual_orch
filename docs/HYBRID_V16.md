@@ -5,9 +5,9 @@ Hybrid v1.6 (Dec 5 2026) pairs **v1.4's group-token continuation model** (model 
 Selecting it:
 - **Preset:** `version1.6`. It loads the model `hybrid_v16` (reduction "Hybrid v1.6", menu item 15) and IodPretrained (`ot_robust.onnx`).
 - **Checkpoint file:** `app/hybrid_v16.json`.
-  - `"silentOnnx"` is model 1: cont_r4 / cont_r5 once exported; until then `rt_continuation_chordal` (v1.4's m1_v4, vocab 12,096). `"model1Melody"` / `"model1Top"` say which (see Model 1).
+  - `"silentOnnx"` is model 1: `rt_continuation_v16_cont_r5_step1400` (cont_r5, vocab 12,096), with `"model1Melody"` and `"model1Top"` true (see Model 1).
   - `"onnx"` is model 2: `rt_simultaneous_v16_harmfirst_pdmx_small_fp16`, vocab 56,075.
-  - `"voicingBank"` decodes model 1's groups.
+  - `"voicingBank"` decodes model 1's groups: `voicing_bank_cont_v4.json` (the data_v4 bank; `voicing_bank_cont_v4_top_stats.json` beside it).
   - No sampling keys are read.
 - **Code:**
   - `HybridGroupReductionTransformer` with `Variant::V16` (v1.4's transformer, so model 1 keeps v1.4's OD/CD controllers);
@@ -20,9 +20,9 @@ Model 1 follows orchestration `docs/v1.6_continuation_docs.md`. It is **cont_r4*
 
 | Model | `"model1Melody"` | `"model1Top"` | `"voicingBank"` |
 |---|---|---|---|
-| cont_r4 | true | false | `voicing_bank_v4.json` |
-| cont_r5 | true | true | `voicing_bank_cont_v4.json` (the data_v4 bank) |
-| v1.4's m1_v4 (`rt_continuation_chordal`, until cont's export arrives) | false | false | `voicing_bank_v4.json` |
+| cont_r4 (`rt_continuation_v16_cont_r4_step1400`) | true | false | `voicing_bank_v4.json` |
+| **cont_r5** (`rt_continuation_v16_cont_r5_step1400`, current) | true | true | `voicing_bank_cont_v4.json` (the data_v4 bank) |
+| v1.4's m1_v4 (`rt_continuation_chordal`) | false | false | `voicing_bank_v4.json` |
 
 **Tokens:**
 - Piano `[onset][dur][11000+p][vel]`.
@@ -43,7 +43,7 @@ Model 1 follows orchestration `docs/v1.6_continuation_docs.md`. It is **cont_r4*
 **Voicing (at the RT):**
 - With a TOP: a bank voicing drawn by count among those whose span is exactly bass to top; none: the bass, the top and the shape's other pitch classes filled downward from the top (`VoicingBankV4::decodeTop`).
 - Without a TOP: v1.4's bank decode.
-- The chord sampler code of the doc was not in the repo when this was written. The TOP mask and the downward fill follow the doc's text, so check them against `cont_sample.py --top` when it is pushed.
+- The TOP mask and the downward fill follow the doc's §5.2 / §5.3 text (Dec 6 2026); the pushed `cont_sample.py` has no `--top` yet to check them against.
 
 **Sampling, as `cont_sample.py`:**
 - Onset: temperature 1, no min-p, no top-p.
@@ -61,12 +61,15 @@ They are on when the TD is set (a preset or a TD pad), with the preset's OD targ
 
 ## Model 2: the harmony-first R66 model
 
-This is the model of orchestration `docs/v1.6_simultaneous_docs.md` (R100, R101). `R66::HarmEngine` is a copy of v1.5's `R66::Engine`, ported to the new layout, with `r66_replay.py`'s samplingV1 flags fixed:
+This is the model of orchestration `docs/v1.6_simultaneous_docs.md` (R100, R101). `R66::HarmEngine` is a copy of v1.5's `R66::Engine`, ported to the new layout, with `r66_replay.py`'s samplingV2 flags (`overnight/samplingV2.args`, f2094c6) fixed:
 
 ```
---mode r64 --no_off 1 --cut_clash 1 --melafter 1 --topk 8 --seventh3 1 --melsemi 1 --nomaj7 1 --pfit 1 --double 0
---minp 0.1 --max_groups 1 --pedonset 1 --melreg 2 --meljump 1 --melshift 1 --melstart 1 --melmin 8
+--mode r64 --orch_bias 0 --no_off 1 --cut_clash 1 --melafter 1 --topk 8 --seventh3 1 --melsemi 1 --nomaj7 1 --pfit 1
+--double 0 --minp 0.1 --max_groups 1 --pedonset 1 --melreg 2 --meljump 1 --melshift 1 --melstart 1 --melmin 8
+--mellegato 30 --melcont 0.5 --melphr 0.5
 ```
+
+`--meldur` (R103) is off in samplingV2 and not ported.
 
 **Tokens.** As v1.5, except a chord is `[TIME][DUR][HARM prog,h][NOTE prog,bass][SHAPE_N][NOTE prog,top]`.
 - HARM ids: 55,793 + h for program 48, 55,933 + h for program 49.
@@ -104,6 +107,10 @@ This is the model of orchestration `docs/v1.6_simultaneous_docs.md` (R100, R101)
 - **R82 + R99:** no melody start a semitone from the piano, a sounding group or the pedal.
 - **R98:** a melody note sounding over a piano onset that now clashes ends there, and its rest moves to the nearest non-clashing pitch (ties: in the sounding harmony first, then upward).
 - **R102:** no melody note or piece under 8 cs; lengths are redrawn ≥ 8.
+- **R104 (legato 30):** a new melody note that starts 1–30 cs after the last melody note ends, while that note still sounds, holds the last note on to meet it (unless that breaks an invariant). The longer length reaches the OT, the playback and both contexts.
+- **R105 (new phrase 0.5):** a melody note with no melody sounding in the last 30 cs needs p(melody) ≥ 0.5 at its slot (summed over the allowed melody notes); otherwise melody is masked there.
+- **R106 (continuation 0.5):** when the last melody note ends within 15 cs of the clock, the model is offered a melody note at its end (or at clock + 15 cs, the old note held over), kept if p(melody) ≥ 0.5. It is decided at its key like any proposal, so a piano note keyed first discards it; the clock does not move.
+- **R98 fix:** the shifted rest also stays within an octave of a melody note already written right after it.
 
 **Cut on clash.** At a piano onset group of ≥ 2 pitches, any sounding group (either model's) that fails the piano fit ends there. The cut reaches the OT, the playback and both contexts. The OT's own clash release is off while v1.6 is active.
 

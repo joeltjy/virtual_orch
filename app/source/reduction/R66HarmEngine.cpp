@@ -53,6 +53,7 @@ auto HarmEngine::reset(int32_t nowCs) -> void {
     pedHold.clear();
     pedAfterAt.reset();
     pending.reset();
+    contTried.clear();
     mirrored.clear();
     groupTimes.clear();
     kv = {};
@@ -521,6 +522,17 @@ auto HarmEngine::resolveGroup(const Group &g, Out &out) -> void {
                 for (int32_t q = std::max(R66H::kMelLo, x.p - 12); q <= std::min(R66H::kMelHi, x.p + 12); ++q)
                     if (q != x.p && (static_cast<Pcs>(pcBit(q + 1) | pcBit(q - 1)) & avoid2) == 0 && q >= pitchLo && q <= pitchHi)
                         cands.push_back(q);
+            // a melody note already written after this one (R106 continuations, R104): the shifted rest stays within an
+            // octave of it too (the leap rule across gaps <= 1 s)
+            {
+                const Event *next = nullptr;
+                const int32_t end = x.t + x.d;
+                for (const auto &[yid, y]: all)
+                    if (y.kind == Kind::Mel && yid != id && end - 3 <= y.t && y.t <= end + 100 && (next == nullptr || y.t < next->t))
+                        next = &y;
+                if (next != nullptr)
+                    std::erase_if(cands, [&](int32_t q) { return std::abs(q - next->p) > 12; });
+            }
             cut(x, std::max(1, tp - x.t));
             if (cands.empty()) {
                 ++st.melShiftCut;
@@ -627,27 +639,61 @@ auto HarmEngine::notesAllowed(const Events &ev, int32_t t, int32_t lastKeyCs, co
     return R66H::allowedNotes(ev, t, lastKeyCs, progs, keys, melHold, pedHold);
 }
 
-auto HarmEngine::drawAfter(int32_t tp, int32_t prog, Out &out) -> bool {
-    // r66_replay sample_event(force_t=tp, force_prog=prog): TIME fixed at the onset, the duration drawn (no marker), the
-    // note masked to the program; kept if it adds no invariant violation. Melody: R102 (>= 8 cs).
+auto HarmEngine::phraseMask(std::vector<int32_t> notes, const std::vector<float> &logits, int32_t t) -> std::vector<int32_t> {
+    // R105: a melody note that would start a new phrase (no melody sounding in the last 30 cs) needs the model's
+    // p(melody) at this slot >= 0.5 (summed over the allowed melody notes, softmax over the whole vocabulary)
+    for (const auto &[id, x]: all)
+        if (x.kind == Kind::Mel && x.t < t && x.t + x.d >= t - R66H::kPhraseGap)
+            return notes;
+    const auto isMel = [](int32_t id) { return ! R66H::isHarmToken(id) && id >= kNoteOffset && progOf(id) == kMel; };
+    if (std::none_of(notes.begin(), notes.end(), isMel) || logits.empty())
+        return notes;
+    const float mx = *std::max_element(logits.begin(), logits.end());
+    double z = 0, pm = 0;
+    for (const float x: logits)
+        z += std::exp(static_cast<double>(x - mx));
+    for (const int32_t id: notes)
+        if (isMel(id))
+            pm += std::exp(static_cast<double>(logits[static_cast<size_t>(id)] - mx));
+    if (pm / z >= R66H::kMelPhr)
+        return notes;
+    ++st.melPhrMasked;
+    std::erase_if(notes, isMel);
+    return notes;
+}
+
+auto HarmEngine::drawForced(int32_t tp, int32_t prog, double minPMel) -> std::optional<Event> {
+    // r66_replay sample_event(force_t=tp, force_prog=prog, min_pmel): TIME fixed at the onset, the duration drawn (no
+    // marker), the note masked to the program (R105 for a melody); with min_pmel, nothing unless p(those notes) >=
+    // min_pmel (R106). Melody: R102 (>= 8 cs).
     const int32_t ti = tp - off;
     if (ti < 0 || ti > kMaxT)
-        return false;
+        return std::nullopt;
     const auto ev = window(tp);
     Kv p1, p2;
     std::vector<float> l, v;
     if (! runModel(kv, {ti}, {0}, p1, l, v))
-        return false;
+        return std::nullopt;
     const auto lDur = l;
     std::vector<int32_t> durs;
     for (int32_t d = kDurOffset + 1; d < kDurOffset + 1000; ++d)
         durs.push_back(d);
     int32_t si = nucleus(l, durs, kTopP);
     if (! runModel(p1, {si}, {0}, p2, l, v))
-        return false;
-    const auto notes = bounded(notesAllowed(ev, tp, tp - kLead, {prog}));
+        return std::nullopt;
+    const auto notes = phraseMask(bounded(notesAllowed(ev, tp, tp - kLead, {prog})), l, tp);
     if (notes.empty())
-        return false;
+        return std::nullopt;
+    if (minPMel > 0) {
+        const float mx = *std::max_element(l.begin(), l.end());
+        double z = 0, pn = 0;
+        for (const float x: l)
+            z += std::exp(static_cast<double>(x - mx));
+        for (const int32_t id: notes)
+            pn += std::exp(static_cast<double>(l[static_cast<size_t>(id)] - mx));
+        if (pn / z < minPMel)
+            return std::nullopt; // R106: the model does not want a melody note here
+    }
     const int32_t ni = nucleus(l, notes, kTopP);
     std::vector<int32_t> levels(kVelLevels);
     for (int32_t i = 0; i < kVelLevels; ++i)
@@ -667,12 +713,107 @@ auto HarmEngine::drawAfter(int32_t tp, int32_t prog, Out &out) -> bool {
     e.prog = prog;
     e.p = pitchOf(ni);
     e.v = (vl - 1) * 8 + 4;
-    if (R66H::addsViolation(orchestra(true), e))
+    return e;
+}
+
+auto HarmEngine::drawAfter(int32_t tp, int32_t prog, Out &out) -> bool {
+    // kept if it adds no invariant violation
+    auto e = drawForced(tp, prog, 0.0);
+    if (! e.has_value() || R66H::addsViolation(orchestra(true), *e))
         return false;
-    e.mine = true;
-    const int64_t id = addEvent(e, true);
+    e->mine = true;
+    const int64_t id = addEvent(*e, true);
     emit(all.at(id), out);
     return true;
+}
+
+auto HarmEngine::legatoExtend(const Event &e, Out &out) -> bool {
+    // R104: a new melody note e that starts 1..30 cs after the previous melody note ends, while that note is still
+    // sounding on the live clock, holds the previous note on until e starts, unless that adds an invariant violation
+    Event *x = nullptr;
+    for (auto &[id, y]: all)
+        if (y.kind == Kind::Mel && y.t < e.t - 3 && (x == nullptr || y.t + y.d > x->t + x->d))
+            x = &y;
+    if (x == nullptr)
+        return false;
+    const int32_t te = x->t + x->d;
+    if (! (0 < e.t - te && e.t - te <= R66H::kMelLegato && te > lastKey))
+        return false;
+    Events base;
+    for (const auto *y: orchestra(true))
+        if (y != x)
+            base.push_back(y);
+    Event longer = *x;
+    longer.d = e.t - x->t;
+    if (R66H::addsViolation(base, longer))
+        return false;
+    x->d = longer.d;
+    out.updates.push_back({x->id, x->t, x->d, x->ext});
+    ++st.melLegato;
+    return true;
+}
+
+auto HarmEngine::tryContinuation() -> bool {
+    // R106: the last melody note ends within the lead (te - 15 <= clock < te) and nothing follows it: the model is
+    // offered a melody note at its end (or at clock + 15 cs when that is later; the note is held over to meet it),
+    // kept only if p(melody) >= 0.5. Live it is a proposal decided at its key, so a piano note keyed first discards it
+    // (r66_replay: "nothing follows" = no real piano event keyed before it).
+    const Event *x = nullptr;
+    for (const auto &[id, y]: all)
+        if (y.kind == Kind::Mel && (x == nullptr || y.t + y.d > x->t + x->d))
+            x = &y;
+    if (x == nullptr)
+        return false;
+    const int32_t te = x->t + x->d;
+    if (! (te - kLead <= lastKey && lastKey < te) || ! contTried.insert(x->id).second)
+        return false;
+    if (contTried.size() > 512)
+        contTried.erase(contTried.begin());
+    const int32_t tc = std::max(te, lastKey + kLead);
+    const int64_t xid = x->id;
+    auto e2 = drawForced(tc, kMel, R66H::kMelCont);
+    if (! e2.has_value()) {
+        ++st.melContNone;
+        return false;
+    }
+    Proposal p;
+    p.e = *e2;
+    p.contOf = xid;
+    pending = p;
+    return true;
+}
+
+auto HarmEngine::decideContinuation(Out &out) -> void {
+    const Event e2 = *pending->e;
+    const int64_t xid = pending->contOf;
+    pending.reset();
+    Event *x = find(xid);
+    if (x == nullptr) {
+        ++st.melContNone;
+        return;
+    }
+    Events base;
+    for (const auto *y: orchestra(true))
+        if (y != x)
+            base.push_back(y);
+    Event longer = *x;
+    if (e2.t > x->t + x->d)
+        longer.d = e2.t - x->t;
+    Events withX = base;
+    withX.push_back(&longer);
+    if (R66H::addsViolation(withX, e2) || R66H::addsViolation(base, longer)) {
+        ++st.melContNone;
+        return;
+    }
+    if (longer.d != x->d) {
+        x->d = longer.d;
+        out.updates.push_back({x->id, x->t, x->d, x->ext});
+    }
+    Event in = e2;
+    in.mine = true;
+    const int64_t id = addEvent(in, true);
+    emit(all.at(id), out);
+    ++st.melCont; // the clock does not move (r66_replay: continue)
 }
 
 auto HarmEngine::propose(int32_t nowCs) -> Proposal {
@@ -713,7 +854,7 @@ auto HarmEngine::propose(int32_t nowCs) -> Proposal {
     int32_t d = si - kDurOffset;
     if (! runModel(p1, {si}, {0}, p2, l, v))
         return out;
-    const auto notes = bounded(withoutHeldMelody(notesAllowed(ev, t, lastKey, {kPiano, kMel, kPed, kOn}), t)); // NO_OFF, R86, bounds
+    const auto notes = phraseMask(bounded(withoutHeldMelody(notesAllowed(ev, t, lastKey, {kPiano, kMel, kPed, kOn}), t)), l, t); // NO_OFF, R86, bounds, R105
     if (notes.empty())
         return out;
     const int32_t ni = nucleus(l, notes, kTopP);
@@ -920,6 +1061,10 @@ auto HarmEngine::decide(Out &out) -> void {
         pending.reset();
         return;
     }
+    if (pending->contOf >= 0) {
+        decideContinuation(out);
+        return;
+    }
     const Event e = *pending->e;
     if (e.kind == Kind::Piano) {
         // the model expected the piano at e.t and nothing came by then: the clock moves to e.t
@@ -971,6 +1116,8 @@ auto HarmEngine::decide(Out &out) -> void {
         }
     }
     refused = 0;
+    if (e.kind == Kind::Mel)
+        legatoExtend(e, out); // R104 (before the clock moves: the previous note must still sound)
     Event in = e;
     in.mine = true;
     const int64_t id = addEvent(in, true);
@@ -1015,7 +1162,7 @@ auto HarmEngine::step(int32_t nowCs) -> Out {
         return out;
     if (pending.has_value() && pending->e.has_value() && nowCs < keyOf(*pending->e))
         return out; // decided at its key
-    if (! pending.has_value())
+    if (! pending.has_value() && ! tryContinuation()) // R106 first, as r66_replay's loop
         pending = propose(nowCs);
     if (pending.has_value() && pending->e.has_value() && nowCs < keyOf(*pending->e))
         return out;

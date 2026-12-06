@@ -234,7 +234,8 @@ private:
     /** v1.6: model 2 cut / dropped notes already sent (its own, or model 1's mirrored ones). */
     auto applyHarmUpdates(const std::vector<R66::HarmEngine::Update> &updates) -> void;
     /** v1.6: a sent token gets a shorter length (TokenUpdate to the OT, the history, both contexts). */
-    auto shortenSent(Token &old, int32_t durationCs) -> void;
+    /** A sent note's new length (a cut; with longer, R104's legato may also lengthen it): OT, playback, both contexts. */
+    auto shortenSent(Token &old, int32_t durationCs, bool longer = false) -> void;
     /** v1.6: model 1's sent note joins model 2's context (a group: its voiced pitches). */
     auto mirrorIntoHarm(const Token &sent, bool melody) -> void;
     std::atomic<bool> model1Melody{false};

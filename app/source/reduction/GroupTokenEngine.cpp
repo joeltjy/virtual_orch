@@ -3322,18 +3322,19 @@ auto GroupTokenEngine::pickOnset(const std::vector<float> &logits, const std::ve
     return pick(logits, ranges, cfg.onsetTemperature, 0.0f);
 }
 
-auto GroupTokenEngine::shortenOrchestraNote(int32_t onsetCs, int32_t pitch, int32_t durationCs) -> bool {
+auto GroupTokenEngine::shortenOrchestraNote(int32_t onsetCs, int32_t pitch, int32_t durationCs, bool longer) -> bool {
     const int32_t d = std::max(1, durationCs);
     bool found = false;
+    const auto changes = [&](int32_t was) { return d < was || (longer && d > was); }; // longer: v1.6 R104 legato
     for (auto &n: mirrored)
-        if (n.onsetCs == onsetCs && n.pitch == pitch && d < n.durationCs) {
+        if (n.onsetCs == onsetCs && n.pitch == pitch && changes(n.durationCs)) {
             n.durationCs = d;
             found = true;
         }
     // an item in the middle of the context changes: the KV cache rolls back to it (CommittedScratchCache)
     for (auto &it: items)
         if ((it.kind == Kind::Orch || it.kind == Kind::Chord) && it.onsetCs == onsetCs && it.pitch == pitch
-            && d < it.durationCs) {
+            && changes(it.durationCs)) {
             it.durationCs = std::max(5, (d / 5) * 5); // written as is (the 5 cs grid), so floored onto it
             found = true;
         }

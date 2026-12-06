@@ -194,3 +194,82 @@ TEST(R66HarmEngine, NothingPlaysWhenTheTopHarmonyClashesAndTheRestAreUnderMinP) 
     EXPECT_EQ(e.stats().dropNoCandidate, 1);
     EXPECT_EQ(e.stats().doubled, 0); // --double 0
 }
+
+namespace {
+
+/**
+ * Scripted melody line (samplingV2): TIME 140 -> DUR 20 -> melody C5; then TIME 170 -> DUR 50 -> melody D5; then TIME
+ * 900. With pianoBias > 0 a piano note outweighs the first melody note (p(melody) ~ 1 / (1 + e^bias)).
+ */
+class MelScript : public Model {
+public:
+    [[nodiscard]] auto layers() const -> int32_t override { return 1; }
+    [[nodiscard]] auto heads() const -> int32_t override { return 1; }
+    [[nodiscard]] auto headDim() const -> int32_t override { return 1; }
+    [[nodiscard]] auto vocabSize() const -> int32_t override { return R66H::kVocab; }
+    auto run(const Kv &past, const std::vector<int64_t> &ids, const std::vector<int64_t> & /*vels*/, Kv &present,
+             std::vector<float> &logits, std::vector<float> &velLogits) -> bool override {
+        present.rows = past.rows + static_cast<int32_t>(ids.size());
+        logits.assign(static_cast<size_t>(R66H::kVocab), 0.0f);
+        const int64_t last = ids.empty() ? -1 : ids.back();
+        const auto hi = [&](int32_t t, float x = 50.0f) { logits[static_cast<size_t>(t)] = x; };
+        if (last == 140)
+            hi(kDurOffset + 20);
+        else if (last == 170)
+            hi(kDurOffset + 50);
+        else if (last == kDurOffset + 20) {
+            hi(noteId(kMel, 72));
+            if (pianoBias > 0)
+                hi(noteId(kPiano, 50), 50.0f + pianoBias);
+        } else if (last == kDurOffset + 50)
+            hi(noteId(kMel, 74));
+        else if (last == noteId(kMel, 72))
+            hi(170);
+        else if (last == noteId(kMel, 74) || last == noteId(kPiano, 50))
+            hi(900);
+        else
+            hi(140);
+        velLogits.assign(kVelLevels, 0.0f);
+        velLogits[8] = 50.0f;
+        return true;
+    }
+    float pianoBias = 0.0f;
+};
+
+auto melodyNotes(HarmEngine &e, int32_t until) -> std::vector<HarmEngine::Note> {
+    std::vector<HarmEngine::Note> out;
+    for (int32_t now = 0; now <= until; now += 5)
+        for (const auto &n: e.step(now).notes)
+            if (n.kind == Kind::Mel)
+                out.push_back(n);
+    return out;
+}
+
+} // namespace
+
+TEST(R66HarmEngine, R104AStillSoundingMelodyNoteIsHeldOverToMeetTheNext) {
+    MelScript model;
+    HarmEngine e;
+    e.setModel(&model);
+    e.setSeed(1);
+    e.reset(0); // stream times = absolute + 50: C5 at 90 for 20 cs, D5 at 120 (a 10 cs gap)
+    const auto mel = melodyNotes(e, 110);
+    ASSERT_EQ(mel.size(), 2u);
+    EXPECT_EQ(mel[0].pitch, 72);
+    EXPECT_EQ(mel[1].pitch, 74);
+    EXPECT_EQ(e.stats().melLegato, 1);
+    for (const auto &x: e.contextEvents())
+        if (x.kind == Kind::Mel && x.p == 72)
+            EXPECT_EQ(x.d, 30); // held on until D5 starts
+}
+
+TEST(R66HarmEngine, R105ANewPhraseNeedsPMelodyAtLeastHalf) {
+    MelScript model;
+    model.pianoBias = 2.0f; // p(melody) ~ 0.12 at the first note's slot: a new phrase, so melody is masked
+    HarmEngine e;
+    e.setModel(&model);
+    e.setSeed(1);
+    e.reset(0);
+    EXPECT_TRUE(melodyNotes(e, 110).empty());
+    EXPECT_GE(e.stats().melPhrMasked, 1);
+}

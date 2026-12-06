@@ -34,12 +34,16 @@ constexpr int32_t kSilOn = kHarmBase + 2 * kNH;
 constexpr int32_t kSilOff = kSilOn + 1;
 constexpr int32_t kVocab = kSilOff + 1; // 56,075
 
-// samplingV1 (fixed)
+// samplingV2 (fixed): samplingV1 + --melmin 8 --mellegato 30 --melcont 0.5 --melphr 0.5
 constexpr int32_t kMaxGroups = 1;  // --max_groups 1 (R93)
 constexpr double kMinP = 0.1;      // --minp 0.1 (R85): min p(harmony) of the played candidate
 constexpr int32_t kMelMin = 8;     // --melmin 8 (R102)
 constexpr int32_t kMelLo = 60;     // --melreg 2 (R96): melody in C4..C7
 constexpr int32_t kMelHi = 96;
+constexpr int32_t kMelLegato = 30; // --mellegato 30 (R104): a sounding melody note held over a gap up to 30 cs
+constexpr double kMelCont = 0.5;   // --melcont 0.5 (R106): min p(melody) to continue a phrase at its last note's end
+constexpr double kMelPhr = 0.5;    // --melphr 0.5 (R105): min p(melody) for a note that starts a new phrase
+constexpr int32_t kPhraseGap = 30; // R105: a new phrase = no melody sounding in the last 30 cs
 
 struct Harmony {
     Pcs pcs = 0;

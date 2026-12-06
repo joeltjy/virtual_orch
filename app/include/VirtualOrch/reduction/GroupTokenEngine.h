@@ -440,7 +440,7 @@ public:
     static constexpr int32_t kMel0 = 11256; // v1.6 cont: melody pitch tokens (instrument 2)
     /** Hybrid: an orchestra item already in the context (or still to be mirrored in) was shortened after it was sent;
      *  onsetCs / pitch (a group: its bass). Only shortens. True if one was found. */
-    auto shortenOrchestraNote(int32_t onsetCs, int32_t pitch, int32_t durationCs) -> bool;
+    auto shortenOrchestraNote(int32_t onsetCs, int32_t pitch, int32_t durationCs, bool longer = false) -> bool;
 
     struct OutNote {
         int32_t onsetCs = 0;

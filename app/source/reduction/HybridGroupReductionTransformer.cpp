@@ -1193,10 +1193,10 @@ auto HybridGroupReductionTransformer::mirrorIntoHarm(const Token &sent, bool mel
     }
 }
 
-auto HybridGroupReductionTransformer::shortenSent(Token &old, int32_t durationCs) -> void {
+auto HybridGroupReductionTransformer::shortenSent(Token &old, int32_t durationCs, bool longer) -> void {
     Token now = old;
     now.duration = static_cast<int32_t>(DenseVocab::DurOffset) + std::clamp(durationCs, 1, 995);
-    if (now.duration >= old.duration)
+    if (now.duration == old.duration || (now.duration > old.duration && ! longer))
         return;
     if (orchestrationUpdatesIncoming != nullptr)
         orchestrationUpdatesIncoming->push(TokenUpdate{old, now});
@@ -1211,7 +1211,7 @@ auto HybridGroupReductionTransformer::shortenSent(Token &old, int32_t durationCs
             && (inputData[i + 2] - static_cast<int32_t>(DenseVocab::NoteOffset)) % DenseConfig::MaxPitch == old.getPitch())
             inputData[i + 1] = now.duration;
     // both contexts keep what was heard: model 1's (its own group by its bass, or model 2's mirrored note)
-    silentEngine.shortenOrchestraNote(old.time, old.getPitch(), std::clamp(durationCs, 1, 995));
+    silentEngine.shortenOrchestraNote(old.time, old.getPitch(), std::clamp(durationCs, 1, 995), longer);
     old = now;
 }
 
@@ -1219,10 +1219,10 @@ auto HybridGroupReductionTransformer::applyHarmUpdates(const std::vector<R66::Ha
     for (const auto &u: updates) {
         if (const auto it = harmTokens.find(u.eventId); it != harmTokens.end())
             for (auto &t: it->second)
-                shortenSent(t, u.durationCs);
-        for (const int32_t id: u.external) // a mirrored model-1 group cut on a clash (R66 CUT_CLASH)
+                shortenSent(t, u.durationCs, true); // cuts, and R104 / R106 holding a melody note over
+        for (const int32_t id: u.external) // a mirrored model-1 group cut on a clash (R66 CUT_CLASH), or its melody held over
             if (const auto it = m1Tokens.find(id); it != m1Tokens.end())
-                shortenSent(it->second, u.durationCs);
+                shortenSent(it->second, u.durationCs, true);
     }
     if (! updates.empty())
         notifyInputDataChanged();

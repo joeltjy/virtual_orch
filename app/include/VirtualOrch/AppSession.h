@@ -174,6 +174,8 @@ public:
 
     auto stopGeneration() -> void;
 
+    [[nodiscard]] auto isGenerationStopping() const -> bool;
+
     /** Start / Stop without the worker threads: the offline simulator (LogReplay) steps them. */
 
     auto startGenerationForReplay(uint32_t clockCs) -> void;

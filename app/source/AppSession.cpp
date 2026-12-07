@@ -721,6 +721,10 @@ auto AppSession::vocsepEnsembleAvailable() const -> bool {
            && voiceSeparation.isLoaded();
 }
 
+auto AppSession::isGenerationStopping() const -> bool {
+    return stopJoinInFlight.load(std::memory_order_acquire);
+}
+
 auto AppSession::startGeneration() -> void {
     if (replayActive.load()) {
         juce::AlertWindow::showMessageBoxAsync(juce::AlertWindow::InfoIcon, "Replay loaded",
@@ -735,7 +739,7 @@ auto AppSession::startGeneration() -> void {
         return;
     }
 
-    if (stopJoinInFlight.load(std::memory_order_acquire)) {
+    if (isGenerationStopping()) {
         reportThreadProblem(modelSamplingAlert,
                             "Previous stop is still joining workers; wait a moment and Start again");
         return;

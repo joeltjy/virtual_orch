@@ -1,3 +1,4 @@
+#include "VirtualOrch/reduction/MlxBackend.h"
 #include "VirtualOrch/reduction/HybridGroupReductionTransformer.h"
 #include "VirtualOrch/reduction/R66OnnxModel.h"
 #include "VirtualOrch/reduction/R66Rules.h"
@@ -89,32 +90,38 @@ auto HybridGroupReductionTransformer::init(const char *silentModelPath, const ch
     std::string error;
     if (isV16()) {
         // v1.6: model 1 = v1.4's group-token continuation model (vocab 12096); model 2 = the harmony-first R66 model
-        auto silent = loadOnnx(silentModelPath, {static_cast<size_t>(GroupTokenEngine::kContinuationVocab)}, error);
-        if (silent == nullptr) {
-            lastInitError = "model 1 (v1.4 group-token continuation, vocab 12096): " + error;
-            reportSamplingError(juce::String(label()) + ": " + juce::String(lastInitError));
-            return false;
-        }
-        auto harm = std::make_unique<R66::OnnxModel>();
-        if (! harm->init(waitModelPath, error, 0, true, R66H::kVocab)) {
-            lastInitError = "model 2 (harmony-first R66, vocab 56075): " + error;
-            reportSamplingError(juce::String(label()) + ": " + juce::String(lastInitError));
-            return false;
-        }
-        // model 2 decides before each piano onset (a held chord waits for it): on the CPU a step takes ~300-400 ms, every
-        // proposal comes after its key, and the model only writes no-chord markers (the 18:21 log, Dec 6 2026)
-        model2OnGpu = harm->onGpu();
-        // either model on the CPU is an error the performer sees (Joel, Dec 6 2026): both are too slow there
-        SessionLog::add("HYBRID16", juce::String("model 1 on the ") + (silent->onGpu() ? "GPU" : "CPU")
-                                        + (silent->onGpu() ? juce::String() : juce::String(" (") + silent->deviceNote + ")")
-                                        + juce::String(", model 2 on the ") + (harm->onGpu() ? "GPU" : "CPU")
-                                        + (harm->onGpu() ? juce::String() : juce::String(" (") + harm->deviceNote + ")"));
         juce::String cpuError;
-        if (! silent->onGpu())
-            cpuError << "model 1 is on the CPU (" << juce::String(silent->deviceNote) << "): it will lag. ";
-        if (! harm->onGpu())
-            cpuError << "model 2 is on the CPU (" << juce::String(harm->deviceNote)
-                     << "): too slow to play, so model 1 keeps playing while you play. ";
+        auto silent = StreamingKv::loadMlxModel(silentModelPath, GroupTokenEngine::kContinuationVocab);
+        bool firstGpu = silent != nullptr;
+        if (!silent) {
+            auto ort = loadOnnx(silentModelPath, {GroupTokenEngine::kContinuationVocab}, error);
+            if (!ort) {
+                lastInitError = "model 1 (v1.4 group-token continuation, vocab 12096): " + error;
+                reportSamplingError(juce::String(label()) + ": " + juce::String(lastInitError));
+                return false;
+            }
+            firstGpu = ort->onGpu();
+            if (!firstGpu)
+                cpuError << "model 1 is on the CPU (" << juce::String(ort->deviceNote) << "): it will lag. ";
+            silent = std::move(ort);
+        }
+        auto harm = StreamingKv::loadMlxHarmony(waitModelPath);
+        model2OnGpu = harm != nullptr;
+        if (!harm) {
+            auto ort = std::make_unique<R66::OnnxModel>();
+            if (!ort->init(waitModelPath, error, 0, true, R66H::kVocab)) {
+                lastInitError = "model 2 (harmony-first R66, vocab 56075): " + error;
+                reportSamplingError(juce::String(label()) + ": " + juce::String(lastInitError));
+                return false;
+            }
+            model2OnGpu = ort->onGpu();
+            if (!model2OnGpu)
+                cpuError << "model 2 is on the CPU (" << juce::String(ort->deviceNote)
+                         << "): too slow to play, so model 1 keeps playing while you play. ";
+            harm = std::move(ort);
+        }
+        SessionLog::add("HYBRID16", juce::String("model 1 on the ") + (firstGpu ? "GPU" : "CPU")
+                                    + ", model 2 on the " + (model2OnGpu ? "GPU" : "CPU"));
         if (cpuError.isNotEmpty())
             reportSamplingError(juce::String(label()) + ": " + cpuError + "Restart the app to retry the GPU.");
         if (voicings == nullptr || voicings->empty())
@@ -1417,7 +1424,7 @@ auto HybridGroupReductionTransformer::pianoMedianVelocity() const -> int32_t {
 
 auto HybridGroupReductionTransformer::model2DeviceKv() const -> bool {
     const auto *onnx = dynamic_cast<const R66::OnnxModel *>(harmModel.get());
-    return onnx != nullptr && onnx->deviceKv();
+    return onnx ? onnx->deviceKv() : harmModel != nullptr && model2OnGpu.load();
 }
 
 auto HybridGroupReductionTransformer::generateV16Model2(int32_t now) -> bool {

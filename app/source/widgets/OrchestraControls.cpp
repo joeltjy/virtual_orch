@@ -394,6 +394,7 @@ public:
         gestures.accentParts.store(0);
         gestures.tangibleSelection.store(0);
         visiblePresets = 0;
+        updateGenerationMarker(false);
         motion.fill({});
         finish(tracking);
         frameFile.deleteFile();
@@ -447,6 +448,7 @@ public:
     }
 
 private:
+    static constexpr int generationMarkerId = static_cast<int>(Sympathetic::kMarkerParts.size()) + MoodPresets::kCount + 2;
     static constexpr int refreshCameraId = 10000;
     static constexpr int trackingHeadingHeight = 20;
     static constexpr int groupHeadingHeight = 14;
@@ -561,6 +563,7 @@ private:
         for (const auto &preset: MoodPresets::all())
             addMarker(preset.name, InstrumentUiColours::fromPalette(preset.colour));
         addMarker("No preset", InstrumentUiColours::fromPalette(LaunchpadLighting::kWhite));
+        addMarker("Generation", UiConstants::controlAccent);
         if (! manifest.replaceWithText(juce::JSON::toString(juce::var(entries)))) {
             setStatus("Could not write the marker assignments.");
             return false;
@@ -707,7 +710,7 @@ private:
         const int rowWidth = 2 * MarkerRow::padding + MarkerRow::idWidth(font)
                            + nameWidth + MarkerRow::angleWidth(font) + MarkerRow::volumeWidth(font);
         const auto headingFont = listHeading.getFont();
-        const int maxMarkers = static_cast<int>(markerRows.size()) + MoodPresets::kCount + 1;
+        const int maxMarkers = generationMarkerId;
         const int headingWidth = juce::jmax(headingFont.getStringWidth("Tracking  ·  " + String(maxMarkers) + " markers"),
                                            headingFont.getStringWidth("Camera off  ·  0 markers")) + 10;
         const int minHeight = static_cast<int>(groupHeadings.size()) * groupHeadingHeight
@@ -752,6 +755,20 @@ private:
         }
     }
 
+    void updateGenerationMarker(bool visible) {
+        if (visible != generationMarkerVisible) {
+            generationMarkerVisible = visible;
+            generationStartPending = visible;
+            if (! visible && session.outputPlayback.isThreadRunning() && ! session.isGenerationStopping())
+                session.stopGeneration();
+        }
+        if (generationStartPending && ! session.isGenerationStopping()) {
+            generationStartPending = false;
+            if (! session.outputPlayback.isThreadRunning())
+                session.startGeneration();
+        }
+    }
+
     void readTracking() {
         const auto frame = juce::JSON::parse(frameFile);
         const auto now = juce::Time::getMillisecondCounter();
@@ -769,6 +786,7 @@ private:
                 Sympathetic::state().tangibleMask.store(0);
                 Sympathetic::state().tangibleSelection.store(0);
                 visiblePresets = 0;
+                updateGenerationMarker(false);
                 motion.fill({});
                 showMarkers({});
                 setStatus({});
@@ -794,10 +812,12 @@ private:
         lastFrame = frameNumber;
         lastFrameTime = now;
         uint32_t mask = 0, presets = 0;
+        bool generationVisible = false;
         const auto ids = frame.getProperty("ids", {});
         if (const auto *array = ids.getArray()) {
             for (const auto &value: *array) {
                 const auto id = static_cast<int>(value);
+                generationVisible |= id == generationMarkerId;
                 mask |= Sympathetic::markerMask(id);
                 const auto preset = id - static_cast<int>(Sympathetic::kMarkerParts.size()) - 1;
                 if (preset >= 0 && preset <= MoodPresets::kCount)
@@ -811,7 +831,7 @@ private:
             grid.handleInput(LaunchpadGrid::kPresetRow, column, true);
         }
         visiblePresets = presets;
-        if (mask == 0 && presets != 0)
+        if (mask == 0 && (presets != 0 || generationVisible))
             mask = Sympathetic::kTangibleInactive;
 
         auto &gestures = Sympathetic::state();
@@ -914,6 +934,7 @@ private:
         gestures.accentParts.store(accent);
         gestures.tangibleMask.store(mask);
         gestures.tangibleSelection.store(selection);
+        updateGenerationMarker(generationVisible);
         showMarkers(markerDetails, handStatus, ids.isArray() ? ids.size() : 0);
 
         const int previewFrame = frame.getProperty("preview_frame", 0);
@@ -978,6 +999,8 @@ private:
     juce::StringArray cameraIds;
     bool wasSelected = false;
     bool cameraWaiting = false;
+    bool generationMarkerVisible = false;
+    bool generationStartPending = false;
     int lastFrame = 0, lastPreviewFrame = 0;
     uint32_t lastFrameTime = 0;
 };

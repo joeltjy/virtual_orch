@@ -212,3 +212,28 @@ The Slurm scripts are `overnight/runs/chord_templates_{mine,export}.slurm`.
     virtual_orch_models, then next to the JSON, then the repo's `tools/chord_templates/`) and `chordTemplateParams`.
 - **Caveat:** the models' velocities are about 120 (plus 7 for model 2 while the pianist plays), so the velocity →
   size target sits at the top quantile (3.75 instruments per note) for nearly every chord.
+
+## Voices override the template (Dec 6 2026)
+
+A template gives each chord a texture drawn from the bank, with no idea what the voices were playing before. Now the
+vocsep voices carry on through templated chords:
+
+- **Order:** the chord's notes are recorded in the model's list with the template's choice as A (as before). Then,
+  with the whole chord in the list, each note asks `OrchestrationModel::voiceOverride`.
+- **A note that continues a voice** (it has a vocsep voice and an earlier note of that voice, same stream, has a
+  result): its B is the voice's ensemble choice, exactly as a model note's: `VocsepEnsemble::computeKeysB` (start from
+  the voice's previous B, add what more than 67 % of its last 10 A choices have, drop what fewer than 30 % have; the
+  template's choice is one of those votes), then the IOD filters (playable at this pitch with the current
+  instruments, the outer-voice octave rule among the notes sounding with it, one instrument per octave). It plays B
+  and B is stored, so the voice carries it on.
+- **Kept from the template:** a note on a new voice or without a voice, a note whose B comes out the same as the
+  template's, and a note whose B has nothing playable (an instrument switched off, out of range), as the model's
+  ensemble falls back to A.
+- **Cost:** a lookup over the last 10 notes of the voice, no forward pass. Vocsep has already stamped the voices
+  before the notes leave the RT.
+- **Expected share:** in the Dec 5 22:25 run, 493 of 665 templated notes (74 %) continued a voice.
+- **Switch:** `OrchestrationTransformer::templateVoices` (default on), preset / model JSON `"templateVoices"`; it
+  needs the vocsep ensemble on (the main window's toggle). Models: `IodPretrained`, `IodPretrainedTD`; others keep
+  the template.
+- **Log:** `OT_TEMPLATE` gains `voiced`, the note ids that played their voice's choice; `notes` is what played.
+- **Test:** `TemplateVoicesTest.cpp`.

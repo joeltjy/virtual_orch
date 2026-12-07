@@ -1,0 +1,3253 @@
+abeat 50 340
+abeat 80 340
+abeat 110 340
+abeat 140 340
+abeat 170 340
+abeat 200 340
+abeat 230 350
+abeat 260 380
+abeat 290 410
+abeat 320 440
+abeat 350 472
+abeat 380 502
+abeat 410 532
+abeat 440 562
+abeat 470 592
+abeat 500 622
+abeat 530 650
+abeat 560 680
+abeat 590 712
+abeat 620 740
+abeat 650 772
+abeat 680 802
+abeat 710 832
+abeat 740 862
+abeat 770 892
+abeat 798 920
+abeat 830 950
+abeat 858 980
+abeat 890 1012
+abeat 918 1040
+abeat 950 1070
+abeat 980 1100
+abeat 1010 1132
+abeat 1040 1160
+abeat 1070 1192
+abeat 1100 1220
+abeat 1130 1250
+abeat 1160 1280
+abeat 1190 1310
+abeat 1220 1340
+abeat 1250 1370
+abeat 1280 1400
+abeat 1310 1430
+abeat 1340 1460
+abeat 1370 1492
+abeat 1400 1520
+abeat 1430 1552
+abeat 1460 1582
+abeat 1490 1612
+abeat 1520 1642
+abeat 1550 1670
+abeat 1580 1700
+abeat 1610 1730
+abeat 1640 1762
+abeat 1670 1790
+abeat 1700 1822
+abeat 1730 1850
+abeat 1758 1880
+abeat 1790 1910
+abeat 1818 1940
+abeat 1850 1970
+abeat 1878 2000
+abeat 1910 2030
+abeat 1940 2060
+abeat 1970 2090
+abeat 2000 2120
+abeat 2030 2150
+abeat 2060 2180
+abeat 2090 2210
+abeat 2120 2240
+abeat 2150 2270
+abeat 2180 2300
+abeat 2210 2330
+abeat 2240 2360
+abeat 2270 2390
+abeat 2300 2420
+abeat 2330 2450
+abeat 2360 2480
+abeat 2390 2510
+abeat 2420 2540
+abeat 2450 2570
+abeat 2480 2600
+abeat 2510 2630
+abeat 2540 2660
+abeat 2570 2690
+abeat 2600 2722
+abeat 2630 2750
+abeat 2660 2782
+abeat 2690 2810
+abeat 2718 2840
+abeat 2750 2870
+abeat 2778 2900
+abeat 2810 3426
+abeat 2838 3426
+abeat 2870 3426
+abeat 2910 3426
+abeat 2952 3426
+abeat 2994 3426
+abeat 3036 3426
+abeat 3078 3426
+abeat 3120 3426
+abeat 3164 3426
+abeat 3208 3426
+abeat 3252 3426
+abeat 3296 3426
+amel 72 0 0 1 340 1 1 340
+amel 74 1 0 1 340 2 1 340
+amel 76 2 0 1 340 3 1 340
+amel 77 3 0 1 340 4 1 340
+amel 79 4 0 1 340 5 1 340
+amel 77 5 0 1 350 6 1 350
+amel 76 6 0 1 380 7 1 380
+amel 74 7 0 1 410 8 1 410
+amel 74 8 0 1 440 9 1 440
+amel 76 9 0 1 472 10 1 472
+amel 77 10 0 1 502 11 1 502
+amel 79 11 0 1 532 12 1 532
+amel 77 12 0 1 562 13 1 562
+amel 76 13 0 1 592 14 1 592
+amel 74 14 0 1 622 15 1 622
+amel 72 15 0 1 650 16 1 650
+amel 76 16 0 1 680 17 1 680
+amel 77 17 0 1 712 18 1 712
+amel 79 18 0 1 740 19 1 740
+amel 77 19 0 1 772 20 1 772
+amel 76 20 0 1 802 21 1 802
+amel 74 21 0 1 832 22 1 832
+amel 72 22 0 1 862 23 1 862
+amel 74 23 0 1 892 24 1 892
+amel 72 24 0 4 920 98 4 920
+amel 74 24 3 4 920 202 8 950
+amel 76 25 3 8 950 207 8 950
+amel 77 26 0 4 980 106 4 980
+amel 79 26 3 4 980 218 8 1012
+amel 77 27 3 8 1012 223 8 1012
+amel 76 28 0 4 1040 114 4 1040
+amel 74 28 3 4 1040 234 8 1070
+amel 72 29 3 8 1070 239 8 1070
+amel 74 30 0 3 1100 92 3 1100
+amel 76 30 2 3 1100 94 3 1132
+amel 77 31 1 3 1132 96 3 1132
+amel 79 32 0 1 1160 33 1 1160
+amel 77 33 0 1 1192 34 1 1192
+amel 76 34 0 1 1220 35 1 1220
+amel 74 35 0 1 1250 36 1 1250
+amel 72 36 0 1 1280 37 1 1280
+amel 74 37 0 1 1310 38 1 1310
+amel 76 38 0 1 1340 39 1 1340
+amel 77 39 0 1 1370 40 1 1370
+amel 77 40 0 1 1400 41 1 1400
+amel 76 41 0 1 1430 42 1 1430
+amel 74 42 0 1 1460 43 1 1460
+amel 72 43 0 1 1492 44 1 1492
+amel 74 44 0 1 1520 45 1 1520
+amel 76 45 0 1 1552 46 1 1552
+amel 77 46 0 1 1582 47 1 1582
+amel 79 47 0 1 1612 48 1 1612
+amel 76 48 0 1 1642 49 1 1642
+amel 74 49 0 1 1670 50 1 1670
+amel 72 50 0 1 1700 51 1 1700
+amel 74 51 0 1 1730 52 1 1730
+amel 76 52 0 1 1762 53 1 1762
+amel 77 53 0 1 1790 54 1 1790
+amel 79 54 0 1 1822 55 1 1822
+amel 77 55 0 1 1850 56 1 1850
+amel 72 56 0 4 1880 226 4 1880
+amel 74 56 3 4 1880 458 8 1910
+amel 76 57 3 8 1910 463 8 1910
+amel 77 58 0 4 1940 234 4 1940
+amel 79 58 3 4 1940 474 8 1970
+amel 77 59 3 8 1970 479 8 1970
+amel 76 60 0 4 2000 242 4 2000
+amel 74 60 3 4 2000 490 8 2030
+amel 72 61 3 8 2030 495 8 2030
+amel 74 62 0 3 2060 188 3 2060
+amel 76 62 2 3 2060 190 3 2090
+amel 77 63 1 3 2090 192 3 2090
+amel 72 64 0 1 2120 65 1 2120
+amel 74 65 0 1 2150 66 1 2150
+amel 76 66 0 1 2180 67 1 2180
+amel 77 67 0 1 2210 68 1 2210
+amel 79 68 0 1 2240 69 1 2240
+amel 77 69 0 1 2270 70 1 2270
+amel 76 70 0 1 2300 71 1 2300
+amel 74 71 0 1 2330 72 1 2330
+amel 74 72 0 1 2360 73 1 2360
+amel 76 73 0 1 2390 74 1 2390
+amel 77 74 0 1 2420 75 1 2420
+amel 79 75 0 1 2450 76 1 2450
+amel 77 76 0 1 2480 77 1 2480
+amel 76 77 0 1 2510 78 1 2510
+amel 74 78 0 1 2540 79 1 2540
+amel 72 79 0 1 2570 80 1 2570
+amel 76 80 0 1 2600 81 1 2600
+amel 77 81 0 1 2630 82 1 2630
+amel 79 82 0 1 2660 83 1 2660
+amel 77 83 0 1 2690 84 1 2690
+amel 76 84 0 1 2722 85 1 2722
+amel 74 85 0 1 2750 86 1 2750
+amel 72 86 0 1 2782 87 1 2782
+amel 74 87 0 1 2810 88 1 2810
+amel 72 88 0 4 2840 354 4 2840
+amel 74 88 3 4 2840 714 8 2870
+amel 76 89 3 8 2870 719 8 2870
+amel 77 90 0 4 2900 362 4 2900
+amel 79 90 3 4 2900 730 8 3426
+amel 77 91 3 8 3426 735 8 3426
+amel 76 92 0 4 3426 370 4 3426
+amel 74 92 3 4 3426 746 8 3426
+amel 72 93 3 8 3426 751 8 3426
+amel 74 94 0 2 3426 189 2 3426
+amel 76 94 1 2 3426 190 2 3426
+amel 77 95 0 1 3426 95 1 3426
+achord 0 C 340
+achord 16 Dm 502
+achord 18 Fmaj7 532
+achord 22 F 592
+achord 32 G7 740
+achord 48 C 980
+achord 80 F 1460
+achord 96 G7 1700
+achord 112 C 1940
+achord 144 Dm 2420
+achord 146 Fmaj7 2450
+achord 150 F 2510
+achord 160 G7 2660
+achord 176 C 2900
+achord 190 F 3426
+ameter 4 0 680
+row 0 50 54 48
+row 1 50 54 64
+row 2 50 54 67
+row 12 50 27 72
+row 13 80 27 74
+row 3 110 54 48
+row 4 110 54 64
+row 5 110 54 67
+row 14 110 27 76
+row 15 140 27 77
+row 6 170 54 48
+row 7 170 54 64
+row 8 170 54 67
+row 16 170 27 79
+row 17 200 27 77
+row 9 230 54 48
+row 10 230 54 64
+row 11 230 54 67
+row 18 230 27 76
+row 19 260 27 74
+row 20 290 54 53
+row 21 290 54 65
+row 22 290 54 69
+row 32 290 27 74
+row 33 320 27 76
+row 23 350 54 53
+row 24 350 54 65
+row 25 350 54 69
+row 34 350 27 77
+row 35 380 27 79
+row 26 410 54 53
+row 27 410 54 65
+row 28 410 54 69
+row 36 410 27 77
+row 37 440 27 76
+row 29 470 54 53
+row 30 470 54 65
+row 31 470 54 69
+row 38 470 27 74
+row 39 500 27 72
+row 40 530 54 55
+row 41 530 54 65
+row 42 530 54 71
+row 52 530 27 76
+row 53 560 27 77
+row 43 590 54 55
+row 44 590 54 65
+row 45 590 54 71
+row 54 590 27 79
+row 55 620 27 77
+row 46 650 54 55
+row 47 650 54 65
+row 48 650 54 71
+row 56 650 27 76
+row 57 680 27 74
+row 49 710 54 55
+row 50 710 54 65
+row 51 710 54 71
+row 58 710 27 72
+row 59 740 27 74
+row 60 770 54 48
+row 61 770 54 64
+row 62 770 54 67
+row 72 770 16 72
+row 73 790 16 74
+row 74 810 16 76
+row 63 830 54 48
+row 64 830 54 64
+row 65 830 54 67
+row 75 830 16 77
+row 76 850 16 79
+row 77 870 16 77
+row 66 890 54 48
+row 67 890 54 64
+row 68 890 54 67
+row 78 890 16 76
+row 79 910 16 74
+row 80 930 16 72
+row 69 950 54 48
+row 70 950 54 64
+row 71 950 54 67
+row 81 950 16 74
+row 82 970 16 76
+row 83 990 16 77
+row 84 1010 54 48
+row 85 1010 54 64
+row 86 1010 54 67
+row 96 1010 27 79
+row 97 1040 27 77
+row 87 1070 54 48
+row 88 1070 54 64
+row 89 1070 54 67
+row 98 1070 27 76
+row 99 1100 27 74
+row 90 1130 54 48
+row 91 1130 54 64
+row 92 1130 54 67
+row 100 1130 27 72
+row 101 1160 27 74
+row 93 1190 54 48
+row 94 1190 54 64
+row 95 1190 54 67
+row 102 1190 27 76
+row 103 1220 27 77
+row 104 1250 54 53
+row 105 1250 54 65
+row 106 1250 54 69
+row 116 1250 27 77
+row 117 1280 27 76
+row 107 1310 54 53
+row 108 1310 54 65
+row 109 1310 54 69
+row 118 1310 27 74
+row 119 1340 27 72
+row 110 1370 54 53
+row 111 1370 54 65
+row 112 1370 54 69
+row 120 1370 27 74
+row 121 1400 27 76
+row 113 1430 54 53
+row 114 1430 54 65
+row 115 1430 54 69
+row 122 1430 27 77
+row 123 1460 27 79
+row 124 1490 54 55
+row 125 1490 54 65
+row 126 1490 54 71
+row 136 1490 27 76
+row 137 1520 27 74
+row 127 1550 54 55
+row 128 1550 54 65
+row 129 1550 54 71
+row 138 1550 27 72
+row 139 1580 27 74
+row 130 1610 54 55
+row 131 1610 54 65
+row 132 1610 54 71
+row 140 1610 27 76
+row 141 1640 27 77
+row 133 1670 54 55
+row 134 1670 54 65
+row 135 1670 54 71
+row 142 1670 27 79
+row 143 1700 27 77
+row 144 1730 54 48
+row 145 1730 54 64
+row 146 1730 54 67
+row 156 1730 16 72
+row 157 1750 16 74
+row 158 1770 16 76
+row 147 1790 54 48
+row 148 1790 54 64
+row 149 1790 54 67
+row 159 1790 16 77
+row 160 1810 16 79
+row 161 1830 16 77
+row 150 1850 54 48
+row 151 1850 54 64
+row 152 1850 54 67
+row 162 1850 16 76
+row 163 1870 16 74
+row 164 1890 16 72
+row 153 1910 54 48
+row 154 1910 54 64
+row 155 1910 54 67
+row 165 1910 16 74
+row 166 1930 16 76
+row 167 1950 16 77
+row 168 1970 54 48
+row 169 1970 54 64
+row 170 1970 54 67
+row 180 1970 27 72
+row 181 2000 27 74
+row 171 2030 54 48
+row 172 2030 54 64
+row 173 2030 54 67
+row 182 2030 27 76
+row 183 2060 27 77
+row 174 2090 54 48
+row 175 2090 54 64
+row 176 2090 54 67
+row 184 2090 27 79
+row 185 2120 27 77
+row 177 2150 54 48
+row 178 2150 54 64
+row 179 2150 54 67
+row 186 2150 27 76
+row 187 2180 27 74
+row 188 2210 54 53
+row 189 2210 54 65
+row 190 2210 54 69
+row 200 2210 27 74
+row 201 2240 27 76
+row 191 2270 54 53
+row 192 2270 54 65
+row 193 2270 54 69
+row 202 2270 27 77
+row 203 2300 27 79
+row 194 2330 54 53
+row 195 2330 54 65
+row 196 2330 54 69
+row 204 2330 27 77
+row 205 2360 27 76
+row 197 2390 54 53
+row 198 2390 54 65
+row 199 2390 54 69
+row 206 2390 27 74
+row 207 2420 27 72
+row 208 2450 54 55
+row 209 2450 54 65
+row 210 2450 54 71
+row 220 2450 27 76
+row 221 2480 27 77
+row 211 2510 54 55
+row 212 2510 54 65
+row 213 2510 54 71
+row 222 2510 27 79
+row 223 2540 27 77
+row 214 2570 54 55
+row 215 2570 54 65
+row 216 2570 54 71
+row 224 2570 27 76
+row 225 2600 27 74
+row 217 2630 54 55
+row 218 2630 54 65
+row 219 2630 54 71
+row 226 2630 27 72
+row 227 2660 27 74
+row 228 2690 54 48
+row 229 2690 54 64
+row 230 2690 54 67
+row 240 2690 16 72
+row 241 2710 16 74
+row 242 2730 16 76
+row 231 2750 54 48
+row 232 2750 54 64
+row 233 2750 54 67
+row 243 2750 16 77
+row 244 2770 16 79
+row 245 2790 16 77
+row 234 2810 54 48
+row 235 2810 54 64
+row 236 2810 54 67
+row 246 2810 16 76
+row 247 2830 16 74
+row 248 2850 16 72
+row 237 2870 54 48
+row 238 2870 54 64
+row 239 2870 54 67
+row 249 2870 16 74
+row 250 2890 16 76
+row 251 2910 16 77
+range 50 2926
+at 50
+none
+at 151
+none
+at 252
+none
+at 353
+key none
+st 242.39999999999998 144 1 0:4 96:4 192:4 288:4
+tre 0 24 72
+tre 24 48 74
+tre 48 72 76
+tre 72 96 77
+tre 96 120 79
+tre 120 144 77
+ch 0 C
+pv 168 74
+pv 192 74
+pv 216 76
+pv 240 77
+n 0 treble c/5 4 0 -
+n 1 treble d/5 4 0 -
+n 2 treble e/5 4 0 -
+n 3 treble f/5 4 0 -
+n 4 bass d/3 wr 0 -
+n 5 treble g/5 4 0 -
+n 6 treble f/5 4 0 -
+n 7 bass d/3 2r 0 -
+sym C
+at 454
+key none
+st 323.2 216 1 0:4 96:4 192:4 288:4 384:4
+tre 0 24 72
+tre 24 48 74
+tre 48 72 76
+tre 72 96 77
+tre 96 120 79
+tre 120 144 77
+tre 144 168 76
+tre 168 192 74
+tre 192 216 74
+ch 0 C
+pv 240 77
+pv 264 79
+pv 288 77
+pv 312 76
+n 0 treble c/5 4 0 -
+n 1 treble d/5 4 0 -
+n 2 treble e/5 4 0 -
+n 3 treble f/5 4 0 -
+n 4 bass d/3 wr 0 -
+n 5 treble g/5 4 0 -
+n 6 treble f/5 4 0 -
+n 7 treble e/5 4 0 -
+n 8 treble d/5 4 0 -
+n 9 bass d/3 wr 0 -
+n 10 treble d/5 4 0 -
+n 11 bass d/3 4r 0 -
+sym C
+at 555
+key none
+st 404 288 1 0:4 96:4 192:4 288:4 384:4 480:4
+tre 0 24 72
+tre 24 48 74
+tre 48 72 76
+tre 72 96 77
+tre 96 120 79
+tre 120 144 77
+tre 144 168 76
+tre 168 192 74
+tre 192 216 74
+tre 216 240 76
+tre 240 264 77
+tre 264 288 79
+ch 0 C
+ch 192 Dm
+ch 216 Fmaj7
+pv 312 76
+pv 336 74
+pv 360 72
+pv 384 76
+n 0 treble c/5 4 0 -
+n 1 treble d/5 4 0 -
+n 2 treble e/5 4 0 -
+n 3 treble f/5 4 0 -
+n 4 bass d/3 wr 0 -
+n 5 treble g/5 4 0 -
+n 6 treble f/5 4 0 -
+n 7 treble e/5 4 0 -
+n 8 treble d/5 4 0 -
+n 9 bass d/3 wr 0 -
+n 10 treble d/5 4 0 -
+n 11 treble e/5 4 0 -
+n 12 treble f/5 4 0 -
+n 13 treble g/5 4 0 -
+n 14 bass d/3 wr 0 -
+sym C
+sym Dm
+sym Fmaj7
+at 656
+key none
+st 484.79999999999995 384 1 0:4 96:4 192:4 288:4 384:4 480:4 576:4
+tre 0 24 72
+tre 24 48 74
+tre 48 72 76
+tre 72 96 77
+tre 96 120 79
+tre 120 144 77
+tre 144 168 76
+tre 168 192 74
+tre 192 216 74
+tre 216 240 76
+tre 240 264 77
+tre 264 288 79
+tre 288 312 77
+tre 312 336 76
+tre 336 360 74
+tre 360 384 72
+ch 0 C
+ch 192 Dm
+ch 216 Fmaj7
+ch 264 F
+pv 408 77
+pv 432 79
+pv 456 77
+pv 480 76
+n 0 treble c/5 4 0 -
+n 1 treble d/5 4 0 -
+n 2 treble e/5 4 0 -
+n 3 treble f/5 4 0 -
+n 4 bass d/3 wr 0 -
+n 5 treble g/5 4 0 -
+n 6 treble f/5 4 0 -
+n 7 treble e/5 4 0 -
+n 8 treble d/5 4 0 -
+n 9 bass d/3 wr 0 -
+n 10 treble d/5 4 0 -
+n 11 treble e/5 4 0 -
+n 12 treble f/5 4 0 -
+n 13 treble g/5 4 0 -
+n 14 bass d/3 wr 0 -
+n 15 treble f/5 4 0 -
+n 16 treble e/5 4 0 -
+n 17 treble d/5 4 0 -
+n 18 treble c/5 4 0 -
+n 19 bass d/3 wr 0 -
+sym C
+sym Dm
+sym Fmaj7
+sym F
+at 757
+key none
+st 565.6 456 0 0:4 96:4 192:4 288:4 384:4 480:4 576:4
+tre 0 24 72
+tre 24 48 74
+tre 48 72 76
+tre 72 96 77
+tre 96 120 79
+tre 120 144 77
+tre 144 168 76
+tre 168 192 74
+tre 192 216 74
+tre 216 240 76
+tre 240 264 77
+tre 264 288 79
+tre 288 312 77
+tre 312 336 76
+tre 336 360 74
+tre 360 384 72
+tre 384 408 76
+tre 408 432 77
+tre 432 456 79
+ch 0 C
+ch 192 Dm
+ch 216 Fmaj7
+ch 264 F
+ch 384 G7
+pv 480 76
+pv 504 74
+pv 528 72
+pv 552 74
+n 0 treble c/5 4 0 -
+n 1 treble d/5 4 0 -
+n 2 treble e/5 4 0 -
+n 3 treble f/5 4 0 -
+n 4 bass d/3 wr 0 -
+n 5 treble g/5 4 0 -
+n 6 treble f/5 4 0 -
+n 7 treble e/5 4 0 -
+n 8 treble d/5 4 0 -
+n 9 bass d/3 wr 0 -
+n 10 treble d/5 4 0 -
+n 11 treble e/5 4 0 -
+n 12 treble f/5 4 0 -
+n 13 treble g/5 4 0 -
+n 14 bass d/3 wr 0 -
+n 15 treble f/5 4 0 -
+n 16 treble e/5 4 0 -
+n 17 treble d/5 4 0 -
+n 18 treble c/5 4 0 -
+n 19 bass d/3 wr 0 -
+n 20 treble e/5 4 0 -
+n 21 treble f/5 4 0 -
+n 22 treble g/5 4 0 -
+n 23 bass d/3 2r 0 -
+n 24 bass d/3 4r 0 -
+sym C
+sym Dm
+sym Fmaj7
+sym F
+sym G7
+at 858
+key none
+st 646.4 528 0 0:4 96:4 192:4 288:4 384:4 480:4 576:4 672:4
+tre 0 24 72
+tre 24 48 74
+tre 48 72 76
+tre 72 96 77
+tre 96 120 79
+tre 120 144 77
+tre 144 168 76
+tre 168 192 74
+tre 192 216 74
+tre 216 240 76
+tre 240 264 77
+tre 264 288 79
+tre 288 312 77
+tre 312 336 76
+tre 336 360 74
+tre 360 384 72
+tre 384 408 76
+tre 408 432 77
+tre 432 456 79
+tre 456 480 77
+tre 480 504 76
+tre 504 528 74
+ch 0 C
+ch 192 Dm
+ch 216 Fmaj7
+ch 264 F
+ch 384 G7
+pv 552 74
+pv 576 72
+pv 592 74
+pv 608 76
+pv 624 77
+pv 640 79
+n 0 treble c/5 4 0 -
+n 1 treble d/5 4 0 -
+n 2 treble e/5 4 0 -
+n 3 treble f/5 4 0 -
+n 4 bass d/3 wr 0 -
+n 5 treble g/5 4 0 -
+n 6 treble f/5 4 0 -
+n 7 treble e/5 4 0 -
+n 8 treble d/5 4 0 -
+n 9 bass d/3 wr 0 -
+n 10 treble d/5 4 0 -
+n 11 treble e/5 4 0 -
+n 12 treble f/5 4 0 -
+n 13 treble g/5 4 0 -
+n 14 bass d/3 wr 0 -
+n 15 treble f/5 4 0 -
+n 16 treble e/5 4 0 -
+n 17 treble d/5 4 0 -
+n 18 treble c/5 4 0 -
+n 19 bass d/3 wr 0 -
+n 20 treble e/5 4 0 -
+n 21 treble f/5 4 0 -
+n 22 treble g/5 4 0 -
+n 23 treble f/5 4 0 -
+n 24 bass d/3 wr 0 -
+n 25 treble e/5 4 0 -
+n 26 treble d/5 4 0 -
+n 27 bass d/3 2r 0 -
+sym C
+sym Dm
+sym Fmaj7
+sym F
+sym G7
+at 959
+key none
+st 720.75 624 0 96:4 192:4 288:4 384:4 480:4 576:4 672:4 768:4
+tre 0 24 72
+tre 24 48 74
+tre 48 72 76
+tre 72 96 77
+tre 96 120 79
+tre 120 144 77
+tre 144 168 76
+tre 168 192 74
+tre 192 216 74
+tre 216 240 76
+tre 240 264 77
+tre 264 288 79
+tre 288 312 77
+tre 312 336 76
+tre 336 360 74
+tre 360 384 72
+tre 384 408 76
+tre 408 432 77
+tre 432 456 79
+tre 456 480 77
+tre 480 504 76
+tre 504 528 74
+tre 528 552 72
+tre 552 576 74
+tre 576 594 72
+tre 594 609 74
+tre 609 621 76
+ch 0 C
+ch 192 Dm
+ch 216 Fmaj7
+ch 264 F
+ch 384 G7
+pv 639 79
+pv 654 77
+pv 669 76
+pv 684 74
+pv 699 72
+pv 714 74
+n 0 treble g/5 4 0 -
+n 1 treble f/5 4 0 -
+n 2 treble e/5 4 0 -
+n 3 treble d/5 4 0 -
+n 4 bass d/3 wr 0 -
+n 5 treble d/5 4 0 -
+n 6 treble e/5 4 0 -
+n 7 treble f/5 4 0 -
+n 8 treble g/5 4 0 -
+n 9 bass d/3 wr 0 -
+n 10 treble f/5 4 0 -
+n 11 treble e/5 4 0 -
+n 12 treble d/5 4 0 -
+n 13 treble c/5 4 0 -
+n 14 bass d/3 wr 0 -
+n 15 treble e/5 4 0 -
+n 16 treble f/5 4 0 -
+n 17 treble g/5 4 0 -
+n 18 treble f/5 4 0 -
+n 19 bass d/3 wr 0 -
+n 20 treble e/5 4 0 -
+n 21 treble d/5 4 0 -
+n 22 treble c/5 4 0 -
+n 23 treble d/5 4 0 -
+n 24 bass d/3 wr 0 -
+n 25 treble c/5 8 1 -
+n 26 treble d/5 16 0 -
+n 27 treble d/5 16 1 -
+n 28 treble e/5 32 0 -
+n 29 treble e/5 16 1 -
+n 30 treble b/4 32r 0 -
+n 31 bass d/3 2r 0 -
+tie 26 27
+tie 28 29
+sym C
+sym Dm
+sym Fmaj7
+sym F
+sym G7
+at 1060
+key none
+st 817.7142857142857 696 0 192:4 288:4 384:4 480:4 576:4 672:4 768:4 864:4
+tre 0 24 72
+tre 24 48 74
+tre 48 72 76
+tre 72 96 77
+tre 96 120 79
+tre 120 144 77
+tre 144 168 76
+tre 168 192 74
+tre 192 216 74
+tre 216 240 76
+tre 240 264 77
+tre 264 288 79
+tre 288 312 77
+tre 312 336 76
+tre 336 360 74
+tre 360 384 72
+tre 384 408 76
+tre 408 432 77
+tre 432 456 79
+tre 456 480 77
+tre 480 504 76
+tre 504 528 74
+tre 528 552 72
+tre 552 576 74
+tre 576 594 72
+tre 594 609 74
+tre 609 624 76
+tre 624 642 77
+tre 642 657 79
+tre 657 672 77
+tre 672 690 76
+tre 690 696 74
+ch 0 C
+ch 192 Dm
+ch 216 Fmaj7
+ch 264 F
+ch 384 G7
+ch 576 C
+pv 706 72
+pv 723 74
+pv 741 76
+pv 758 77
+pv 775 79
+pv 801 77
+n 0 treble d/5 4 0 -
+n 1 treble e/5 4 0 -
+n 2 treble f/5 4 0 -
+n 3 treble g/5 4 0 -
+n 4 bass d/3 wr 0 -
+n 5 treble f/5 4 0 -
+n 6 treble e/5 4 0 -
+n 7 treble d/5 4 0 -
+n 8 treble c/5 4 0 -
+n 9 bass d/3 wr 0 -
+n 10 treble e/5 4 0 -
+n 11 treble f/5 4 0 -
+n 12 treble g/5 4 0 -
+n 13 treble f/5 4 0 -
+n 14 bass d/3 wr 0 -
+n 15 treble e/5 4 0 -
+n 16 treble d/5 4 0 -
+n 17 treble c/5 4 0 -
+n 18 treble d/5 4 0 -
+n 19 bass d/3 wr 0 -
+n 20 treble c/5 8 1 -
+n 21 treble d/5 16 0 -
+n 22 treble d/5 16 1 -
+n 23 treble e/5 32 0 -
+n 24 treble e/5 8 0 -
+n 25 treble f/5 8 1 -
+n 26 treble g/5 16 0 -
+n 27 treble g/5 16 1 -
+n 28 treble f/5 32 0 -
+n 29 treble f/5 8 0 -
+n 30 bass d/3 wr 0 -
+n 31 treble e/5 8 1 -
+n 32 treble d/5 16 0 -
+n 33 bass d/3 4r 0 -
+tie 21 22
+tie 23 24
+tie 26 27
+tie 28 29
+sym Dm
+sym Fmaj7
+sym F
+sym G7
+sym C
+at 1161
+key none
+st 888.8 792 0 288:4 384:4 480:4 576:4 672:4 768:4 864:4 960:4
+tre 0 24 72
+tre 24 48 74
+tre 48 72 76
+tre 72 96 77
+tre 96 120 79
+tre 120 144 77
+tre 144 168 76
+tre 168 192 74
+tre 192 216 74
+tre 216 240 76
+tre 240 264 77
+tre 264 288 79
+tre 288 312 77
+tre 312 336 76
+tre 336 360 74
+tre 360 384 72
+tre 384 408 76
+tre 408 432 77
+tre 432 456 79
+tre 456 480 77
+tre 480 504 76
+tre 504 528 74
+tre 528 552 72
+tre 552 576 74
+tre 576 594 72
+tre 594 609 74
+tre 609 624 76
+tre 624 642 77
+tre 642 657 79
+tre 657 672 77
+tre 672 690 76
+tre 690 705 74
+tre 705 720 72
+tre 720 736 74
+tre 736 752 76
+tre 752 768 77
+tre 768 792 79
+ch 0 C
+ch 192 Dm
+ch 216 Fmaj7
+ch 264 F
+ch 384 G7
+ch 576 C
+pv 816 76
+pv 840 74
+pv 864 72
+pv 888 74
+n 0 treble f/5 4 0 -
+n 1 treble e/5 4 0 -
+n 2 treble d/5 4 0 -
+n 3 treble c/5 4 0 -
+n 4 bass d/3 wr 0 -
+n 5 treble e/5 4 0 -
+n 6 treble f/5 4 0 -
+n 7 treble g/5 4 0 -
+n 8 treble f/5 4 0 -
+n 9 bass d/3 wr 0 -
+n 10 treble e/5 4 0 -
+n 11 treble d/5 4 0 -
+n 12 treble c/5 4 0 -
+n 13 treble d/5 4 0 -
+n 14 bass d/3 wr 0 -
+n 15 treble c/5 8 1 -
+n 16 treble d/5 16 0 -
+n 17 treble d/5 16 1 -
+n 18 treble e/5 32 0 -
+n 19 treble e/5 8 0 -
+n 20 treble f/5 8 1 -
+n 21 treble g/5 16 0 -
+n 22 treble g/5 16 1 -
+n 23 treble f/5 32 0 -
+n 24 treble f/5 8 0 -
+n 25 bass d/3 wr 0 -
+n 26 treble e/5 8 1 -
+n 27 treble d/5 16 0 -
+n 28 treble d/5 16 1 -
+n 29 treble c/5 32 0 -
+n 30 treble c/5 8 0 -
+n 31 treble d/5 4 0 -
+n 32 treble e/5 8 0 -
+n 33 treble e/5 8 0 -
+n 34 treble f/5 8 0 -
+n 35 treble f/5 8 0 -
+n 36 bass d/3 wr 0 -
+n 37 treble g/5 4 0 -
+n 38 bass d/3 4r 0 -
+tup treble 31,32
+tup treble 33,34,35
+tie 16 17
+tie 18 19
+tie 21 22
+tie 23 24
+tie 27 28
+tie 29 30
+tie 32 33
+tie 34 35
+sym F
+sym G7
+sym C
+at 1262
+key none
+st 969.5999999999999 864 0 384:4 480:4 576:4 672:4 768:4 864:4 960:4 1056:4
+tre 0 24 72
+tre 24 48 74
+tre 48 72 76
+tre 72 96 77
+tre 96 120 79
+tre 120 144 77
+tre 144 168 76
+tre 168 192 74
+tre 192 216 74
+tre 216 240 76
+tre 240 264 77
+tre 264 288 79
+tre 288 312 77
+tre 312 336 76
+tre 336 360 74
+tre 360 384 72
+tre 384 408 76
+tre 408 432 77
+tre 432 456 79
+tre 456 480 77
+tre 480 504 76
+tre 504 528 74
+tre 528 552 72
+tre 552 576 74
+tre 576 594 72
+tre 594 609 74
+tre 609 624 76
+tre 624 642 77
+tre 642 657 79
+tre 657 672 77
+tre 672 690 76
+tre 690 705 74
+tre 705 720 72
+tre 720 736 74
+tre 736 752 76
+tre 752 768 77
+tre 768 792 79
+tre 792 816 77
+tre 816 840 76
+tre 840 864 74
+ch 0 C
+ch 192 Dm
+ch 216 Fmaj7
+ch 264 F
+ch 384 G7
+ch 576 C
+pv 888 74
+pv 912 76
+pv 936 77
+pv 960 77
+n 0 treble e/5 4 0 -
+n 1 treble f/5 4 0 -
+n 2 treble g/5 4 0 -
+n 3 treble f/5 4 0 -
+n 4 bass d/3 wr 0 -
+n 5 treble e/5 4 0 -
+n 6 treble d/5 4 0 -
+n 7 treble c/5 4 0 -
+n 8 treble d/5 4 0 -
+n 9 bass d/3 wr 0 -
+n 10 treble c/5 8 1 -
+n 11 treble d/5 16 0 -
+n 12 treble d/5 16 1 -
+n 13 treble e/5 32 0 -
+n 14 treble e/5 8 0 -
+n 15 treble f/5 8 1 -
+n 16 treble g/5 16 0 -
+n 17 treble g/5 16 1 -
+n 18 treble f/5 32 0 -
+n 19 treble f/5 8 0 -
+n 20 bass d/3 wr 0 -
+n 21 treble e/5 8 1 -
+n 22 treble d/5 16 0 -
+n 23 treble d/5 16 1 -
+n 24 treble c/5 32 0 -
+n 25 treble c/5 8 0 -
+n 26 treble d/5 4 0 -
+n 27 treble e/5 8 0 -
+n 28 treble e/5 8 0 -
+n 29 treble f/5 8 0 -
+n 30 treble f/5 8 0 -
+n 31 bass d/3 wr 0 -
+n 32 treble g/5 4 0 -
+n 33 treble f/5 4 0 -
+n 34 treble e/5 4 0 -
+n 35 treble d/5 4 0 -
+n 36 bass d/3 wr 0 -
+tup treble 26,27
+tup treble 28,29,30
+tie 11 12
+tie 13 14
+tie 16 17
+tie 18 19
+tie 22 23
+tie 24 25
+tie 27 28
+tie 29 30
+sym G7
+sym C
+at 1363
+key none
+st 1050.4 936 0 384:4 480:4 576:4 672:4 768:4 864:4 960:4 1056:4
+tre 0 24 72
+tre 24 48 74
+tre 48 72 76
+tre 72 96 77
+tre 96 120 79
+tre 120 144 77
+tre 144 168 76
+tre 168 192 74
+tre 192 216 74
+tre 216 240 76
+tre 240 264 77
+tre 264 288 79
+tre 288 312 77
+tre 312 336 76
+tre 336 360 74
+tre 360 384 72
+tre 384 408 76
+tre 408 432 77
+tre 432 456 79
+tre 456 480 77
+tre 480 504 76
+tre 504 528 74
+tre 528 552 72
+tre 552 576 74
+tre 576 594 72
+tre 594 609 74
+tre 609 624 76
+tre 624 642 77
+tre 642 657 79
+tre 657 672 77
+tre 672 690 76
+tre 690 705 74
+tre 705 720 72
+tre 720 736 74
+tre 736 752 76
+tre 752 768 77
+tre 768 792 79
+tre 792 816 77
+tre 816 840 76
+tre 840 864 74
+tre 864 888 72
+tre 888 912 74
+tre 912 936 76
+ch 0 C
+ch 192 Dm
+ch 216 Fmaj7
+ch 264 F
+ch 384 G7
+ch 576 C
+pv 960 77
+pv 984 76
+pv 1008 74
+pv 1032 72
+n 0 treble e/5 4 0 -
+n 1 treble f/5 4 0 -
+n 2 treble g/5 4 0 -
+n 3 treble f/5 4 0 -
+n 4 bass d/3 wr 0 -
+n 5 treble e/5 4 0 -
+n 6 treble d/5 4 0 -
+n 7 treble c/5 4 0 -
+n 8 treble d/5 4 0 -
+n 9 bass d/3 wr 0 -
+n 10 treble c/5 8 1 -
+n 11 treble d/5 16 0 -
+n 12 treble d/5 16 1 -
+n 13 treble e/5 32 0 -
+n 14 treble e/5 8 0 -
+n 15 treble f/5 8 1 -
+n 16 treble g/5 16 0 -
+n 17 treble g/5 16 1 -
+n 18 treble f/5 32 0 -
+n 19 treble f/5 8 0 -
+n 20 bass d/3 wr 0 -
+n 21 treble e/5 8 1 -
+n 22 treble d/5 16 0 -
+n 23 treble d/5 16 1 -
+n 24 treble c/5 32 0 -
+n 25 treble c/5 8 0 -
+n 26 treble d/5 4 0 -
+n 27 treble e/5 8 0 -
+n 28 treble e/5 8 0 -
+n 29 treble f/5 8 0 -
+n 30 treble f/5 8 0 -
+n 31 bass d/3 wr 0 -
+n 32 treble g/5 4 0 -
+n 33 treble f/5 4 0 -
+n 34 treble e/5 4 0 -
+n 35 treble d/5 4 0 -
+n 36 bass d/3 wr 0 -
+n 37 treble c/5 4 0 -
+n 38 treble d/5 4 0 -
+n 39 treble e/5 4 0 -
+n 40 bass d/3 2r 0 -
+n 41 bass d/3 4r 0 -
+tup treble 26,27
+tup treble 28,29,30
+tie 11 12
+tie 13 14
+tie 16 17
+tie 18 19
+tie 22 23
+tie 24 25
+tie 27 28
+tie 29 30
+sym G7
+sym C
+at 1464
+key none
+st 1131.2 1032 0 480:4 576:4 672:4 768:4 864:4 960:4 1056:4 1152:4
+tre 0 24 72
+tre 24 48 74
+tre 48 72 76
+tre 72 96 77
+tre 96 120 79
+tre 120 144 77
+tre 144 168 76
+tre 168 192 74
+tre 192 216 74
+tre 216 240 76
+tre 240 264 77
+tre 264 288 79
+tre 288 312 77
+tre 312 336 76
+tre 336 360 74
+tre 360 384 72
+tre 384 408 76
+tre 408 432 77
+tre 432 456 79
+tre 456 480 77
+tre 480 504 76
+tre 504 528 74
+tre 528 552 72
+tre 552 576 74
+tre 576 594 72
+tre 594 609 74
+tre 609 624 76
+tre 624 642 77
+tre 642 657 79
+tre 657 672 77
+tre 672 690 76
+tre 690 705 74
+tre 705 720 72
+tre 720 736 74
+tre 736 752 76
+tre 752 768 77
+tre 768 792 79
+tre 792 816 77
+tre 816 840 76
+tre 840 864 74
+tre 864 888 72
+tre 888 912 74
+tre 912 936 76
+tre 936 960 77
+tre 960 984 77
+tre 984 1008 76
+tre 1008 1032 74
+ch 0 C
+ch 192 Dm
+ch 216 Fmaj7
+ch 264 F
+ch 384 G7
+ch 576 C
+ch 960 F
+pv 1056 74
+pv 1080 76
+pv 1104 77
+pv 1128 79
+n 0 treble e/5 4 0 -
+n 1 treble d/5 4 0 -
+n 2 treble c/5 4 0 -
+n 3 treble d/5 4 0 -
+n 4 bass d/3 wr 0 -
+n 5 treble c/5 8 1 -
+n 6 treble d/5 16 0 -
+n 7 treble d/5 16 1 -
+n 8 treble e/5 32 0 -
+n 9 treble e/5 8 0 -
+n 10 treble f/5 8 1 -
+n 11 treble g/5 16 0 -
+n 12 treble g/5 16 1 -
+n 13 treble f/5 32 0 -
+n 14 treble f/5 8 0 -
+n 15 bass d/3 wr 0 -
+n 16 treble e/5 8 1 -
+n 17 treble d/5 16 0 -
+n 18 treble d/5 16 1 -
+n 19 treble c/5 32 0 -
+n 20 treble c/5 8 0 -
+n 21 treble d/5 4 0 -
+n 22 treble e/5 8 0 -
+n 23 treble e/5 8 0 -
+n 24 treble f/5 8 0 -
+n 25 treble f/5 8 0 -
+n 26 bass d/3 wr 0 -
+n 27 treble g/5 4 0 -
+n 28 treble f/5 4 0 -
+n 29 treble e/5 4 0 -
+n 30 treble d/5 4 0 -
+n 31 bass d/3 wr 0 -
+n 32 treble c/5 4 0 -
+n 33 treble d/5 4 0 -
+n 34 treble e/5 4 0 -
+n 35 treble f/5 4 0 -
+n 36 bass d/3 wr 0 -
+n 37 treble f/5 4 0 -
+n 38 treble e/5 4 0 -
+n 39 treble d/5 4 0 -
+n 40 bass d/3 2r 0 -
+n 41 bass d/3 4r 0 -
+tup treble 21,22
+tup treble 23,24,25
+tie 6 7
+tie 8 9
+tie 11 12
+tie 13 14
+tie 17 18
+tie 19 20
+tie 22 23
+tie 24 25
+sym G7
+sym C
+sym F
+at 1565
+key none
+st 1212 1104 0 576:4 672:4 768:4 864:4 960:4 1056:4 1152:4 1248:4
+tre 0 24 72
+tre 24 48 74
+tre 48 72 76
+tre 72 96 77
+tre 96 120 79
+tre 120 144 77
+tre 144 168 76
+tre 168 192 74
+tre 192 216 74
+tre 216 240 76
+tre 240 264 77
+tre 264 288 79
+tre 288 312 77
+tre 312 336 76
+tre 336 360 74
+tre 360 384 72
+tre 384 408 76
+tre 408 432 77
+tre 432 456 79
+tre 456 480 77
+tre 480 504 76
+tre 504 528 74
+tre 528 552 72
+tre 552 576 74
+tre 576 594 72
+tre 594 609 74
+tre 609 624 76
+tre 624 642 77
+tre 642 657 79
+tre 657 672 77
+tre 672 690 76
+tre 690 705 74
+tre 705 720 72
+tre 720 736 74
+tre 736 752 76
+tre 752 768 77
+tre 768 792 79
+tre 792 816 77
+tre 816 840 76
+tre 840 864 74
+tre 864 888 72
+tre 888 912 74
+tre 912 936 76
+tre 936 960 77
+tre 960 984 77
+tre 984 1008 76
+tre 1008 1032 74
+tre 1032 1056 72
+tre 1056 1080 74
+tre 1080 1104 76
+ch 0 C
+ch 192 Dm
+ch 216 Fmaj7
+ch 264 F
+ch 384 G7
+ch 576 C
+ch 960 F
+pv 1128 79
+pv 1152 76
+pv 1176 74
+pv 1200 72
+n 0 treble c/5 8 1 -
+n 1 treble d/5 16 0 -
+n 2 treble d/5 16 1 -
+n 3 treble e/5 32 0 -
+n 4 treble e/5 8 0 -
+n 5 treble f/5 8 1 -
+n 6 treble g/5 16 0 -
+n 7 treble g/5 16 1 -
+n 8 treble f/5 32 0 -
+n 9 treble f/5 8 0 -
+n 10 bass d/3 wr 0 -
+n 11 treble e/5 8 1 -
+n 12 treble d/5 16 0 -
+n 13 treble d/5 16 1 -
+n 14 treble c/5 32 0 -
+n 15 treble c/5 8 0 -
+n 16 treble d/5 4 0 -
+n 17 treble e/5 8 0 -
+n 18 treble e/5 8 0 -
+n 19 treble f/5 8 0 -
+n 20 treble f/5 8 0 -
+n 21 bass d/3 wr 0 -
+n 22 treble g/5 4 0 -
+n 23 treble f/5 4 0 -
+n 24 treble e/5 4 0 -
+n 25 treble d/5 4 0 -
+n 26 bass d/3 wr 0 -
+n 27 treble c/5 4 0 -
+n 28 treble d/5 4 0 -
+n 29 treble e/5 4 0 -
+n 30 treble f/5 4 0 -
+n 31 bass d/3 wr 0 -
+n 32 treble f/5 4 0 -
+n 33 treble e/5 4 0 -
+n 34 treble d/5 4 0 -
+n 35 treble c/5 4 0 -
+n 36 bass d/3 wr 0 -
+n 37 treble d/5 4 0 -
+n 38 treble e/5 4 0 -
+n 39 bass d/3 2r 0 -
+tup treble 16,17
+tup treble 18,19,20
+tie 1 2
+tie 3 4
+tie 6 7
+tie 8 9
+tie 12 13
+tie 14 15
+tie 17 18
+tie 19 20
+sym C
+sym F
+at 1666
+key none
+st 1292.8 1176 0 672:4 768:4 864:4 960:4 1056:4 1152:4 1248:4 1344:4
+tre 0 24 72
+tre 24 48 74
+tre 48 72 76
+tre 72 96 77
+tre 96 120 79
+tre 120 144 77
+tre 144 168 76
+tre 168 192 74
+tre 192 216 74
+tre 216 240 76
+tre 240 264 77
+tre 264 288 79
+tre 288 312 77
+tre 312 336 76
+tre 336 360 74
+tre 360 384 72
+tre 384 408 76
+tre 408 432 77
+tre 432 456 79
+tre 456 480 77
+tre 480 504 76
+tre 504 528 74
+tre 528 552 72
+tre 552 576 74
+tre 576 594 72
+tre 594 609 74
+tre 609 624 76
+tre 624 642 77
+tre 642 657 79
+tre 657 672 77
+tre 672 690 76
+tre 690 705 74
+tre 705 720 72
+tre 720 736 74
+tre 736 752 76
+tre 752 768 77
+tre 768 792 79
+tre 792 816 77
+tre 816 840 76
+tre 840 864 74
+tre 864 888 72
+tre 888 912 74
+tre 912 936 76
+tre 936 960 77
+tre 960 984 77
+tre 984 1008 76
+tre 1008 1032 74
+tre 1032 1056 72
+tre 1056 1080 74
+tre 1080 1104 76
+tre 1104 1128 77
+tre 1128 1152 79
+tre 1152 1176 76
+ch 0 C
+ch 192 Dm
+ch 216 Fmaj7
+ch 264 F
+ch 384 G7
+ch 576 C
+ch 960 F
+pv 1200 72
+pv 1224 74
+pv 1248 76
+pv 1272 77
+n 0 treble e/5 8 1 -
+n 1 treble d/5 16 0 -
+n 2 treble d/5 16 1 -
+n 3 treble c/5 32 0 -
+n 4 treble c/5 8 0 -
+n 5 treble d/5 4 0 -
+n 6 treble e/5 8 0 -
+n 7 treble e/5 8 0 -
+n 8 treble f/5 8 0 -
+n 9 treble f/5 8 0 -
+n 10 bass d/3 wr 0 -
+n 11 treble g/5 4 0 -
+n 12 treble f/5 4 0 -
+n 13 treble e/5 4 0 -
+n 14 treble d/5 4 0 -
+n 15 bass d/3 wr 0 -
+n 16 treble c/5 4 0 -
+n 17 treble d/5 4 0 -
+n 18 treble e/5 4 0 -
+n 19 treble f/5 4 0 -
+n 20 bass d/3 wr 0 -
+n 21 treble f/5 4 0 -
+n 22 treble e/5 4 0 -
+n 23 treble d/5 4 0 -
+n 24 treble c/5 4 0 -
+n 25 bass d/3 wr 0 -
+n 26 treble d/5 4 0 -
+n 27 treble e/5 4 0 -
+n 28 treble f/5 4 0 -
+n 29 treble g/5 4 0 -
+n 30 bass d/3 wr 0 -
+n 31 treble e/5 4 0 -
+n 32 bass d/3 4r 0 -
+tup treble 5,6
+tup treble 7,8,9
+tie 1 2
+tie 3 4
+tie 6 7
+tie 8 9
+sym C
+sym F
+at 1767
+key none
+st 1373.6 1272 0 768:4 864:4 960:4 1056:4 1152:4 1248:4 1344:4 1440:4
+tre 0 24 72
+tre 24 48 74
+tre 48 72 76
+tre 72 96 77
+tre 96 120 79
+tre 120 144 77
+tre 144 168 76
+tre 168 192 74
+tre 192 216 74
+tre 216 240 76
+tre 240 264 77
+tre 264 288 79
+tre 288 312 77
+tre 312 336 76
+tre 336 360 74
+tre 360 384 72
+tre 384 408 76
+tre 408 432 77
+tre 432 456 79
+tre 456 480 77
+tre 480 504 76
+tre 504 528 74
+tre 528 552 72
+tre 552 576 74
+tre 576 594 72
+tre 594 609 74
+tre 609 624 76
+tre 624 642 77
+tre 642 657 79
+tre 657 672 77
+tre 672 690 76
+tre 690 705 74
+tre 705 720 72
+tre 720 736 74
+tre 736 752 76
+tre 752 768 77
+tre 768 792 79
+tre 792 816 77
+tre 816 840 76
+tre 840 864 74
+tre 864 888 72
+tre 888 912 74
+tre 912 936 76
+tre 936 960 77
+tre 960 984 77
+tre 984 1008 76
+tre 1008 1032 74
+tre 1032 1056 72
+tre 1056 1080 74
+tre 1080 1104 76
+tre 1104 1128 77
+tre 1128 1152 79
+tre 1152 1176 76
+tre 1176 1200 74
+tre 1200 1224 72
+tre 1224 1248 74
+tre 1248 1272 76
+ch 0 C
+ch 192 Dm
+ch 216 Fmaj7
+ch 264 F
+ch 384 G7
+ch 576 C
+ch 960 F
+ch 1152 G7
+pv 1296 79
+pv 1320 77
+pv 1344 72
+pv 1360 74
+n 0 treble g/5 4 0 -
+n 1 treble f/5 4 0 -
+n 2 treble e/5 4 0 -
+n 3 treble d/5 4 0 -
+n 4 bass d/3 wr 0 -
+n 5 treble c/5 4 0 -
+n 6 treble d/5 4 0 -
+n 7 treble e/5 4 0 -
+n 8 treble f/5 4 0 -
+n 9 bass d/3 wr 0 -
+n 10 treble f/5 4 0 -
+n 11 treble e/5 4 0 -
+n 12 treble d/5 4 0 -
+n 13 treble c/5 4 0 -
+n 14 bass d/3 wr 0 -
+n 15 treble d/5 4 0 -
+n 16 treble e/5 4 0 -
+n 17 treble f/5 4 0 -
+n 18 treble g/5 4 0 -
+n 19 bass d/3 wr 0 -
+n 20 treble e/5 4 0 -
+n 21 treble d/5 4 0 -
+n 22 treble c/5 4 0 -
+n 23 treble d/5 4 0 -
+n 24 bass d/3 wr 0 -
+n 25 treble e/5 4 0 -
+n 26 bass d/3 4r 0 -
+sym C
+sym F
+sym G7
+at 1868
+key none
+st 1454.4 1344 0 864:4 960:4 1056:4 1152:4 1248:4 1344:4 1440:4 1536:4
+tre 0 24 72
+tre 24 48 74
+tre 48 72 76
+tre 72 96 77
+tre 96 120 79
+tre 120 144 77
+tre 144 168 76
+tre 168 192 74
+tre 192 216 74
+tre 216 240 76
+tre 240 264 77
+tre 264 288 79
+tre 288 312 77
+tre 312 336 76
+tre 336 360 74
+tre 360 384 72
+tre 384 408 76
+tre 408 432 77
+tre 432 456 79
+tre 456 480 77
+tre 480 504 76
+tre 504 528 74
+tre 528 552 72
+tre 552 576 74
+tre 576 594 72
+tre 594 609 74
+tre 609 624 76
+tre 624 642 77
+tre 642 657 79
+tre 657 672 77
+tre 672 690 76
+tre 690 705 74
+tre 705 720 72
+tre 720 736 74
+tre 736 752 76
+tre 752 768 77
+tre 768 792 79
+tre 792 816 77
+tre 816 840 76
+tre 840 864 74
+tre 864 888 72
+tre 888 912 74
+tre 912 936 76
+tre 936 960 77
+tre 960 984 77
+tre 984 1008 76
+tre 1008 1032 74
+tre 1032 1056 72
+tre 1056 1080 74
+tre 1080 1104 76
+tre 1104 1128 77
+tre 1128 1152 79
+tre 1152 1176 76
+tre 1176 1200 74
+tre 1200 1224 72
+tre 1224 1248 74
+tre 1248 1272 76
+tre 1272 1296 77
+tre 1296 1320 79
+tre 1320 1344 77
+ch 0 C
+ch 192 Dm
+ch 216 Fmaj7
+ch 264 F
+ch 384 G7
+ch 576 C
+ch 960 F
+ch 1152 G7
+pv 1360 74
+pv 1376 76
+pv 1392 77
+pv 1408 79
+pv 1424 77
+pv 1440 76
+n 0 treble c/5 4 0 -
+n 1 treble d/5 4 0 -
+n 2 treble e/5 4 0 -
+n 3 treble f/5 4 0 -
+n 4 bass d/3 wr 0 -
+n 5 treble f/5 4 0 -
+n 6 treble e/5 4 0 -
+n 7 treble d/5 4 0 -
+n 8 treble c/5 4 0 -
+n 9 bass d/3 wr 0 -
+n 10 treble d/5 4 0 -
+n 11 treble e/5 4 0 -
+n 12 treble f/5 4 0 -
+n 13 treble g/5 4 0 -
+n 14 bass d/3 wr 0 -
+n 15 treble e/5 4 0 -
+n 16 treble d/5 4 0 -
+n 17 treble c/5 4 0 -
+n 18 treble d/5 4 0 -
+n 19 bass d/3 wr 0 -
+n 20 treble e/5 4 0 -
+n 21 treble f/5 4 0 -
+n 22 treble g/5 4 0 -
+n 23 treble f/5 4 0 -
+n 24 bass d/3 wr 0 -
+sym C
+sym F
+sym G7
+at 1969
+key none
+st 1545.4285714285713 1416 0 960:4 1056:4 1152:4 1248:4 1344:4 1440:4 1536:4 1632:4
+tre 0 24 72
+tre 24 48 74
+tre 48 72 76
+tre 72 96 77
+tre 96 120 79
+tre 120 144 77
+tre 144 168 76
+tre 168 192 74
+tre 192 216 74
+tre 216 240 76
+tre 240 264 77
+tre 264 288 79
+tre 288 312 77
+tre 312 336 76
+tre 336 360 74
+tre 360 384 72
+tre 384 408 76
+tre 408 432 77
+tre 432 456 79
+tre 456 480 77
+tre 480 504 76
+tre 504 528 74
+tre 528 552 72
+tre 552 576 74
+tre 576 594 72
+tre 594 609 74
+tre 609 624 76
+tre 624 642 77
+tre 642 657 79
+tre 657 672 77
+tre 672 690 76
+tre 690 705 74
+tre 705 720 72
+tre 720 736 74
+tre 736 752 76
+tre 752 768 77
+tre 768 792 79
+tre 792 816 77
+tre 816 840 76
+tre 840 864 74
+tre 864 888 72
+tre 888 912 74
+tre 912 936 76
+tre 936 960 77
+tre 960 984 77
+tre 984 1008 76
+tre 1008 1032 74
+tre 1032 1056 72
+tre 1056 1080 74
+tre 1080 1104 76
+tre 1104 1128 77
+tre 1128 1152 79
+tre 1152 1176 76
+tre 1176 1200 74
+tre 1200 1224 72
+tre 1224 1248 74
+tre 1248 1272 76
+tre 1272 1296 77
+tre 1296 1320 79
+tre 1320 1344 77
+tre 1344 1362 72
+tre 1362 1377 74
+tre 1377 1392 76
+tre 1392 1410 77
+tre 1410 1416 79
+ch 0 C
+ch 192 Dm
+ch 216 Fmaj7
+ch 264 F
+ch 384 G7
+ch 576 C
+ch 960 F
+ch 1152 G7
+ch 1344 C
+pv 1426 77
+pv 1443 76
+pv 1461 74
+pv 1478 72
+pv 1495 74
+pv 1512 76
+pv 1529 77
+n 0 treble f/5 4 0 -
+n 1 treble e/5 4 0 -
+n 2 treble d/5 4 0 -
+n 3 treble c/5 4 0 -
+n 4 bass d/3 wr 0 -
+n 5 treble d/5 4 0 -
+n 6 treble e/5 4 0 -
+n 7 treble f/5 4 0 -
+n 8 treble g/5 4 0 -
+n 9 bass d/3 wr 0 -
+n 10 treble e/5 4 0 -
+n 11 treble d/5 4 0 -
+n 12 treble c/5 4 0 -
+n 13 treble d/5 4 0 -
+n 14 bass d/3 wr 0 -
+n 15 treble e/5 4 0 -
+n 16 treble f/5 4 0 -
+n 17 treble g/5 4 0 -
+n 18 treble f/5 4 0 -
+n 19 bass d/3 wr 0 -
+n 20 treble c/5 8 1 -
+n 21 treble d/5 16 0 -
+n 22 treble d/5 16 1 -
+n 23 treble e/5 32 0 -
+n 24 treble e/5 8 0 -
+n 25 treble f/5 8 1 -
+n 26 treble g/5 16 0 -
+n 27 bass d/3 2r 0 -
+n 28 bass d/3 4r 0 -
+tie 21 22
+tie 23 24
+sym F
+sym G7
+sym C
+at 2070
+key none
+st 1616 1512 0 960:4 1056:4 1152:4 1248:4 1344:4 1440:4 1536:4 1632:4
+tre 0 24 72
+tre 24 48 74
+tre 48 72 76
+tre 72 96 77
+tre 96 120 79
+tre 120 144 77
+tre 144 168 76
+tre 168 192 74
+tre 192 216 74
+tre 216 240 76
+tre 240 264 77
+tre 264 288 79
+tre 288 312 77
+tre 312 336 76
+tre 336 360 74
+tre 360 384 72
+tre 384 408 76
+tre 408 432 77
+tre 432 456 79
+tre 456 480 77
+tre 480 504 76
+tre 504 528 74
+tre 528 552 72
+tre 552 576 74
+tre 576 594 72
+tre 594 609 74
+tre 609 624 76
+tre 624 642 77
+tre 642 657 79
+tre 657 672 77
+tre 672 690 76
+tre 690 705 74
+tre 705 720 72
+tre 720 736 74
+tre 736 752 76
+tre 752 768 77
+tre 768 792 79
+tre 792 816 77
+tre 816 840 76
+tre 840 864 74
+tre 864 888 72
+tre 888 912 74
+tre 912 936 76
+tre 936 960 77
+tre 960 984 77
+tre 984 1008 76
+tre 1008 1032 74
+tre 1032 1056 72
+tre 1056 1080 74
+tre 1080 1104 76
+tre 1104 1128 77
+tre 1128 1152 79
+tre 1152 1176 76
+tre 1176 1200 74
+tre 1200 1224 72
+tre 1224 1248 74
+tre 1248 1272 76
+tre 1272 1296 77
+tre 1296 1320 79
+tre 1320 1344 77
+tre 1344 1362 72
+tre 1362 1377 74
+tre 1377 1392 76
+tre 1392 1410 77
+tre 1410 1425 79
+tre 1425 1440 77
+tre 1440 1458 76
+tre 1458 1473 74
+tre 1473 1488 72
+tre 1488 1504 74
+tre 1504 1512 76
+ch 0 C
+ch 192 Dm
+ch 216 Fmaj7
+ch 264 F
+ch 384 G7
+ch 576 C
+ch 960 F
+ch 1152 G7
+ch 1344 C
+pv 1520 77
+pv 1536 72
+pv 1560 74
+pv 1584 76
+pv 1608 77
+n 0 treble f/5 4 0 -
+n 1 treble e/5 4 0 -
+n 2 treble d/5 4 0 -
+n 3 treble c/5 4 0 -
+n 4 bass d/3 wr 0 -
+n 5 treble d/5 4 0 -
+n 6 treble e/5 4 0 -
+n 7 treble f/5 4 0 -
+n 8 treble g/5 4 0 -
+n 9 bass d/3 wr 0 -
+n 10 treble e/5 4 0 -
+n 11 treble d/5 4 0 -
+n 12 treble c/5 4 0 -
+n 13 treble d/5 4 0 -
+n 14 bass d/3 wr 0 -
+n 15 treble e/5 4 0 -
+n 16 treble f/5 4 0 -
+n 17 treble g/5 4 0 -
+n 18 treble f/5 4 0 -
+n 19 bass d/3 wr 0 -
+n 20 treble c/5 8 1 -
+n 21 treble d/5 16 0 -
+n 22 treble d/5 16 1 -
+n 23 treble e/5 32 0 -
+n 24 treble e/5 8 0 -
+n 25 treble f/5 8 1 -
+n 26 treble g/5 16 0 -
+n 27 treble g/5 16 1 -
+n 28 treble f/5 32 0 -
+n 29 treble f/5 8 0 -
+n 30 bass d/3 wr 0 -
+n 31 treble e/5 8 1 -
+n 32 treble d/5 16 0 -
+n 33 treble d/5 16 1 -
+n 34 treble c/5 32 0 -
+n 35 treble c/5 8 0 -
+n 36 treble d/5 4 0 -
+n 37 treble e/5 8 0 -
+n 38 bass d/3 2r 0 -
+n 39 bass d/3 4r 0 -
+tup treble 36,37
+tie 21 22
+tie 23 24
+tie 26 27
+tie 28 29
+tie 32 33
+tie 34 35
+sym F
+sym G7
+sym C
+at 2171
+key none
+st 1696.8000000000002 1584 0 1056:4 1152:4 1248:4 1344:4 1440:4 1536:4 1632:4 1728:4
+tre 0 24 72
+tre 24 48 74
+tre 48 72 76
+tre 72 96 77
+tre 96 120 79
+tre 120 144 77
+tre 144 168 76
+tre 168 192 74
+tre 192 216 74
+tre 216 240 76
+tre 240 264 77
+tre 264 288 79
+tre 288 312 77
+tre 312 336 76
+tre 336 360 74
+tre 360 384 72
+tre 384 408 76
+tre 408 432 77
+tre 432 456 79
+tre 456 480 77
+tre 480 504 76
+tre 504 528 74
+tre 528 552 72
+tre 552 576 74
+tre 576 594 72
+tre 594 609 74
+tre 609 624 76
+tre 624 642 77
+tre 642 657 79
+tre 657 672 77
+tre 672 690 76
+tre 690 705 74
+tre 705 720 72
+tre 720 736 74
+tre 736 752 76
+tre 752 768 77
+tre 768 792 79
+tre 792 816 77
+tre 816 840 76
+tre 840 864 74
+tre 864 888 72
+tre 888 912 74
+tre 912 936 76
+tre 936 960 77
+tre 960 984 77
+tre 984 1008 76
+tre 1008 1032 74
+tre 1032 1056 72
+tre 1056 1080 74
+tre 1080 1104 76
+tre 1104 1128 77
+tre 1128 1152 79
+tre 1152 1176 76
+tre 1176 1200 74
+tre 1200 1224 72
+tre 1224 1248 74
+tre 1248 1272 76
+tre 1272 1296 77
+tre 1296 1320 79
+tre 1320 1344 77
+tre 1344 1362 72
+tre 1362 1377 74
+tre 1377 1392 76
+tre 1392 1410 77
+tre 1410 1425 79
+tre 1425 1440 77
+tre 1440 1458 76
+tre 1458 1473 74
+tre 1473 1488 72
+tre 1488 1504 74
+tre 1504 1520 76
+tre 1520 1536 77
+tre 1536 1560 72
+tre 1560 1584 74
+ch 0 C
+ch 192 Dm
+ch 216 Fmaj7
+ch 264 F
+ch 384 G7
+ch 576 C
+ch 960 F
+ch 1152 G7
+ch 1344 C
+pv 1608 77
+pv 1632 79
+pv 1656 77
+pv 1680 76
+n 0 treble d/5 4 0 -
+n 1 treble e/5 4 0 -
+n 2 treble f/5 4 0 -
+n 3 treble g/5 4 0 -
+n 4 bass d/3 wr 0 -
+n 5 treble e/5 4 0 -
+n 6 treble d/5 4 0 -
+n 7 treble c/5 4 0 -
+n 8 treble d/5 4 0 -
+n 9 bass d/3 wr 0 -
+n 10 treble e/5 4 0 -
+n 11 treble f/5 4 0 -
+n 12 treble g/5 4 0 -
+n 13 treble f/5 4 0 -
+n 14 bass d/3 wr 0 -
+n 15 treble c/5 8 1 -
+n 16 treble d/5 16 0 -
+n 17 treble d/5 16 1 -
+n 18 treble e/5 32 0 -
+n 19 treble e/5 8 0 -
+n 20 treble f/5 8 1 -
+n 21 treble g/5 16 0 -
+n 22 treble g/5 16 1 -
+n 23 treble f/5 32 0 -
+n 24 treble f/5 8 0 -
+n 25 bass d/3 wr 0 -
+n 26 treble e/5 8 1 -
+n 27 treble d/5 16 0 -
+n 28 treble d/5 16 1 -
+n 29 treble c/5 32 0 -
+n 30 treble c/5 8 0 -
+n 31 treble d/5 4 0 -
+n 32 treble e/5 8 0 -
+n 33 treble e/5 8 0 -
+n 34 treble f/5 8 0 -
+n 35 treble f/5 8 0 -
+n 36 bass d/3 wr 0 -
+n 37 treble c/5 4 0 -
+n 38 treble d/5 4 0 -
+n 39 bass d/3 2r 0 -
+tup treble 31,32
+tup treble 33,34,35
+tie 16 17
+tie 18 19
+tie 21 22
+tie 23 24
+tie 27 28
+tie 29 30
+tie 32 33
+tie 34 35
+sym F
+sym G7
+sym C
+at 2272
+key none
+st 1777.6 1680 0 1152:4 1248:4 1344:4 1440:4 1536:4 1632:4 1728:4 1824:4
+tre 0 24 72
+tre 24 48 74
+tre 48 72 76
+tre 72 96 77
+tre 96 120 79
+tre 120 144 77
+tre 144 168 76
+tre 168 192 74
+tre 192 216 74
+tre 216 240 76
+tre 240 264 77
+tre 264 288 79
+tre 288 312 77
+tre 312 336 76
+tre 336 360 74
+tre 360 384 72
+tre 384 408 76
+tre 408 432 77
+tre 432 456 79
+tre 456 480 77
+tre 480 504 76
+tre 504 528 74
+tre 528 552 72
+tre 552 576 74
+tre 576 594 72
+tre 594 609 74
+tre 609 624 76
+tre 624 642 77
+tre 642 657 79
+tre 657 672 77
+tre 672 690 76
+tre 690 705 74
+tre 705 720 72
+tre 720 736 74
+tre 736 752 76
+tre 752 768 77
+tre 768 792 79
+tre 792 816 77
+tre 816 840 76
+tre 840 864 74
+tre 864 888 72
+tre 888 912 74
+tre 912 936 76
+tre 936 960 77
+tre 960 984 77
+tre 984 1008 76
+tre 1008 1032 74
+tre 1032 1056 72
+tre 1056 1080 74
+tre 1080 1104 76
+tre 1104 1128 77
+tre 1128 1152 79
+tre 1152 1176 76
+tre 1176 1200 74
+tre 1200 1224 72
+tre 1224 1248 74
+tre 1248 1272 76
+tre 1272 1296 77
+tre 1296 1320 79
+tre 1320 1344 77
+tre 1344 1362 72
+tre 1362 1377 74
+tre 1377 1392 76
+tre 1392 1410 77
+tre 1410 1425 79
+tre 1425 1440 77
+tre 1440 1458 76
+tre 1458 1473 74
+tre 1473 1488 72
+tre 1488 1504 74
+tre 1504 1520 76
+tre 1520 1536 77
+tre 1536 1560 72
+tre 1560 1584 74
+tre 1584 1608 76
+tre 1608 1632 77
+tre 1632 1656 79
+tre 1656 1680 77
+ch 0 C
+ch 192 Dm
+ch 216 Fmaj7
+ch 264 F
+ch 384 G7
+ch 576 C
+ch 960 F
+ch 1152 G7
+ch 1344 C
+pv 1704 74
+pv 1728 74
+pv 1752 76
+pv 1776 77
+n 0 treble e/5 4 0 -
+n 1 treble d/5 4 0 -
+n 2 treble c/5 4 0 -
+n 3 treble d/5 4 0 -
+n 4 bass d/3 wr 0 -
+n 5 treble e/5 4 0 -
+n 6 treble f/5 4 0 -
+n 7 treble g/5 4 0 -
+n 8 treble f/5 4 0 -
+n 9 bass d/3 wr 0 -
+n 10 treble c/5 8 1 -
+n 11 treble d/5 16 0 -
+n 12 treble d/5 16 1 -
+n 13 treble e/5 32 0 -
+n 14 treble e/5 8 0 -
+n 15 treble f/5 8 1 -
+n 16 treble g/5 16 0 -
+n 17 treble g/5 16 1 -
+n 18 treble f/5 32 0 -
+n 19 treble f/5 8 0 -
+n 20 bass d/3 wr 0 -
+n 21 treble e/5 8 1 -
+n 22 treble d/5 16 0 -
+n 23 treble d/5 16 1 -
+n 24 treble c/5 32 0 -
+n 25 treble c/5 8 0 -
+n 26 treble d/5 4 0 -
+n 27 treble e/5 8 0 -
+n 28 treble e/5 8 0 -
+n 29 treble f/5 8 0 -
+n 30 treble f/5 8 0 -
+n 31 bass d/3 wr 0 -
+n 32 treble c/5 4 0 -
+n 33 treble d/5 4 0 -
+n 34 treble e/5 4 0 -
+n 35 treble f/5 4 0 -
+n 36 bass d/3 wr 0 -
+n 37 treble g/5 4 0 -
+n 38 treble f/5 4 0 -
+n 39 bass d/3 2r 0 -
+tup treble 26,27
+tup treble 28,29,30
+tie 11 12
+tie 13 14
+tie 16 17
+tie 18 19
+tie 22 23
+tie 24 25
+tie 27 28
+tie 29 30
+sym G7
+sym C
+at 2373
+key none
+st 1858.4 1752 0 1248:4 1344:4 1440:4 1536:4 1632:4 1728:4 1824:4 1920:4
+tre 0 24 72
+tre 24 48 74
+tre 48 72 76
+tre 72 96 77
+tre 96 120 79
+tre 120 144 77
+tre 144 168 76
+tre 168 192 74
+tre 192 216 74
+tre 216 240 76
+tre 240 264 77
+tre 264 288 79
+tre 288 312 77
+tre 312 336 76
+tre 336 360 74
+tre 360 384 72
+tre 384 408 76
+tre 408 432 77
+tre 432 456 79
+tre 456 480 77
+tre 480 504 76
+tre 504 528 74
+tre 528 552 72
+tre 552 576 74
+tre 576 594 72
+tre 594 609 74
+tre 609 624 76
+tre 624 642 77
+tre 642 657 79
+tre 657 672 77
+tre 672 690 76
+tre 690 705 74
+tre 705 720 72
+tre 720 736 74
+tre 736 752 76
+tre 752 768 77
+tre 768 792 79
+tre 792 816 77
+tre 816 840 76
+tre 840 864 74
+tre 864 888 72
+tre 888 912 74
+tre 912 936 76
+tre 936 960 77
+tre 960 984 77
+tre 984 1008 76
+tre 1008 1032 74
+tre 1032 1056 72
+tre 1056 1080 74
+tre 1080 1104 76
+tre 1104 1128 77
+tre 1128 1152 79
+tre 1152 1176 76
+tre 1176 1200 74
+tre 1200 1224 72
+tre 1224 1248 74
+tre 1248 1272 76
+tre 1272 1296 77
+tre 1296 1320 79
+tre 1320 1344 77
+tre 1344 1362 72
+tre 1362 1377 74
+tre 1377 1392 76
+tre 1392 1410 77
+tre 1410 1425 79
+tre 1425 1440 77
+tre 1440 1458 76
+tre 1458 1473 74
+tre 1473 1488 72
+tre 1488 1504 74
+tre 1504 1520 76
+tre 1520 1536 77
+tre 1536 1560 72
+tre 1560 1584 74
+tre 1584 1608 76
+tre 1608 1632 77
+tre 1632 1656 79
+tre 1656 1680 77
+tre 1680 1704 76
+tre 1704 1728 74
+tre 1728 1752 74
+ch 0 C
+ch 192 Dm
+ch 216 Fmaj7
+ch 264 F
+ch 384 G7
+ch 576 C
+ch 960 F
+ch 1152 G7
+ch 1344 C
+pv 1776 77
+pv 1800 79
+pv 1824 77
+pv 1848 76
+n 0 treble e/5 4 0 -
+n 1 treble f/5 4 0 -
+n 2 treble g/5 4 0 -
+n 3 treble f/5 4 0 -
+n 4 bass d/3 wr 0 -
+n 5 treble c/5 8 1 -
+n 6 treble d/5 16 0 -
+n 7 treble d/5 16 1 -
+n 8 treble e/5 32 0 -
+n 9 treble e/5 8 0 -
+n 10 treble f/5 8 1 -
+n 11 treble g/5 16 0 -
+n 12 treble g/5 16 1 -
+n 13 treble f/5 32 0 -
+n 14 treble f/5 8 0 -
+n 15 bass d/3 wr 0 -
+n 16 treble e/5 8 1 -
+n 17 treble d/5 16 0 -
+n 18 treble d/5 16 1 -
+n 19 treble c/5 32 0 -
+n 20 treble c/5 8 0 -
+n 21 treble d/5 4 0 -
+n 22 treble e/5 8 0 -
+n 23 treble e/5 8 0 -
+n 24 treble f/5 8 0 -
+n 25 treble f/5 8 0 -
+n 26 bass d/3 wr 0 -
+n 27 treble c/5 4 0 -
+n 28 treble d/5 4 0 -
+n 29 treble e/5 4 0 -
+n 30 treble f/5 4 0 -
+n 31 bass d/3 wr 0 -
+n 32 treble g/5 4 0 -
+n 33 treble f/5 4 0 -
+n 34 treble e/5 4 0 -
+n 35 treble d/5 4 0 -
+n 36 bass d/3 wr 0 -
+n 37 treble d/5 4 0 -
+n 38 bass d/3 4r 0 -
+tup treble 21,22
+tup treble 23,24,25
+tie 6 7
+tie 8 9
+tie 11 12
+tie 13 14
+tie 17 18
+tie 19 20
+tie 22 23
+tie 24 25
+sym G7
+sym C
+at 2474
+key none
+st 1939.1999999999998 1824 0 1344:4 1440:4 1536:4 1632:4 1728:4 1824:4 1920:4 2016:4
+tre 0 24 72
+tre 24 48 74
+tre 48 72 76
+tre 72 96 77
+tre 96 120 79
+tre 120 144 77
+tre 144 168 76
+tre 168 192 74
+tre 192 216 74
+tre 216 240 76
+tre 240 264 77
+tre 264 288 79
+tre 288 312 77
+tre 312 336 76
+tre 336 360 74
+tre 360 384 72
+tre 384 408 76
+tre 408 432 77
+tre 432 456 79
+tre 456 480 77
+tre 480 504 76
+tre 504 528 74
+tre 528 552 72
+tre 552 576 74
+tre 576 594 72
+tre 594 609 74
+tre 609 624 76
+tre 624 642 77
+tre 642 657 79
+tre 657 672 77
+tre 672 690 76
+tre 690 705 74
+tre 705 720 72
+tre 720 736 74
+tre 736 752 76
+tre 752 768 77
+tre 768 792 79
+tre 792 816 77
+tre 816 840 76
+tre 840 864 74
+tre 864 888 72
+tre 888 912 74
+tre 912 936 76
+tre 936 960 77
+tre 960 984 77
+tre 984 1008 76
+tre 1008 1032 74
+tre 1032 1056 72
+tre 1056 1080 74
+tre 1080 1104 76
+tre 1104 1128 77
+tre 1128 1152 79
+tre 1152 1176 76
+tre 1176 1200 74
+tre 1200 1224 72
+tre 1224 1248 74
+tre 1248 1272 76
+tre 1272 1296 77
+tre 1296 1320 79
+tre 1320 1344 77
+tre 1344 1362 72
+tre 1362 1377 74
+tre 1377 1392 76
+tre 1392 1410 77
+tre 1410 1425 79
+tre 1425 1440 77
+tre 1440 1458 76
+tre 1458 1473 74
+tre 1473 1488 72
+tre 1488 1504 74
+tre 1504 1520 76
+tre 1520 1536 77
+tre 1536 1560 72
+tre 1560 1584 74
+tre 1584 1608 76
+tre 1608 1632 77
+tre 1632 1656 79
+tre 1656 1680 77
+tre 1680 1704 76
+tre 1704 1728 74
+tre 1728 1752 74
+tre 1752 1776 76
+tre 1776 1800 77
+tre 1800 1824 79
+ch 0 C
+ch 192 Dm
+ch 216 Fmaj7
+ch 264 F
+ch 384 G7
+ch 576 C
+ch 960 F
+ch 1152 G7
+ch 1344 C
+ch 1728 Dm
+ch 1752 Fmaj7
+pv 1848 76
+pv 1872 74
+pv 1896 72
+pv 1920 76
+n 0 treble c/5 8 1 -
+n 1 treble d/5 16 0 -
+n 2 treble d/5 16 1 -
+n 3 treble e/5 32 0 -
+n 4 treble e/5 8 0 -
+n 5 treble f/5 8 1 -
+n 6 treble g/5 16 0 -
+n 7 treble g/5 16 1 -
+n 8 treble f/5 32 0 -
+n 9 treble f/5 8 0 -
+n 10 bass d/3 wr 0 -
+n 11 treble e/5 8 1 -
+n 12 treble d/5 16 0 -
+n 13 treble d/5 16 1 -
+n 14 treble c/5 32 0 -
+n 15 treble c/5 8 0 -
+n 16 treble d/5 4 0 -
+n 17 treble e/5 8 0 -
+n 18 treble e/5 8 0 -
+n 19 treble f/5 8 0 -
+n 20 treble f/5 8 0 -
+n 21 bass d/3 wr 0 -
+n 22 treble c/5 4 0 -
+n 23 treble d/5 4 0 -
+n 24 treble e/5 4 0 -
+n 25 treble f/5 4 0 -
+n 26 bass d/3 wr 0 -
+n 27 treble g/5 4 0 -
+n 28 treble f/5 4 0 -
+n 29 treble e/5 4 0 -
+n 30 treble d/5 4 0 -
+n 31 bass d/3 wr 0 -
+n 32 treble d/5 4 0 -
+n 33 treble e/5 4 0 -
+n 34 treble f/5 4 0 -
+n 35 treble g/5 4 0 -
+n 36 bass d/3 wr 0 -
+tup treble 16,17
+tup treble 18,19,20
+tie 1 2
+tie 3 4
+tie 6 7
+tie 8 9
+tie 12 13
+tie 14 15
+tie 17 18
+tie 19 20
+sym C
+sym Dm
+sym Fmaj7
+at 2575
+key none
+st 2020 1920 0 1440:4 1536:4 1632:4 1728:4 1824:4 1920:4 2016:4 2112:4
+tre 0 24 72
+tre 24 48 74
+tre 48 72 76
+tre 72 96 77
+tre 96 120 79
+tre 120 144 77
+tre 144 168 76
+tre 168 192 74
+tre 192 216 74
+tre 216 240 76
+tre 240 264 77
+tre 264 288 79
+tre 288 312 77
+tre 312 336 76
+tre 336 360 74
+tre 360 384 72
+tre 384 408 76
+tre 408 432 77
+tre 432 456 79
+tre 456 480 77
+tre 480 504 76
+tre 504 528 74
+tre 528 552 72
+tre 552 576 74
+tre 576 594 72
+tre 594 609 74
+tre 609 624 76
+tre 624 642 77
+tre 642 657 79
+tre 657 672 77
+tre 672 690 76
+tre 690 705 74
+tre 705 720 72
+tre 720 736 74
+tre 736 752 76
+tre 752 768 77
+tre 768 792 79
+tre 792 816 77
+tre 816 840 76
+tre 840 864 74
+tre 864 888 72
+tre 888 912 74
+tre 912 936 76
+tre 936 960 77
+tre 960 984 77
+tre 984 1008 76
+tre 1008 1032 74
+tre 1032 1056 72
+tre 1056 1080 74
+tre 1080 1104 76
+tre 1104 1128 77
+tre 1128 1152 79
+tre 1152 1176 76
+tre 1176 1200 74
+tre 1200 1224 72
+tre 1224 1248 74
+tre 1248 1272 76
+tre 1272 1296 77
+tre 1296 1320 79
+tre 1320 1344 77
+tre 1344 1362 72
+tre 1362 1377 74
+tre 1377 1392 76
+tre 1392 1410 77
+tre 1410 1425 79
+tre 1425 1440 77
+tre 1440 1458 76
+tre 1458 1473 74
+tre 1473 1488 72
+tre 1488 1504 74
+tre 1504 1520 76
+tre 1520 1536 77
+tre 1536 1560 72
+tre 1560 1584 74
+tre 1584 1608 76
+tre 1608 1632 77
+tre 1632 1656 79
+tre 1656 1680 77
+tre 1680 1704 76
+tre 1704 1728 74
+tre 1728 1752 74
+tre 1752 1776 76
+tre 1776 1800 77
+tre 1800 1824 79
+tre 1824 1848 77
+tre 1848 1872 76
+tre 1872 1896 74
+tre 1896 1920 72
+ch 0 C
+ch 192 Dm
+ch 216 Fmaj7
+ch 264 F
+ch 384 G7
+ch 576 C
+ch 960 F
+ch 1152 G7
+ch 1344 C
+ch 1728 Dm
+ch 1752 Fmaj7
+ch 1800 F
+pv 1944 77
+pv 1968 79
+pv 1992 77
+pv 2016 76
+n 0 treble e/5 8 1 -
+n 1 treble d/5 16 0 -
+n 2 treble d/5 16 1 -
+n 3 treble c/5 32 0 -
+n 4 treble c/5 8 0 -
+n 5 treble d/5 4 0 -
+n 6 treble e/5 8 0 -
+n 7 treble e/5 8 0 -
+n 8 treble f/5 8 0 -
+n 9 treble f/5 8 0 -
+n 10 bass d/3 wr 0 -
+n 11 treble c/5 4 0 -
+n 12 treble d/5 4 0 -
+n 13 treble e/5 4 0 -
+n 14 treble f/5 4 0 -
+n 15 bass d/3 wr 0 -
+n 16 treble g/5 4 0 -
+n 17 treble f/5 4 0 -
+n 18 treble e/5 4 0 -
+n 19 treble d/5 4 0 -
+n 20 bass d/3 wr 0 -
+n 21 treble d/5 4 0 -
+n 22 treble e/5 4 0 -
+n 23 treble f/5 4 0 -
+n 24 treble g/5 4 0 -
+n 25 bass d/3 wr 0 -
+n 26 treble f/5 4 0 -
+n 27 treble e/5 4 0 -
+n 28 treble d/5 4 0 -
+n 29 treble c/5 4 0 -
+n 30 bass d/3 wr 0 -
+tup treble 5,6
+tup treble 7,8,9
+tie 1 2
+tie 3 4
+tie 6 7
+tie 8 9
+sym C
+sym Dm
+sym Fmaj7
+sym F
+at 2676
+key none
+st 2100.8 1992 0 1440:4 1536:4 1632:4 1728:4 1824:4 1920:4 2016:4 2112:4
+tre 0 24 72
+tre 24 48 74
+tre 48 72 76
+tre 72 96 77
+tre 96 120 79
+tre 120 144 77
+tre 144 168 76
+tre 168 192 74
+tre 192 216 74
+tre 216 240 76
+tre 240 264 77
+tre 264 288 79
+tre 288 312 77
+tre 312 336 76
+tre 336 360 74
+tre 360 384 72
+tre 384 408 76
+tre 408 432 77
+tre 432 456 79
+tre 456 480 77
+tre 480 504 76
+tre 504 528 74
+tre 528 552 72
+tre 552 576 74
+tre 576 594 72
+tre 594 609 74
+tre 609 624 76
+tre 624 642 77
+tre 642 657 79
+tre 657 672 77
+tre 672 690 76
+tre 690 705 74
+tre 705 720 72
+tre 720 736 74
+tre 736 752 76
+tre 752 768 77
+tre 768 792 79
+tre 792 816 77
+tre 816 840 76
+tre 840 864 74
+tre 864 888 72
+tre 888 912 74
+tre 912 936 76
+tre 936 960 77
+tre 960 984 77
+tre 984 1008 76
+tre 1008 1032 74
+tre 1032 1056 72
+tre 1056 1080 74
+tre 1080 1104 76
+tre 1104 1128 77
+tre 1128 1152 79
+tre 1152 1176 76
+tre 1176 1200 74
+tre 1200 1224 72
+tre 1224 1248 74
+tre 1248 1272 76
+tre 1272 1296 77
+tre 1296 1320 79
+tre 1320 1344 77
+tre 1344 1362 72
+tre 1362 1377 74
+tre 1377 1392 76
+tre 1392 1410 77
+tre 1410 1425 79
+tre 1425 1440 77
+tre 1440 1458 76
+tre 1458 1473 74
+tre 1473 1488 72
+tre 1488 1504 74
+tre 1504 1520 76
+tre 1520 1536 77
+tre 1536 1560 72
+tre 1560 1584 74
+tre 1584 1608 76
+tre 1608 1632 77
+tre 1632 1656 79
+tre 1656 1680 77
+tre 1680 1704 76
+tre 1704 1728 74
+tre 1728 1752 74
+tre 1752 1776 76
+tre 1776 1800 77
+tre 1800 1824 79
+tre 1824 1848 77
+tre 1848 1872 76
+tre 1872 1896 74
+tre 1896 1920 72
+tre 1920 1944 76
+tre 1944 1968 77
+tre 1968 1992 79
+ch 0 C
+ch 192 Dm
+ch 216 Fmaj7
+ch 264 F
+ch 384 G7
+ch 576 C
+ch 960 F
+ch 1152 G7
+ch 1344 C
+ch 1728 Dm
+ch 1752 Fmaj7
+ch 1800 F
+ch 1920 G7
+pv 2016 76
+pv 2040 74
+pv 2064 72
+pv 2088 74
+n 0 treble e/5 8 1 -
+n 1 treble d/5 16 0 -
+n 2 treble d/5 16 1 -
+n 3 treble c/5 32 0 -
+n 4 treble c/5 8 0 -
+n 5 treble d/5 4 0 -
+n 6 treble e/5 8 0 -
+n 7 treble e/5 8 0 -
+n 8 treble f/5 8 0 -
+n 9 treble f/5 8 0 -
+n 10 bass d/3 wr 0 -
+n 11 treble c/5 4 0 -
+n 12 treble d/5 4 0 -
+n 13 treble e/5 4 0 -
+n 14 treble f/5 4 0 -
+n 15 bass d/3 wr 0 -
+n 16 treble g/5 4 0 -
+n 17 treble f/5 4 0 -
+n 18 treble e/5 4 0 -
+n 19 treble d/5 4 0 -
+n 20 bass d/3 wr 0 -
+n 21 treble d/5 4 0 -
+n 22 treble e/5 4 0 -
+n 23 treble f/5 4 0 -
+n 24 treble g/5 4 0 -
+n 25 bass d/3 wr 0 -
+n 26 treble f/5 4 0 -
+n 27 treble e/5 4 0 -
+n 28 treble d/5 4 0 -
+n 29 treble c/5 4 0 -
+n 30 bass d/3 wr 0 -
+n 31 treble e/5 4 0 -
+n 32 treble f/5 4 0 -
+n 33 treble g/5 4 0 -
+n 34 bass d/3 2r 0 -
+n 35 bass d/3 4r 0 -
+tup treble 5,6
+tup treble 7,8,9
+tie 1 2
+tie 3 4
+tie 6 7
+tie 8 9
+sym C
+sym Dm
+sym Fmaj7
+sym F
+sym G7
+at 2777
+key none
+st 2181.6000000000004 2064 0 1536:4 1632:4 1728:4 1824:4 1920:4 2016:4 2112:4 2208:4
+tre 0 24 72
+tre 24 48 74
+tre 48 72 76
+tre 72 96 77
+tre 96 120 79
+tre 120 144 77
+tre 144 168 76
+tre 168 192 74
+tre 192 216 74
+tre 216 240 76
+tre 240 264 77
+tre 264 288 79
+tre 288 312 77
+tre 312 336 76
+tre 336 360 74
+tre 360 384 72
+tre 384 408 76
+tre 408 432 77
+tre 432 456 79
+tre 456 480 77
+tre 480 504 76
+tre 504 528 74
+tre 528 552 72
+tre 552 576 74
+tre 576 594 72
+tre 594 609 74
+tre 609 624 76
+tre 624 642 77
+tre 642 657 79
+tre 657 672 77
+tre 672 690 76
+tre 690 705 74
+tre 705 720 72
+tre 720 736 74
+tre 736 752 76
+tre 752 768 77
+tre 768 792 79
+tre 792 816 77
+tre 816 840 76
+tre 840 864 74
+tre 864 888 72
+tre 888 912 74
+tre 912 936 76
+tre 936 960 77
+tre 960 984 77
+tre 984 1008 76
+tre 1008 1032 74
+tre 1032 1056 72
+tre 1056 1080 74
+tre 1080 1104 76
+tre 1104 1128 77
+tre 1128 1152 79
+tre 1152 1176 76
+tre 1176 1200 74
+tre 1200 1224 72
+tre 1224 1248 74
+tre 1248 1272 76
+tre 1272 1296 77
+tre 1296 1320 79
+tre 1320 1344 77
+tre 1344 1362 72
+tre 1362 1377 74
+tre 1377 1392 76
+tre 1392 1410 77
+tre 1410 1425 79
+tre 1425 1440 77
+tre 1440 1458 76
+tre 1458 1473 74
+tre 1473 1488 72
+tre 1488 1504 74
+tre 1504 1520 76
+tre 1520 1536 77
+tre 1536 1560 72
+tre 1560 1584 74
+tre 1584 1608 76
+tre 1608 1632 77
+tre 1632 1656 79
+tre 1656 1680 77
+tre 1680 1704 76
+tre 1704 1728 74
+tre 1728 1752 74
+tre 1752 1776 76
+tre 1776 1800 77
+tre 1800 1824 79
+tre 1824 1848 77
+tre 1848 1872 76
+tre 1872 1896 74
+tre 1896 1920 72
+tre 1920 1944 76
+tre 1944 1968 77
+tre 1968 1992 79
+tre 1992 2016 77
+tre 2016 2040 76
+tre 2040 2064 74
+ch 0 C
+ch 192 Dm
+ch 216 Fmaj7
+ch 264 F
+ch 384 G7
+ch 576 C
+ch 960 F
+ch 1152 G7
+ch 1344 C
+ch 1728 Dm
+ch 1752 Fmaj7
+ch 1800 F
+ch 1920 G7
+pv 2088 74
+pv 2112 72
+pv 2128 74
+pv 2144 76
+pv 2160 77
+pv 2176 79
+n 0 treble c/5 4 0 -
+n 1 treble d/5 4 0 -
+n 2 treble e/5 4 0 -
+n 3 treble f/5 4 0 -
+n 4 bass d/3 wr 0 -
+n 5 treble g/5 4 0 -
+n 6 treble f/5 4 0 -
+n 7 treble e/5 4 0 -
+n 8 treble d/5 4 0 -
+n 9 bass d/3 wr 0 -
+n 10 treble d/5 4 0 -
+n 11 treble e/5 4 0 -
+n 12 treble f/5 4 0 -
+n 13 treble g/5 4 0 -
+n 14 bass d/3 wr 0 -
+n 15 treble f/5 4 0 -
+n 16 treble e/5 4 0 -
+n 17 treble d/5 4 0 -
+n 18 treble c/5 4 0 -
+n 19 bass d/3 wr 0 -
+n 20 treble e/5 4 0 -
+n 21 treble f/5 4 0 -
+n 22 treble g/5 4 0 -
+n 23 treble f/5 4 0 -
+n 24 bass d/3 wr 0 -
+n 25 treble e/5 4 0 -
+n 26 treble d/5 4 0 -
+n 27 bass d/3 2r 0 -
+sym C
+sym Dm
+sym Fmaj7
+sym F
+sym G7
+at 2878
+key none
+st 2256 2160 0 1632:4 1728:4 1824:4 1920:4 2016:4 2112:4 2208:4 2304:4
+tre 0 24 72
+tre 24 48 74
+tre 48 72 76
+tre 72 96 77
+tre 96 120 79
+tre 120 144 77
+tre 144 168 76
+tre 168 192 74
+tre 192 216 74
+tre 216 240 76
+tre 240 264 77
+tre 264 288 79
+tre 288 312 77
+tre 312 336 76
+tre 336 360 74
+tre 360 384 72
+tre 384 408 76
+tre 408 432 77
+tre 432 456 79
+tre 456 480 77
+tre 480 504 76
+tre 504 528 74
+tre 528 552 72
+tre 552 576 74
+tre 576 594 72
+tre 594 609 74
+tre 609 624 76
+tre 624 642 77
+tre 642 657 79
+tre 657 672 77
+tre 672 690 76
+tre 690 705 74
+tre 705 720 72
+tre 720 736 74
+tre 736 752 76
+tre 752 768 77
+tre 768 792 79
+tre 792 816 77
+tre 816 840 76
+tre 840 864 74
+tre 864 888 72
+tre 888 912 74
+tre 912 936 76
+tre 936 960 77
+tre 960 984 77
+tre 984 1008 76
+tre 1008 1032 74
+tre 1032 1056 72
+tre 1056 1080 74
+tre 1080 1104 76
+tre 1104 1128 77
+tre 1128 1152 79
+tre 1152 1176 76
+tre 1176 1200 74
+tre 1200 1224 72
+tre 1224 1248 74
+tre 1248 1272 76
+tre 1272 1296 77
+tre 1296 1320 79
+tre 1320 1344 77
+tre 1344 1362 72
+tre 1362 1377 74
+tre 1377 1392 76
+tre 1392 1410 77
+tre 1410 1425 79
+tre 1425 1440 77
+tre 1440 1458 76
+tre 1458 1473 74
+tre 1473 1488 72
+tre 1488 1504 74
+tre 1504 1520 76
+tre 1520 1536 77
+tre 1536 1560 72
+tre 1560 1584 74
+tre 1584 1608 76
+tre 1608 1632 77
+tre 1632 1656 79
+tre 1656 1680 77
+tre 1680 1704 76
+tre 1704 1728 74
+tre 1728 1752 74
+tre 1752 1776 76
+tre 1776 1800 77
+tre 1800 1824 79
+tre 1824 1848 77
+tre 1848 1872 76
+tre 1872 1896 74
+tre 1896 1920 72
+tre 1920 1944 76
+tre 1944 1968 77
+tre 1968 1992 79
+tre 1992 2016 77
+tre 2016 2040 76
+tre 2040 2064 74
+tre 2064 2088 72
+tre 2088 2112 74
+tre 2112 2130 72
+tre 2130 2145 74
+tre 2145 2157 76
+ch 0 C
+ch 192 Dm
+ch 216 Fmaj7
+ch 264 F
+ch 384 G7
+ch 576 C
+ch 960 F
+ch 1152 G7
+ch 1344 C
+ch 1728 Dm
+ch 1752 Fmaj7
+ch 1800 F
+ch 1920 G7
+pv 2175 79
+pv 2190 77
+pv 2205 76
+pv 2220 74
+pv 2235 72
+pv 2250 74
+n 0 treble g/5 4 0 -
+n 1 treble f/5 4 0 -
+n 2 treble e/5 4 0 -
+n 3 treble d/5 4 0 -
+n 4 bass d/3 wr 0 -
+n 5 treble d/5 4 0 -
+n 6 treble e/5 4 0 -
+n 7 treble f/5 4 0 -
+n 8 treble g/5 4 0 -
+n 9 bass d/3 wr 0 -
+n 10 treble f/5 4 0 -
+n 11 treble e/5 4 0 -
+n 12 treble d/5 4 0 -
+n 13 treble c/5 4 0 -
+n 14 bass d/3 wr 0 -
+n 15 treble e/5 4 0 -
+n 16 treble f/5 4 0 -
+n 17 treble g/5 4 0 -
+n 18 treble f/5 4 0 -
+n 19 bass d/3 wr 0 -
+n 20 treble e/5 4 0 -
+n 21 treble d/5 4 0 -
+n 22 treble c/5 4 0 -
+n 23 treble d/5 4 0 -
+n 24 bass d/3 wr 0 -
+n 25 treble c/5 8 1 -
+n 26 treble d/5 16 0 -
+n 27 treble d/5 16 1 -
+n 28 treble e/5 32 0 -
+n 29 treble e/5 16 1 -
+n 30 treble b/4 32r 0 -
+n 31 bass d/3 2r 0 -
+tie 26 27
+tie 28 29
+sym C
+sym Dm
+sym Fmaj7
+sym F
+sym G7

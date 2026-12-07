@@ -487,7 +487,8 @@ struct EncoderWindow {
 
         const size_t base = i * static_cast<size_t>(noteTokensPerNote);
         w.inputIds[base] = t.time;
-        w.inputIds[base + 1] = durTok;
+        // the model reads durations on the 5 cs grid (Joel, Dec 6 2026); the window keeps the real one for the output
+        w.inputIds[base + 1] = encoderDurOffset + std::clamp(((durationCsFromToken(durTok) + 2) / 5) * 5, 10, 995);
         w.inputIds[base + 2] = noteTok;
         w.attentionMask[base] = 1;
         w.attentionMask[base + 1] = 1;
@@ -642,6 +643,16 @@ struct EncoderWindow {
             continue;
         out.push_back(key);
     }
+    return out;
+}
+
+/** (GM, Δ) pairs -> the (local instrument id, pitch) pairs that play a note at `pitch` (voiceOverride). */
+[[nodiscard]] inline auto localPitchPairs(const std::vector<int32_t> &pairs, int32_t pitch)
+    -> std::vector<std::pair<int32_t, int32_t>> {
+    std::vector<std::pair<int32_t, int32_t>> out;
+    for (const int32_t key: pairs)
+        if (const auto local = localIdForIodGm(unpackProgram(key)))
+            out.emplace_back(*local, pitch + 12 * unpackDelta(key));
     return out;
 }
 

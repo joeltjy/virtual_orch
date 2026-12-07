@@ -3,7 +3,9 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "VirtualOrch/ModelSamplingAlert.h"
@@ -19,6 +21,8 @@ struct OrchestrationNote {
     int32_t localInstrumentId = 0;
     int32_t sourceNoteId = -1; // the reduction note (r) it orchestrates; user notes carry token.keyId
     int64_t outputId = -1;     // operation log `o` id, assigned when the note leaves the OT
+    int32_t holdUntilCs = -1;  // playback only: sound at least until this clock time (OutputPlayback::kMinNoteCs)
+    int32_t startedCs = -1;    // playback only: the clock time its note-on went out (later than token.time when late)
 };
 
 /**
@@ -119,6 +123,20 @@ public:
         recordWithResult(token, {}, {});
     }
 
+    /**
+     * Chord templates + vocsep (Dec 6 2026, docs/CHORD_TEMPLATES.md): a templated note (recorded with
+     * recordPreOrchestrated) that continues a voice takes that voice's ensemble choice instead of the template's.
+     * Returns the (local instrument id, pitch) pairs that play it, and stores that choice as the note's B; nullopt
+     * keeps the template's (the ensemble off, no voice, a new voice, or the same choice). Call once the whole chord
+     * is recorded, so the outer-voice rule sees all of it.
+     */
+    [[nodiscard]] virtual auto voiceOverride(int32_t noteId, const std::vector<int32_t> &instruments)
+        -> std::optional<std::vector<std::pair<int32_t, int32_t>>> {
+        (void) noteId;
+        (void) instruments;
+        return std::nullopt;
+    }
+
     /** Vocsep re-stamped an earlier note: update its voiceId in the list (OT thread). */
     auto applyVoiceRestamp(int32_t noteId, int32_t newVoiceId) -> void;
 
@@ -156,6 +174,10 @@ protected:
 
     /** The sounding notes of `tokens` (drops ClearQueue, rests, bar separators). */
     [[nodiscard]] static auto soundingNotes(const std::vector<Token> &tokens) -> std::vector<Token>;
+
+    /** voiceOverride: the note's index when the ensemble is on, it has a result and a voice, and an earlier note
+     * of that voice (same stream) has a result. */
+    [[nodiscard]] auto continuingVoiceNote(int32_t noteId) const -> std::optional<size_t>;
 
     /** B keys for inputNotes[idx] (its keysA must be set) with the current Add P / Remove P. */
     [[nodiscard]] auto ensembleKeysB(size_t idx) const -> std::vector<int32_t>;

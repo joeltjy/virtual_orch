@@ -237,4 +237,66 @@ auto PitchTauScheduler::reset() -> void {
     hasScheduleNow = false;
 }
 
+auto MelodyPitchBias::window(const Line &line, int32_t nowCs) -> PitchWindowStats {
+    std::vector<int32_t> quads;
+    quads.reserve(line.size() * 4);
+    for (const auto &[on, p]: line) {
+        if (on > nowCs)
+            continue;
+        quads.insert(quads.end(), {on, static_cast<int32_t>(DenseVocab::DurOffset) + 10,
+                                   static_cast<int32_t>(DenseVocab::NoteOffset) + std::clamp(p, 0, DenseConfig::MaxPitch - 1),
+                                   static_cast<int32_t>(DenseVocab::VelocityOffset)});
+    }
+    return collectPitchWindowWithNow(quads, nowCs, -1);
+}
+
+auto MelodyPitchBias::apply(std::vector<float> &logits, size_t base, const Line &line, int32_t nowCs, float tauBase)
+    -> PitchTauScheduler::Result {
+    if (tauBase <= 0.0f || logits.size() < base + 128)
+        return {0.0f, 0.0f};
+    const auto w = window(line, nowCs);
+    const auto taus = scheduler.evaluate(nowCs, w.uniquePitches, w.uniqueDeltas, tauBase, tauBase, false);
+    if (w.noteCount <= 0 || w.lastPitch < 0)
+        return taus;
+    // the melody's own mass before and after: kept (log-sum-exp over the band)
+    const auto lse = [&] {
+        float mx = -INFINITY;
+        for (size_t p = 0; p < 128; ++p)
+            if (std::isfinite(logits[base + p]))
+                mx = std::max(mx, logits[base + p]);
+        if (! std::isfinite(mx))
+            return mx;
+        double z = 0.0;
+        for (size_t p = 0; p < 128; ++p)
+            if (std::isfinite(logits[base + p]))
+                z += std::exp(static_cast<double>(logits[base + p] - mx));
+        return mx + static_cast<float>(std::log(z));
+    };
+    const float before = lse();
+    if (! std::isfinite(before))
+        return taus;
+    for (int p = 0; p < 128; ++p) {
+        float &x = logits[base + static_cast<size_t>(p)];
+        if (! std::isfinite(x))
+            continue;
+        if (p < DenseConfig::MaxPitch)
+            x -= taus.tau * std::log(w.pi[static_cast<size_t>(p)]);
+        const int delta = p - w.lastPitch;
+        if (isInRangeDelta(delta))
+            x -= taus.tauPrime * std::log(w.sDelta[static_cast<size_t>(deltaIndex(delta))]);
+    }
+    const float shift = before - lse();
+    for (size_t p = 0; p < 128; ++p)
+        if (std::isfinite(logits[base + p]))
+            logits[base + p] += shift;
+    return taus;
+}
+
+auto MelodyPitchBias::count(const Line &line, int32_t nowCs, float tauBase) -> void {
+    if (tauBase <= 0.0f)
+        return;
+    const auto w = window(line, nowCs);
+    (void) scheduler.evaluate(nowCs, w.uniquePitches, w.uniqueDeltas, tauBase, tauBase, true);
+}
+
 } // namespace DensePitchBias

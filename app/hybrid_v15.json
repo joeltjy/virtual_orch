@@ -1,0 +1,12 @@
+{
+  "arch": "dense",
+  "contextNotes": 40,
+  "outputInstruments": [
+    1
+  ],
+  "defaultPreset": {},
+  "onnx": "rt_simultaneous_v15_small_fp16",
+  "silentOnnx": "rt_continuation_v15",
+  "reductionType": 14,
+  "notes": "Hybrid v1.5 (2026-12-05, docs/HYBRID_V15.md). Model 1 (piano silent) = the continuation model cont_r3 (rt_continuation_v15.onnx, vocab 11768; melody + accompaniment), sampled as overnight/cont_sample.py: onset at temperature 1; duration / pitch / velocity min-p 0.05 then temperature 1; no top-p. Model 2 (piano playing) = the simultaneous R66 model, robust small (sim_runs/r66_v3) in fp16 (rt_simultaneous_v15_small_fp16.onnx, float32 inputs/outputs, overnight/r66_onnx_to_fp16.py; vocab 55793), with r66_replay.py's current rules fixed in code (r64 holds, top-8 (bass, shape) pairs with the top note drawn, cut on clash, piano doubling, SEVENTH3, no maj7 (R89), piano fit with one exempt piano note (R90), MELSEMI, melody drawn after the chord match (R86), no off-onset chords) and r66_decode's output rules (same-pitch overlaps re-struck / merged; chord notes velocity / sqrt(notes), min 20). v1.4's switching rules. No logit adjustments, no sampling settings."
+}

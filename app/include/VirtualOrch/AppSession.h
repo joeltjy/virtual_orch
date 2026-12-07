@@ -30,6 +30,7 @@
 #include "VirtualOrch/reduction/HybridEventReductionTransformer.h"
 #include "VirtualOrch/reduction/HybridChordTokenReductionTransformer.h"
 #include "VirtualOrch/reduction/HybridGroupReductionTransformer.h"
+#include "VirtualOrch/reduction/HybridV15ReductionTransformer.h"
 #include "VirtualOrch/orchestration-models/OrchestrationModel.h"
 #include "VirtualOrch/TestOrchestrationTransformerThread.h"
 #include "VirtualOrch/ui/ModelConfigurationComponent.h"
@@ -82,6 +83,8 @@ public:
     HybridEventReductionTransformer reductionTransformerHybridEvent; // Hybrid v1.3 (event models)
     HybridChordTokenReductionTransformer reductionTransformerHybridChord; // Hybrid v1.2 (chord-token model 2)
     HybridGroupReductionTransformer reductionTransformerHybridGroup; // Hybrid v1.4 (group-token models m1_v4 / m2_v4)
+    HybridV15ReductionTransformer reductionTransformerHybridV15; // Hybrid v1.5 (cont_r3 silent / R66 simultaneous)
+    HybridGroupReductionTransformer reductionTransformerHybridV16; // Hybrid v1.6 (v1.4 tokens, v1.5 sampling + R66 rules, OD/CD)
     MelodyFirstReductionTransformer reductionTransformerMelodyFirst;
     OrchestrationTransformer orchestrationTransformer;
     VoiceSeparation voiceSeparation;
@@ -201,6 +204,12 @@ public:
      * Returns at once; pause flags are left as they are.
      */
     auto forceRestart() -> void;
+    /**
+     * Call often on the message thread (MainComponent, 10 Hz): a mood preset set 20 s ago with no other preset since
+     * expires (LaunchpadGrid::tickPresetExpiry), and 10 s with nothing sounding forces a restart (SilenceRestart).
+     */
+    auto tick() -> void;
+    PerformanceActivity::SilenceRestart silenceRestart;
 
     /** Runs a function on the message thread (tests replace it with a queue they pump). */
     std::function<void(std::function<void()>)> postToMessageThread = [](std::function<void()> f) {

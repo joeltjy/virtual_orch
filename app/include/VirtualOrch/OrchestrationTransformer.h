@@ -16,11 +16,13 @@
 #include "Fifo.h"
 #include "VirtualOrch/Clock.h"
 #include "VirtualOrch/HoldBackQueue.h"
+#include "VirtualOrch/NewInstrumentDoubling.h"
 #include "VirtualOrch/InstrumentLogitSnapshot.h"
 #include "VirtualOrch/MusicTransformer.h"
 #include "VirtualOrch/OctaveDeltaTracker.h"
 #include "VirtualOrch/OrchestrationBalanceTracker.h"
 #include "VirtualOrch/OrchLoopProfile.h"
+#include "VirtualOrch/AccompanimentMix.h"
 #include "VirtualOrch/OrchestraTdMeter.h"
 #include "VirtualOrch/orchestration-models/OrchestrationModel.h"
 #include "VirtualOrch/reduction/ChordTemplates.h"
@@ -134,6 +136,11 @@ public:
      */
     auto setChordTemplates(std::shared_ptr<const ChordTemplates> bank) -> void;
     std::atomic<bool> chordTemplatesEnabled{true};
+    /**
+     * Chord templates + vocsep (Dec 6 2026): a templated chord note that continues a vocsep voice plays the voice's
+     * ensemble choice (OrchestrationModel::voiceOverride); new voices keep the template's. Preset "templateVoices".
+     */
+    std::atomic<bool> templateVoices{true};
 
     struct TemplateGrouping {
         int32_t onsetCs = 2;      // onsets within this of the group's first note (the bank's chords: within 2 cs)
@@ -183,6 +190,7 @@ public:
 
     auto setMode(OrchestrationMode newMode) -> void {
         modeStorage.set(static_cast<int>(newMode));
+        AccompanimentMix::active.store(newMode == OrchestrationMode::Accompaniment); // the outputs' balance
     }
 
     /** Soft pause (manual / Launchpad): drain/history/ClearQueue continue; skip getOutput. */
@@ -272,8 +280,24 @@ public:
      * chord against long tremolo chords still sounding. SampleRender "releaseOnClash" (default true).
      */
     static inline std::atomic<bool> releaseOnClash{true};
+    /**
+     * Hybrid v1.6's model 2 cuts clashes in the RT (R66's CUT_CLASH): the release above is off while it draws. Model 1
+     * cuts none, so the release stays on while it does (Joel, Dec 6 2026: with the release off for all of v1.6, the
+     * continuation's held notes rang through every new chord: 74-92% of Passionate's onsets had a semitone clash).
+     * Set by AppSession::bindActiveMusicBackend; empty = the release always applies.
+     */
+    auto setRtCutsClashes(std::function<bool()> provider) -> void {
+        const juce::SpinLock::ScopedLockType lock(rtCutsClashesLock);
+        rtCutsClashes = std::move(provider);
+    }
+    [[nodiscard]] auto rtCutsClashesNow() const -> bool {
+        const juce::SpinLock::ScopedLockType lock(rtCutsClashesLock);
+        return rtCutsClashes ? rtCutsClashes() : false;
+    }
 
 private:
+    std::function<bool()> rtCutsClashes;
+    mutable juce::SpinLock rtCutsClashesLock;
     juce::Atomic<int> modeStorage{static_cast<int>(OrchestrationMode::Jam)};
     std::atomic<float> lastThreadLoopMs{0.0f};
 
@@ -302,6 +326,7 @@ private:
     auto releaseClashingHeldNotes(const OrchestrationNote &incoming) -> void;
 
     OrchestraTdMeter tdMeter;
+    NewInstrumentDoubling newInstrumentDoubling; // a single newly enabled instrument is heard (OT thread only)
     TremoloBiasController tremoloBias;
     /** Notes delivered since the last tremolo tick (OT thread): the bonus grows only after notes were drawn. */
     std::atomic<int> notesSinceTremoloTick{0}; // deliverOutputNote may also run on a replay thread

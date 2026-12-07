@@ -95,6 +95,7 @@ public:
         const int64_t end = nowMs + std::max<int64_t>(durationMs, 0);
         std::erase_if(notes, [nowMs](const auto &entry) { return entry.second.until <= nowMs; });
         notes[{localId, pitch}] = {velocity, nowMs + 55, std::max(end, nowMs + 55)};
+        orchestraUntilMs = std::max(orchestraUntilMs, end);
         for (const auto sector: sectorsFor(localId, pitch)) {
             auto &until = soundingUntil[static_cast<size_t>(sector)];
             until = std::max(until, end);
@@ -134,6 +135,14 @@ public:
         if (pianoReleasedMs == kNever)
             return INT64_MAX;
         return std::max<int64_t>(0, nowMs - pianoReleasedMs);
+    }
+
+    /** 0 while an orchestra note sounds, else ms since the last one ended (INT64_MAX if none yet). */
+    [[nodiscard]] auto orchestraSilentForMs(int64_t nowMs) const -> int64_t {
+        const juce::ScopedLock lock(mutex);
+        if (orchestraUntilMs == kNever)
+            return INT64_MAX;
+        return std::max<int64_t>(0, nowMs - orchestraUntilMs);
     }
 
     [[nodiscard]] auto activeSectors(int64_t nowMs) const -> std::array<bool, kSectorCount> {
@@ -202,6 +211,7 @@ public:
         notes.clear();
         keysDown.clear();
         pianoReleasedMs = kNever;
+        orchestraUntilMs = kNever;
     }
 
 private:
@@ -237,6 +247,32 @@ private:
     std::map<std::pair<int32_t, int32_t>, NoteLevel> notes;
     std::map<int32_t, int> keysDown;
     int64_t pianoReleasedMs = kNever;
+    int64_t orchestraUntilMs = kNever;
+};
+
+// ---- Silence restart ------------------------------------------------------------------------
+
+/**
+ * Dec 5 2026 (Joel): nothing sounding (no piano key down or released, no orchestra note) for more than kSilenceMs while
+ * generation runs -> a force restart, once per silence: it re-arms only after something sounds again.
+ */
+struct SilenceRestart {
+    static constexpr int64_t kSilenceMs = 10000;
+    bool armed = false;
+    /** True when the app should force-restart now. */
+    auto tick(int64_t pianoSilentForMs, int64_t orchestraSilentForMs, bool running) -> bool {
+        if (! running)
+            return false;
+        const bool silent = pianoSilentForMs > kSilenceMs && orchestraSilentForMs > kSilenceMs;
+        if (! silent) {
+            armed = true;
+            return false;
+        }
+        if (! armed)
+            return false;
+        armed = false;
+        return true;
+    }
 };
 
 // ---- Pedal freeze ---------------------------------------------------------------------------
@@ -283,6 +319,7 @@ struct LaunchpadAction {
         Preset,        // value = MoodPresets index; model = applied to the model's side
         SimultaneousMode, // value = 0 Mono, 1 Hybrid, 2 Auto (LaunchpadGrid::SimultaneousMode)
         NoPreset,      // the controlled side String Ensemble alone, TD / register AUTO; model = the model's side
+        AllInstruments, // ALL pad: on = every instrument of the side switched on (off = all off); model = the model's side
     };
     Kind kind = Kind::Flush;
     int32_t local = 0;
@@ -313,6 +350,8 @@ template <typename NameFn>
             return a.value == 0 ? "Simultaneous: Mono" : (a.value == 1 ? "Simultaneous: Hybrid" : "Simultaneous: Auto");
         case Kind::NoPreset:
             return juce::String("No preset: String Ensemble, TD and register AUTO") + (a.model ? " (model)" : " (yours)");
+        case Kind::AllInstruments:
+            return juce::String(a.model ? "Model: " : "Input: ") + (a.on ? "all instruments on" : "all instruments off");
         case Kind::TdLevel:
             return "Temporal density set to " + juce::String(a.value);
         case Kind::TdAuto:

@@ -106,6 +106,8 @@ public:
     auto estimatedKey(int32_t atCs) const -> int32_t;
     static constexpr int32_t kOnsetMax = 9999;
     static constexpr int32_t kDur0 = 10000;
+    /** No orchestra note in the context under 100 ms (Joel, Dec 6 2026): cuts are written as at least this. */
+    static constexpr int32_t kContextMinCs = 10;
     static constexpr int32_t kPiano0 = 11000;
     static constexpr int32_t kOrch0 = 11128;
     static constexpr int32_t kVel0 = 11640;
@@ -412,6 +414,8 @@ public:
         bool logitTd = false;
         float pitchTau = DensePitchBias::TauBase;
         float pitchTauPrime = DensePitchBias::TauBase;
+        /** v1.6 cont (melodySplit): the melody-only pitch bias's base τ / τ′ (DensePitchBias::MelodyPitchBias); 0 off. */
+        float melodyPitchTau = 0.0f;
         float durationTau = DenseDurationBias::TauBase;
         float durationTauPrime = DenseDurationBias::TauPrimeBase;
         /** The duration bias over coarse, roughly log-spaced bins (DenseDurationBias::CoarseEdgesCs) instead of
@@ -421,7 +425,33 @@ public:
         /** The Launchpad register range: orchestra pitches drawn in [pitchLow, pitchHigh]. */
         int32_t pitchLow = 21;
         int32_t pitchHigh = 108;
+        /** Hybrid v1.6 (model 1): the onset step's top-p (unset = topP); v1.5's cont_sample.py draws onsets with none (1). */
+        std::optional<float> onsetTopP;
+        /** Hybrid v1.6: while absorbing, a piano onset does not cut the other model's sent notes (they play); as
+         *  InformativeWaitEngine's. Off: the cut also runs while absorbing (v1.4). */
+        bool keepSentWhileAbsorbing = false;
+        /**
+         * Hybrid v1.6 model 1, cont_r4 / cont_r5 (orchestration docs/v1.6_continuation_docs.md): the reduction is a melody
+         * (11256 + p, never grouped) plus an accompaniment (11128 + p, v1.4 groups). At one onset: melody ascending, then
+         * accompaniment items, each above the last bass; no melody after an accompaniment item.
+         */
+        bool melodySplit = false;
+        /**
+         * With melodySplit (Joel, Dec 6 2026): an accompaniment item whose top (TOP, else its bass) is above the melody
+         * line (the latest melody note at or before its onset, within kMelodyLineCs) ends no later than that melody
+         * note, and lasts at least minDurationCs. Shortens only. A long note held over the tune covered it (16:21 log:
+         * ~170 long orchestra notes above the melody, nearly all chord groups).
+         */
+        bool capAboveMelody = true;
+        /** cont_r5: a TOP token after an accompaniment group's SHAPE ([BASS][SHAPE x N][TOP][vel]); masked to the bass-top
+         *  spans topBank has for that SHAPE x N (none: the shape's pitch classes up to 3 octaves above the bass). */
+        bool groupTop = false;
+        std::shared_ptr<const GroupChord::VoicingBankV4> topBank;
     };
+    static constexpr int32_t kMel0 = 11256; // v1.6 cont: melody pitch tokens (instrument 2)
+    /** Hybrid: an orchestra item already in the context (or still to be mirrored in) was shortened after it was sent;
+     *  onsetCs / pitch (a group: its bass). Only shortens. True if one was found. */
+    auto shortenOrchestraNote(int32_t onsetCs, int32_t pitch, int32_t durationCs, bool longer = false) -> bool;
 
     struct OutNote {
         int32_t onsetCs = 0;
@@ -432,6 +462,8 @@ public:
         bool fromChord = false;   // chord mode: a WAIT block or its leftover (fire or give-up)
         /** v1.4: a GROUP (pitch = its bass): the SHAPE x N offset 0..327, not decoded here; -1 = a single note. */
         int32_t shape = -1;
+        bool melody = false; // v1.6 cont: a melody note (11256 + p)
+        int32_t top = -1;    // v1.6 cont_r5: a group's TOP pitch (-1: none)
         /** The draws that made this note (onset, dur, pitch, vel), when draw logging is on (logDraws). */
         std::vector<OpLogDraw::Draw> draws;
     };
@@ -449,6 +481,7 @@ public:
         int waitSnaps = 0; // fired on another of the top-K WAIT lengths (the WAIT rewritten)
         int cutNotes = 0;         // generated notes cut by an earlier piano onset
         int lateMerges = 0;       // mergeLateNotes: late notes merged into a closed group's onset
+        int cappedAboveMelody = 0; // capAboveMelody: accompaniment items shortened to the melody note under them
         int waitsDropped = 0;     // dropWaitOnsets: WAITs the piano played through, dropped
         int anticipated = 0;      // fires scored against an anticipation
         int antTop1 = 0;
@@ -638,6 +671,7 @@ public:
 private:
     /** Chord: a chord-token block [CHORD][SDUR][BASS][SVEL] (token, durationCs = q, pitch = bass, velocity = v). */
     enum class Kind { Piano, Orch, Wait, Count, Expired, Chord, Late };
+    static constexpr int32_t kMelodyLineCs = 200; // capAboveMelody: a melody note older than this is no line
     struct Item {
         Kind kind = Kind::Piano;
         int32_t onsetCs = 0; // absolute (WAIT / COUNT / EXPIRED / LATE: the time they refer to)
@@ -649,12 +683,14 @@ private:
         bool durUnknown = false; // piano, chord mode: written as [DUR?]
         bool provisional = false; // line-mode WAIT / COUNT that is removed at expiry
         int32_t shape = -1;       // v1.4: Orch = a group's SHAPE x N offset; Chord = the block's (-1: a single note)
+        bool melody = false;      // v1.6 cont: a melody note
+        int32_t top = -1;         // v1.6 cont_r5: a group's TOP pitch
     };
     /** Tokens of an item: quad 4, group 5, block 3 (single) or 4 (group), WAIT-family 1. */
     static auto width(const Item &it) -> size_t {
         switch (it.kind) {
             case Kind::Piano: return 4;
-            case Kind::Orch: return it.shape >= 0 ? 5 : 4;
+            case Kind::Orch: return it.shape >= 0 ? (it.top >= 0 ? 6 : 5) : 4;
             case Kind::Chord: return it.shape >= 0 ? 4 : 3;
             default: return 1;
         }
@@ -672,6 +708,8 @@ private:
         int32_t freeFloorCs = INT32_MIN; // line B: next free onset >= this
         bool afterExpired = false;       // an EXPIRED since the last piano onset
         int32_t chainK = 0;              // chord mode: [EXPIRED] then a WAIT was drawn; the next draw is that WAIT, this K
+        int32_t melHi = -1;              // v1.6 melodySplit: the highest melody pitch at chordOnCs (-1 none) ...
+        int32_t accHi = -1;              // ... and the last accompaniment item's bass there
     };
     struct Pending {
         int32_t refCs = 0;
@@ -851,6 +889,8 @@ private:
     /** A precomputed branch's notes committed at a fire: the τ schedulers count them, as a decoded fire's. */
     auto countCommittedForBias(int32_t onsetCs, int notes) -> void;
     DensePitchBias::PitchTauScheduler pitchScheduler;
+    DensePitchBias::MelodyPitchBias melodyBias; // cfg.melodyPitchTau
+    [[nodiscard]] auto melodyLine() const -> DensePitchBias::MelodyPitchBias::Line;
     DenseDurationBias::DurationTauScheduler durationScheduler;
     double sensitivitySum = 0.0;
     int sensitivityDraws = 0;
@@ -1042,4 +1082,8 @@ private:
     int32_t cancelFrom = INT32_MAX;
     std::vector<int32_t> emittedFuture;                 // onsets of generated notes not yet started (for cuts)
     Stats st;
+    bool absorbing = false;      // v1.6: the last call was absorb (the other model draws)
+    float onsetPickTopP = -1.0f; // v1.6: pickFrom's top-p for the current onset-step pick (< 0: cfg.topP)
+    /** An onset-step pick (onset / WAIT / K): cfg.onsetTopP if set. */
+    auto pickOnset(const std::vector<float> &logits, const std::vector<std::pair<int32_t, int32_t>> &ranges) -> int32_t;
 };

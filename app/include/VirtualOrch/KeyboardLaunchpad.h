@@ -19,18 +19,16 @@
  *   8                    TD AUTO                       (row 1, side)
  *   9 0 -                register LOW / MEDIUM / HIGH (row 6, cols 0-2)
  *   =                    register AUTO                 (row 6, side)
- *   Q W E                Str Ens Pizz Tremolo          (row 2)
- *   A S D F              Flute Oboe Clarinet Bassoon   (row 3)
- *   Z X C V              Horn Trumpet Trombone Tuba    (row 4)
- *   T                    Timpani                       (row 5)
+ *   Q W E                Str Ens Pizz Tremolo          (row 3, layout 6)
+ *   A S D                Woodwinds Brass Timpani       (row 4; a group pad: all its instruments)
+ *   F                    ALL: the side's instruments all on / all off (row 4, col 3)
  *                        Instrument keys press the side the pads control: yours (cols 0-3)
  *                        in Edit, the model's (cols 4-7) in Jam / Accompaniment.
  *   Return               flush your instruments to the model (row 2, side; Edit only)
  *   Backspace            reset the model's instruments (row 3, side; Edit only)
  *   Y U I                mode Jam / Accompaniment / Step-in (Edit) (row 0, cols 0-2)
- *   N M ,                simultaneous MONO (on / off) / HYBRID / AUTO (row 6, cols 4-6)
  *   F5 … F12             mood presets 1-8              (row 7, cols 0-7)
- *   P                    no preset: String Ensemble, TD and register AUTO (row 7, side)
+ *   P                    no preset: back to AUTO, every instrument on (row 7, side)
  *   F1 F2 F3 F4          top buttons: force restart, RT pause, OT pause, block input
  */
 namespace KeyboardLaunchpad {
@@ -68,7 +66,8 @@ inline auto bindings() -> const std::vector<Binding> & {
         b.push_back({'-', pad(LaunchpadGrid::kRegisterRow, 2)});
         b.push_back({'=', pad(LaunchpadGrid::kRegisterRow, kSide)});
         // Instrument rows (your side; resolve() moves them to the model's side in Jam).
-        const char *const familyKeys[LaunchpadGrid::kInstrumentRowCount] = {"QWE", "ASDF", "ZXCV", "T"};
+        // layout 6: row 3 = Q W E (String Ensemble, Pizzicato, Tremolo), row 4 = A S D (Woodwinds, Brass, Timpani), F = ALL
+        const char *const familyKeys[LaunchpadGrid::kInstrumentRowCount] = {"", "QWE", "ASDF", ""};
         for (int row = 0; row < LaunchpadGrid::kInstrumentRowCount; ++row)
             for (int col = 0; familyKeys[row][col] != 0; ++col)
                 b.push_back({familyKeys[row][col], pad(LaunchpadGrid::kInstrumentRowFirst + row,
@@ -78,9 +77,6 @@ inline auto bindings() -> const std::vector<Binding> & {
         const char modes[] = {'Y', 'U', 'I'};
         for (int i = 0; i < 3; ++i)
             b.push_back({modes[i], pad(LaunchpadGrid::kModeRow, i)});
-        b.push_back({'N', pad(LaunchpadGrid::kAccompRow, LaunchpadGrid::kMonoCol)}); // monophonic on / off
-        b.push_back({'M', pad(LaunchpadGrid::kAccompRow, LaunchpadGrid::kHybridCol)});
-        b.push_back({',', pad(LaunchpadGrid::kAccompRow, LaunchpadGrid::kSimultaneousAutoCol)});
         b.push_back({'P', pad(LaunchpadGrid::kPresetRow, kSide)}); // no preset
         const int presetKeys[] = {juce::KeyPress::F5Key,  juce::KeyPress::F6Key,  juce::KeyPress::F7Key,
                                   juce::KeyPress::F8Key,  juce::KeyPress::F9Key,  juce::KeyPress::F10Key,

@@ -133,7 +133,8 @@ auto InformativeWaitEngine::tokens() const -> std::vector<int32_t> {
                                        kVel0 + q8(it.velocity)});
                 break;
             case Kind::Orch:
-                out.insert(out.end(), {rel(it.onsetCs), kDur0 + it.durationCs, kOrch0 + it.pitch, kVel0 + it.velocity});
+                out.insert(out.end(), {rel(it.onsetCs), kDur0 + it.durationCs, (it.melody ? kMel0 : kOrch0) + it.pitch,
+                                       kVel0 + it.velocity});
                 break;
             case Kind::Wait:
             case Kind::Count:
@@ -399,9 +400,12 @@ auto InformativeWaitEngine::truncateTo(size_t index) -> void {
 }
 
 auto InformativeWaitEngine::reappend(std::vector<Item> tail) -> void {
-    std::stable_sort(tail.begin(), tail.end(), [](const Item &a, const Item &b) {
+    const bool split = cfg.melodySplit;
+    std::stable_sort(tail.begin(), tail.end(), [split](const Item &a, const Item &b) {
         if (a.onsetCs != b.onsetCs)
             return a.onsetCs < b.onsetCs;
+        if (split && a.kind == Kind::Orch && b.kind == Kind::Orch) // melody ascending, then accompaniment ascending
+            return a.melody != b.melody ? a.melody : a.pitch < b.pitch;
         return a.kind == Kind::Piano && b.kind != Kind::Piano;
     });
     for (const auto &it: tail) {
@@ -412,6 +416,7 @@ auto InformativeWaitEngine::reappend(std::vector<Item> tail) -> void {
             cur.exclHiCs = cfg.continuation ? it.onsetCs - 1 : it.onsetCs + kMergeCs;
             cur.chordOnCs = INT32_MIN;
             cur.chordCount = 0;
+            cur.melHi = cur.accHi = -1;
             cur.lastPianoCs = std::max(cur.lastPianoCs, it.onsetCs);
             cur.afterExpired = false;
         } else if (it.kind == Kind::Orch) {
@@ -419,6 +424,9 @@ auto InformativeWaitEngine::reappend(std::vector<Item> tail) -> void {
             const bool same = cur.chordOnCs == it.onsetCs;
             cur.chordCount = same ? cur.chordCount + 1 : 1;
             cur.lastOrchPitch = it.pitch;
+            if (! same)
+                cur.melHi = cur.accHi = -1;
+            (it.melody ? cur.melHi : cur.accHi) = std::max(it.melody ? cur.melHi : cur.accHi, it.pitch);
             cur.clockCs = std::max(cur.clockCs, it.onsetCs);
             cur.floorCs = std::max(cur.floorCs, it.onsetCs);
             cur.chordOnCs = it.onsetCs;
@@ -443,6 +451,8 @@ auto InformativeWaitEngine::cutFuture(int32_t pianoOnsetCs) -> void {
     // editKeepCs or more after the onset. Accompaniment: none.
     if (cfg.inputCut == Settings::InputCut::Accompaniment)
         return;
+    if (absorbing && cfg.keepSentWhileAbsorbing)
+        return; // the other model sent these notes and they play: they stay (closeGroup keeps the onset order)
     const int32_t from = cfg.inputCut == Settings::InputCut::Edit ? pianoOnsetCs + cfg.editKeepCs : pianoOnsetCs - gap();
     mirrored.erase(std::remove_if(mirrored.begin(), mirrored.end(), [&](const auto &n) { return n.onsetCs > nowCs && n.onsetCs >= from; }),
                    mirrored.end());
@@ -937,6 +947,31 @@ auto InformativeWaitEngine::drawBody(int32_t onsetCs, int32_t minPitch) -> std::
     if (l2 == nullptr)
         return std::nullopt;
     drewForcedChordNote = false;
+    if (cfg.melodySplit) {
+        // cont_sample.py: melody above the onset's last melody note (none after accompaniment), accompaniment
+        // above its last; min-p on the masked distribution, then the temperature
+        std::vector<std::pair<int32_t, int32_t>> ranges;
+        if (cur.accHi < 0 && std::max(lo, cur.melHi + 1) <= hi)
+            ranges.push_back({kMel0 + std::max(lo, cur.melHi + 1), kMel0 + hi + 1});
+        if (std::max(lo, cur.accHi + 1) <= hi)
+            ranges.push_back({kOrch0 + std::max(lo, cur.accHi + 1), kOrch0 + hi + 1});
+        if (ranges.empty())
+            return std::nullopt;
+        const int32_t note = pick(*l2, ranges, cfg.otherTemperature, cfg.minP);
+        if (note < 0)
+            return std::nullopt;
+        desired.push_back(note);
+        const auto *l3 = logitsFor(desired);
+        if (l3 == nullptr)
+            return std::nullopt;
+        const int32_t vel = pick(*l3, {{kVel0 + 8, kVel0 + 121}}, cfg.otherTemperature, cfg.minP, 8);
+        if (vel < 0)
+            return std::nullopt;
+        const bool mel = note >= kMel0;
+        OutNote o{onsetCs, dur - kDur0, note - (mel ? kMel0 : kOrch0), vel - kVel0, false};
+        o.melody = mel;
+        return o;
+    }
     if (minPitch > kPianoLow && cfg.minChordNoteShare > 0.0f
         && ForcedChordNote::share(*l2, {{kOrch0 + lo, kOrch0 + hi + 1}}, {{kOrch0, kOrch0 + 128}, {kPiano0, kPiano0 + 128}})
                < cfg.minChordNoteShare) {
@@ -1006,7 +1041,8 @@ auto InformativeWaitEngine::drawEvent() -> std::vector<OutNote> {
     std::vector<std::pair<int32_t, int32_t>> ranges{{loRel, hiRel + 1}};
     const bool chordOk = ! line && cur.chordOnCs != INT32_MIN && cur.chordOnCs >= nowCs - cfg.chordLateCs
                          && cur.chordOnCs >= cfg.minOnsetCs && cur.chordOnCs < lo
-                         && (! cfg.ascendingChords || cur.lastOrchPitch <= std::min(kPianoHigh, cfg.pitchHigh))
+                         && (cfg.melodySplit ? cur.accHi < std::min(kPianoHigh, cfg.pitchHigh)
+                             : (! cfg.ascendingChords || cur.lastOrchPitch <= std::min(kPianoHigh, cfg.pitchHigh)))
                          && cur.chordCount < std::min(cfg.maxChordNotes, kMaxChord);
     if (chordOk)
         ranges.push_back({rel(cur.chordOnCs), rel(cur.chordOnCs) + 1});
@@ -1139,7 +1175,9 @@ auto InformativeWaitEngine::drawEvent() -> std::vector<OutNote> {
     if (line)
         return noteAt(onset);
     const bool same = chordOk && onset == cur.chordOnCs;
-    auto note = drawBody(onset, same && cfg.ascendingChords ? cur.lastOrchPitch : kPianoLow);
+    if (cfg.melodySplit && ! same)
+        cur.melHi = cur.accHi = -1; // a new onset
+    auto note = drawBody(onset, same && cfg.ascendingChords && ! cfg.melodySplit ? cur.lastOrchPitch : kPianoLow);
     if (! note.has_value()) {
         if (drewForcedChordNote) {
             drawLog.clear();
@@ -1159,8 +1197,11 @@ auto InformativeWaitEngine::drawEvent() -> std::vector<OutNote> {
     it.durationCs = note->durationCs;
     it.pitch = note->pitch;
     it.velocity = note->velocity;
+    it.melody = note->melody;
     append(it);
     ++st.orchestraNotes;
+    if (cfg.melodySplit)
+        (note->melody ? cur.melHi : cur.accHi) = note->pitch;
     cur.chordCount = same ? cur.chordCount + 1 : 1;
     cur.lastOrchPitch = note->pitch;
     cur.clockCs = cur.floorCs = cur.chordOnCs = onset;
@@ -1473,6 +1514,7 @@ auto InformativeWaitEngine::applyMirrored() -> void {
         it.durationCs = q5(n.durationCs);
         it.pitch = std::clamp(n.pitch, kPianoLow, kPianoHigh);
         it.velocity = std::clamp(8 * ((n.velocity + 4) / 8), 8, 120);
+        it.melody = cfg.melodySplit && n.melody;
         add.push_back(it);
         first = std::min(first, n.onsetCs);
     }
@@ -1513,7 +1555,26 @@ auto InformativeWaitEngine::dropGeneratedFrom(int32_t cutCs) -> void {
         }
 }
 
+auto InformativeWaitEngine::shortenOrchestraNote(int32_t onsetCs, int32_t pitch, int32_t durationCs) -> bool {
+    const int32_t p = std::clamp(pitch, kPianoLow, kPianoHigh);
+    const int32_t d = std::max(5, q5(durationCs));
+    bool found = false;
+    for (auto &n: mirrored)
+        if (n.onsetCs == onsetCs && n.pitch == pitch && durationCs < n.durationCs) {
+            n.durationCs = std::max(1, durationCs);
+            found = true;
+        }
+    // an item in the middle of the context changes: the KV cache rolls back to it (CommittedScratchCache)
+    for (auto &it: items)
+        if (it.kind == Kind::Orch && it.onsetCs == onsetCs && it.pitch == p && d < it.durationCs) {
+            it.durationCs = d;
+            found = true;
+        }
+    return found;
+}
+
 auto InformativeWaitEngine::absorb(int32_t stepNowCs) -> void {
+    absorbing = true;
     nowCs = stepNowCs;
     if (! started)
         return;
@@ -1529,6 +1590,7 @@ auto InformativeWaitEngine::absorb(int32_t stepNowCs) -> void {
 // ---------------------------------------------------------------- main step
 
 auto InformativeWaitEngine::step(int32_t stepNowCs) -> std::vector<OutNote> {
+    absorbing = false;
     nowCs = stepNowCs;
     std::vector<OutNote> out;
     if (! started || backend == nullptr)

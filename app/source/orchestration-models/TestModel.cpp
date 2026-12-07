@@ -43,7 +43,7 @@ auto TestModel::tokensToInput(const std::vector<Token> &incomingTokens) const ->
         newTokens.push_back(durOffset + token.getRealDuration());
         newTokens.push_back(noteOffset + token.getPitch());
         newTokens.push_back(velocityOffset
-                            + (token.velocity > 0 ? token.velocity : defaultVelocity));
+                            + std::clamp((((token.velocity > 0 ? token.velocity : defaultVelocity) + 4) / 8) * 8, 0, 120)); // the 8 grid
     }
     return newTokens;
 }

@@ -80,6 +80,8 @@ WorkspacePage::WorkspacePage(AppSession &sessionIn) : session(sessionIn) {
                      UiConstants::workspaceAddMenuTdViewerItem);
         menu.addItem(UiConstants::workspaceAddMenuOnsetGapsItemId,
                      UiConstants::workspaceAddMenuOnsetGapsItem);
+        menu.addItem(UiConstants::workspaceAddMenuModelDelayItemId,
+                     UiConstants::workspaceAddMenuModelDelayItem);
         menu.addItem(UiConstants::workspaceAddMenuActiveModelItemId,
                      UiConstants::workspaceAddMenuActiveModelItem);
         menu.addItem(UiConstants::workspaceAddMenuUserSelectionItemId,
@@ -156,6 +158,8 @@ WorkspacePage::WorkspacePage(AppSession &sessionIn) : session(sessionIn) {
                                    canvas.addWidgetByType(UiConstants::workspaceWidgetTypeTdViewer);
                                else if (result == UiConstants::workspaceAddMenuOnsetGapsItemId)
                                    canvas.addWidgetByType(UiConstants::workspaceWidgetTypeOnsetGaps);
+                               else if (result == UiConstants::workspaceAddMenuModelDelayItemId)
+                                   canvas.addWidgetByType(UiConstants::workspaceWidgetTypeModelDelay);
                                else if (result == UiConstants::workspaceAddMenuActiveModelItemId)
                                    canvas.addWidgetByType(UiConstants::workspaceWidgetTypeActiveModel);
                                else if (result == UiConstants::workspaceAddMenuUserSelectionItemId)
@@ -194,7 +198,9 @@ WorkspacePage::WorkspacePage(AppSession &sessionIn) : session(sessionIn) {
     auto names = viewStore.listViewNames();
     juce::String initialName = getStartupViewName();
     if (initialName.isEmpty() || ! names.contains(initialName)) {
-        if (names.contains(UiConstants::workspacePerformanceViewName))
+        if (names.contains(UiConstants::workspaceStudyViewName))
+            initialName = UiConstants::workspaceStudyViewName;
+        else if (names.contains(UiConstants::workspacePerformanceViewName))
             initialName = UiConstants::workspacePerformanceViewName;
         else if (names.contains(UiConstants::workspaceDefaultViewName))
             initialName = UiConstants::workspaceDefaultViewName;
@@ -219,14 +225,13 @@ WorkspacePage::WorkspacePage(AppSession &sessionIn) : session(sessionIn) {
 auto WorkspacePage::getStartupViewName() const -> juce::String {
     const auto workspace = session.presetStore.settings.getChildWithName(
         UiConstants::workspaceSettingsWorkspaceChild);
-    // No view set with Set Default: the Performance view. Nov 24 2026 (was OrchestrationDebug).
+    // No view set with Set Default: the Study view (Joel, Dec 6 2026; was the Performance view, Nov 24 2026)
     if (! workspace.isValid())
-        return UiConstants::workspacePerformanceViewName;
+        return UiConstants::workspaceStudyViewName;
 
     const auto name =
         workspace.getProperty(UiConstants::workspaceSettingsDefaultViewProperty, {}).toString().trim();
-    return name.isNotEmpty() ? name
-                             : juce::String(UiConstants::workspacePerformanceViewName);
+    return name.isNotEmpty() ? name : juce::String(UiConstants::workspaceStudyViewName);
 }
 
 auto WorkspacePage::setCurrentViewAsDefault() -> void {

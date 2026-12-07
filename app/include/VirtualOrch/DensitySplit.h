@@ -414,6 +414,8 @@ public:
     static inline std::atomic<bool> cutOnPredicted{true};
 
     enum Lever { Tremolo = 0, Size = 1, Beta = 2, Length = 3, None = -1 }; // theta, alpha, beta, delta
+    /** A lever whose |d log2 CD / dx| is under this has no effect on CD (delta with no tremolo playing): it relaxes. */
+    static constexpr double kIdleGrad = 1e-3;
     [[nodiscard]] static auto leverName(int lever) -> const char * {
         return lever == Tremolo ? "theta" : lever == Size ? "alpha" : lever == Beta ? "beta" : lever == Length ? "delta" : "none";
     }
@@ -460,6 +462,9 @@ public:
         int cutCooldown = 0;          // updates before another cut may come (the counted CD lags the cut)
         int predOverUpdates = 0;      // updates in a row with the predicted CD over the band
         std::optional<int32_t> settleUntilCs; // no boost or cut before this music time (the last one's settle time)
+        std::optional<int32_t> pushUntilCs;   // a capped step's settle time: no lever moves on in its direction before it
+        std::array<int, 4> pushDir{{0, 0, 0, 0}}; // the capped step's direction per lever (+1 / -1 / 0)
+        bool pushHeld = false;                // a move was held back by it this update (logged)
         int active = None;            // the lever that moved most (for the viewer)
         std::string why = "off";
     };
@@ -574,11 +579,34 @@ public:
             if (! dropped)
                 break;
         }
+        // the capped step's settle time (Joel, Dec 6 2026): a step cut to kMaxStep is one the curves call weak (they
+        // ask for more than a full step), and pooled curves lag a lever that unlocks under min-p. On Solemn / Tender
+        // (16:21 log) alpha went +1 per update for 3-4 updates while the predicted CD stayed ~1.5, then N jumped to
+        // ~3.6 (CD 5-7 against 2) and alpha swung back to -3. So after a capped step no lever moves on in the same
+        // direction until settleCs of music has been drawn at it; a move back (an overshoot) is never held.
+        state.pushHeld = false;
+        const bool pushing = in.musicCs.has_value() && state.pushUntilCs.has_value() && *in.musicCs < *state.pushUntilCs;
+        if (! pushing)
+            state.pushDir = {0, 0, 0, 0};
+        for (int k = 0; k < 4; ++k) {
+            const auto K = static_cast<size_t>(k);
+            if (pushing && state.pushDir[K] != 0 && d[K] * state.pushDir[K] > 0.0) {
+                d[K] = 0.0;
+                state.pushHeld = true;
+            }
+        }
         // at most kMaxStep for any lever: the step scaled as a whole (its direction kept)
         double largest = 0.0;
         for (const double v: d)
             largest = std::max(largest, std::abs(v));
         const double scale = largest > kMaxStep ? kMaxStep / largest : 1.0;
+        if (scale < 1.0 && in.musicCs.has_value() && settleCs.load() > 0) {
+            state.pushUntilCs = *in.musicCs + settleCs.load();
+            for (int k = 0; k < 4; ++k) {
+                const auto K = static_cast<size_t>(k);
+                state.pushDir[K] = d[K] > 0.0 ? 1 : d[K] < 0.0 ? -1 : 0;
+            }
+        }
         double biggest = 0.0;
         double predicted = 0.0;
         for (int k = 0; k < 4; ++k) {
@@ -592,8 +620,18 @@ public:
                 state.active = k;
             }
         }
+        // delta back to rest when it moves CD no more (Joel, Dec 6 2026). delta tilts every duration but reaches CD only
+        // through tremolo (a longer tremolo note is more events); with no tremolo playing (none available, or a share
+        // whose curve is flat) its gradient is 0, the step above leaves it where it is, and every note stays long: the
+        // 14:21 log's Passionate, delta 2.3 while tremolo ramped, then 1.43 for the rest of the session after the
+        // tremolo was cut, every group and the melody at the longest duration. Halfway per update, as when CD is off.
+        if (std::abs(state.grad[Length]) < kIdleGrad && state.x[Length] != 0.0) {
+            const double before = state.x[Length];
+            state.x[Length] = std::abs(before * 0.5) < 1e-3 ? 0.0 : before * 0.5;
+            state.step[Length] = state.x[Length] - before;
+        }
         state.predictedChange = predicted;
-        state.why = state.active == None ? (std::abs(state.error) > 1e-9 ? "no lever moves CD" : "on target") : "";
+        state.why = state.active == None ? (state.pushHeld ? "settling" : std::abs(state.error) > 1e-9 ? "no lever moves CD" : "on target") : "";
 
         // the last-resort tremolo boost, on the counted CD
         const bool windowKnown = in.b.has_value() && in.n.has_value() && in.t.has_value() && state.windowCd > 0.0;
@@ -924,7 +962,12 @@ struct OdReading {
 /** The runaway guard's state, stepped at every new drawn onset. */
 class OdGuard {
 public:
-    static constexpr double kRunaway = 4.0;
+    /**
+     * Trips above kRunaway x the target, or under 1 / kStarved x. Dec 6 2026 (Joel): kRunaway 4 -> 2. With v1.6's
+     * model 1 on Solemn (OD 2) the kernel gamma sat at its floor with no effect (the kernel is flat at the model's
+     * 12 cs gaps) and OD stayed at 5-7 / s, under the old 8 / s trip, for the whole preset.
+     */
+    static constexpr double kRunaway = 2.0, kStarved = 4.0;
     static constexpr int32_t kHoldCs = 200;
     static constexpr int kGuardOnsets = 10;
     static constexpr double kLoGaps = 0.5, kHiGaps = 2.0;
@@ -936,7 +979,7 @@ public:
             side = 0;
             return false;
         }
-        const int now = ! od.has_value() || target <= 0.0 ? 0 : *od > kRunaway * target ? 1 : *od < target / kRunaway ? -1 : 0;
+        const int now = ! od.has_value() || target <= 0.0 ? 0 : *od > kRunaway * target ? 1 : *od < target / kStarved ? -1 : 0;
         if (now == 0) {
             side = 0;
             return false;

@@ -50,23 +50,28 @@ TEST(OutputPlayback, ExpiredNoteCanPlayForItsOriginalDuration) {
         .localInstrumentId = 6,
     };
 
+    // Off: the expired note (10-30) still sounds the floor, kMinNoteCs from when it goes out (40-50; hybrid v1.6)
     clock.startAtTime(40);
     orchestra.outputTokenQueue.push(note);
     playback.stepOnce();
     EXPECT_EQ(recording.noteOns, 1);
+    EXPECT_EQ(recording.noteOffs, 0);
+    clock.setTime(40 + OutputPlayback::kMinNoteCs);
+    playback.stepOnce();
     EXPECT_EQ(recording.noteOffs, 1);
 
+    // On: it plays its original 20 cs from now (50-70)
     playback.playLateNotes = true;
     orchestra.outputTokenQueue.push(note);
     playback.stepOnce();
     EXPECT_EQ(recording.noteOns, 2);
     EXPECT_EQ(recording.noteOffs, 1);
 
-    clock.setTime(59);
+    clock.setTime(69);
     playback.stepOnce();
     EXPECT_EQ(recording.noteOffs, 1);
 
-    clock.setTime(60);
+    clock.setTime(70);
     playback.stepOnce();
     EXPECT_EQ(recording.noteOffs, 2);
 }

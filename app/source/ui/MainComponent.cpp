@@ -1,3 +1,4 @@
+#include "VirtualOrch/AccompanimentMix.h"
 #include "VirtualOrch/reduction/ChordTemplates.h"
 #include "VirtualOrch/ui/MainComponent.h"
 #include "VirtualOrch/ui/UiConstants.h"
@@ -41,6 +42,10 @@ MainComponent::MainComponent(AppSession &sessionIn) : session(sessionIn) {
     session.presetStore.setLogitAdjustmentsProvider([this] { return session.logitAdjustmentsToVar(); });
     session.presetStore.setReductionTypeProvider([this]() -> juce::String {
         switch (reductionTypeList.getSelectedId()) {
+            case 15:
+                return "hybridV16";
+            case 14:
+                return "hybridV15";
             case 13:
                 return "hybridGroup";
             case 12:
@@ -528,6 +533,8 @@ MainComponent::MainComponent(AppSession &sessionIn) : session(sessionIn) {
     reductionTypeList.addItem("Hybrid v1.1 (model 1 silent / informative WAIT playing)", 10);
     reductionTypeList.addItem("Hybrid v1.2 (model 1 silent / chord-token model 2 playing)", 12);
     reductionTypeList.addItem("Hybrid v1.4 (group tokens: m1_v4 silent / m2_v4 playing)", 13);
+    reductionTypeList.addItem("Hybrid v1.5 (cont_r3 silent / R66 simultaneous playing)", 14);
+    reductionTypeList.addItem("Hybrid v1.6 (v1.4 tokens, v1.5 sampling + R66 rules, OD/CD)", 15);
     reductionTypeList.addItem("Hybrid v1.3 (event models: m1e silent / m2e playing)", 11);
     reductionTypeList.setSelectedId(10, juce::dontSendNotification); // Hybrid v1.1
     reductionTypeList.onChange = [this] {
@@ -552,6 +559,16 @@ MainComponent::MainComponent(AppSession &sessionIn) : session(sessionIn) {
         stop();
         updateModel(true);
     };
+
+    addAndMakeVisible(sweepButton);
+    sweepButton.setTooltip("Plays every output channel, its lowest to highest allowed pitch, to check each one sounds");
+    sweepButton.onClick = [this] {
+        if (sweep != nullptr)
+            stopSweep();
+        else
+            startSweep();
+    };
+    sweepTimer.fn = [this] { sweepStep(); };
 
     addAndMakeVisible(modelConfigurationButton);
     modelConfigurationButton.onClick = [this] {
@@ -1011,11 +1028,13 @@ MainComponent::MainComponent(AppSession &sessionIn) : session(sessionIn) {
     };
 
     // Load the startup preset after the controls exist. Its checkpoint is the first model needed.
+    // Default preset: version1.6 (Hybrid v1.6: cont_r5 model 1, samplingV2 R66 model 2, Dec 6 2026; before:
+    // version1.4_small).
     juce::MessageManager::callAsync([safe = juce::Component::SafePointer<MainComponent>(this)] {
         if (safe == nullptr)
             return;
         for (int i = 0; i < safe->presetList.getNumItems(); ++i) {
-            if (safe->presetList.getItemText(i) == "version1.4_small") {
+            if (safe->presetList.getItemText(i) == "version1.6") {
                 safe->presetList.setSelectedId(safe->presetList.getItemId(i), juce::sendNotificationSync);
                 break;
             }
@@ -1086,7 +1105,11 @@ void MainComponent::loadPresetFromName(const juce::String &presetName) {
     const juce::String reductionKey =
         preset.getProperty("reduction", checkpoint->isDense ? "v1" : "amt").toString().toLowerCase();
     int desiredReductionId = 1;
-    if (reductionKey == "hybridgroup")
+    if (reductionKey == "hybridv16")
+        desiredReductionId = 15;
+    else if (reductionKey == "hybridv15")
+        desiredReductionId = 14;
+    else if (reductionKey == "hybridgroup")
         desiredReductionId = 13;
     else if (reductionKey == "hybridchordtoken")
         desiredReductionId = 12;
@@ -1223,7 +1246,7 @@ void MainComponent::clearModel() {
 
 auto MainComponent::selectedReductionIsDense() const -> bool {
     const auto id = reductionTypeList.getSelectedId();
-    return id >= 2 && id <= 13; // 13 = Hybrid v1.4 (it was left out: its presets were "not found for selected type")
+    return id >= 2 && id <= 15; // 13 = Hybrid v1.4 (it was left out: its presets were "not found for selected type"), 14 = v1.5, 15 = v1.6
 }
 
 auto MainComponent::selectedCheckpointName() const -> juce::String {
@@ -1283,6 +1306,12 @@ auto MainComponent::selectPreferredCheckpointForCurrentReduction() -> bool {
             break;
         case 13: // Hybrid v1.4
             preferred = "hybrid_v14";
+            break;
+        case 14: // Hybrid v1.5
+            preferred = "hybrid_v15";
+            break;
+        case 15: // Hybrid v1.6
+            preferred = "hybrid_v16";
             break;
         case 11: // Hybrid v1.3
             preferred = "hybrid_v13";
@@ -1491,14 +1520,37 @@ void MainComponent::updateModel(const bool loadDefaultPreset) {
                     return;
                 }
                 SessionLog::add("HYBRID12", "loaded " + modelName);
-            } else if (reductionId == 13) {
-                session.setMusicModelArch(MusicModelArch::DenseHybridGroup);
+            } else if (reductionId == 13 || reductionId == 15) {
+                // Hybrid v1.4, and v1.6 (the same token syntax; v1.6 fixes its sampling in code, so its JSON's sampling
+                // keys are read but not used: HybridGroupReductionTransformer::applyV16)
+                session.setMusicModelArch(reductionId == 15 ? MusicModelArch::DenseHybridV16 : MusicModelArch::DenseHybridGroup);
                 // "onnx" = model 2 (piano playing), "silentOnnx" = model 1 (piano silent)
                 juce::String silentStem = parsedJson.getProperty("silentOnnx", {}).toString().trim();
                 if (silentStem.endsWithIgnoreCase(".onnx"))
                     silentStem = silentStem.dropLastCharacters(5);
                 const auto silentFile = silentStem.isNotEmpty() ? modelsDir().getChildFile(silentStem + ".onnx") : juce::File();
-                auto &hy = session.reductionTransformerHybridGroup;
+                auto &hy = reductionId == 15 ? session.reductionTransformerHybridV16 : session.reductionTransformerHybridGroup;
+                if (reductionId == 15) { // v1.6: which continuation model (cont_r4: melody; cont_r5: melody + TOP)
+                    hy.setModel1Tokens(static_cast<bool>(parsedJson.getProperty("model1Melody", false)),
+                                       static_cast<bool>(parsedJson.getProperty("model1Top", false)));
+                    // model 2's pedal notes: off by default (melody and chords only, Dec 6 2026)
+                    hy.setModel2Pedal(static_cast<bool>(parsedJson.getProperty("model2Pedal", false)));
+                    // R105's new-phrase and R106's continuation thresholds (samplingV2 0.5; 0.3 since Dec 6 2026); live:
+                    // the Reduction Temperature widget's "New phrase"
+                    hy.setModel2MelPhrase(static_cast<float>(static_cast<double>(parsedJson.getProperty("model2MelPhrase", 0.3))));
+                    // Accompaniment mode's balance at the outputs (Dec 7 2026): the orchestra quieter, the piano louder
+                    AccompanimentMix::orchestraGain.store(static_cast<float>(static_cast<double>(parsedJson.getProperty("accompanimentOrchestraGain", 0.7))));
+                    AccompanimentMix::pianoGain.store(static_cast<float>(static_cast<double>(parsedJson.getProperty("accompanimentPianoGain", 1.25))));
+                    // the first melody after each switch into simultaneous mode: a lower threshold (Dec 7 2026)
+                    hy.setModel2FirstMelPhrase(static_cast<float>(static_cast<double>(parsedJson.getProperty("model2FirstMelPhrase", 0.1))));
+                    hy.setMelodyPitchTau(static_cast<float>(static_cast<double>(parsedJson.getProperty("melodyPitchTau", 0.05))));
+                    hy.setModel2MelCont(static_cast<float>(static_cast<double>(parsedJson.getProperty("model2MelCont", 0.5))));
+                    // model 2's mix relative to the piano's median velocity p: p + (v - p) x k (live: the Reduction
+                    // Temperature widget)
+                    hy.setModel2ChordRel(static_cast<float>(static_cast<double>(parsedJson.getProperty("model2ChordRel", 1.5))));
+                    hy.setModel2MelodyRel(static_cast<float>(static_cast<double>(parsedJson.getProperty("model2MelodyRel", 1.5))));
+                    hy.setModel2MelodyCap(static_cast<int>(parsedJson.getProperty("model2MelodyCap", 120)));
+                }
                 hy.setWaitMode(static_cast<GroupTokenEngine::Mode>(InformativeWaitReductionTransformer::modeFromName(
                     parsedJson.getProperty("iwMode", "unconstrained").toString())));
                 hy.setPrecompute(static_cast<bool>(parsedJson.getProperty("precompute", true)));
@@ -1545,6 +1597,8 @@ void MainComponent::updateModel(const bool loadDefaultPreset) {
                 // bank instead of the OT. JSON "chordTemplates": a path (as voicingBank), else chord_templates_v1.json.gz
                 // in virtual_orch_models, else the repo's tools/chord_templates; "chordTemplateParams" tunes it.
                 {
+                    // a templated chord note that continues a vocsep voice plays the voice's instruments (Dec 6 2026)
+                    session.orchestrationTransformer.templateVoices.store(static_cast<bool>(parsedJson.getProperty("templateVoices", true)));
                     const juce::String ctPath = parsedJson.getProperty("chordTemplates", "chord_templates_v1.json.gz").toString().trim();
                     juce::File ct = juce::File::isAbsolutePath(ctPath) ? juce::File(ctPath) : modelsDir().getChildFile(ctPath);
                     if (! ct.existsAsFile())
@@ -1568,13 +1622,33 @@ void MainComponent::updateModel(const bool loadDefaultPreset) {
                     || ! hy.init(silentFile.getFullPathName().toRawUTF8(), modelPathStr.toRawUTF8())) {
                     juce::AlertWindow::showMessageBoxAsync(
                         juce::AlertWindow::WarningIcon, "Error",
-                        "Failed to load '" + modelName + "' for Hybrid v1.4: it needs m1_v4's export ('" + silentStem
+                        "Failed to load '" + modelName + "' for " + juce::String(hy.label()) + ": it needs m1_v4's export ('" + silentStem
                             + "', vocab 12096) and m2_v4's export (vocab 12239) in virtual_orch_models. "
                             + juce::String(hy.lastInitError));
                     checkpointList.setSelectedId(0, juce::dontSendNotification);
                     return;
                 }
-                SessionLog::add("HYBRID14", "loaded " + modelName);
+                SessionLog::add(reductionId == 15 ? "HYBRID16" : "HYBRID14", "loaded " + modelName);
+            } else if (reductionId == 14) {
+                // Hybrid v1.5: "onnx" = model 2 (R66, piano playing), "silentOnnx" = model 1 (cont_r3, piano silent).
+                // No sampling settings: both models' rules are fixed in code (HYBRID_V15.md).
+                session.setMusicModelArch(MusicModelArch::DenseHybridV15);
+                juce::String silentStem = parsedJson.getProperty("silentOnnx", {}).toString().trim();
+                if (silentStem.endsWithIgnoreCase(".onnx"))
+                    silentStem = silentStem.dropLastCharacters(5);
+                const auto silentFile = silentStem.isNotEmpty() ? modelsDir().getChildFile(silentStem + ".onnx") : juce::File();
+                auto &hy = session.reductionTransformerHybridV15;
+                if (! silentFile.existsAsFile()
+                    || ! hy.init(silentFile.getFullPathName().toRawUTF8(), modelPathStr.toRawUTF8())) {
+                    juce::AlertWindow::showMessageBoxAsync(
+                        juce::AlertWindow::WarningIcon, "Error",
+                        "Failed to load '" + modelName + "' for Hybrid v1.5: it needs model 1's export ('" + silentStem
+                            + "', cont_r3, vocab 11768) and model 2's export (R66, vocab 55793) in virtual_orch_models. "
+                            + juce::String(hy.lastInitError));
+                    checkpointList.setSelectedId(0, juce::dontSendNotification);
+                    return;
+                }
+                SessionLog::add("HYBRID15", "loaded " + modelName);
             } else if (reductionId == 10) {
                 session.setMusicModelArch(MusicModelArch::DenseHybridInformativeWait);
                 // "onnx" = model 2 (piano playing), "silentOnnx" = model 1 (piano silent)
@@ -1797,6 +1871,7 @@ void MainComponent::setUpScriptedInputControls() {
     scriptStatusTimer.fn = [this] {
         if (session.isScriptedInputSelected())
             refreshScriptedInputStatus();
+        session.tick(); // preset expiry (20 s) and the silence restart (10 s), Dec 5 2026
     };
     scriptStatusTimer.startTimerHz(10);
     refreshScriptedInputControls();
@@ -1984,7 +2059,10 @@ void MainComponent::resized() {
     logitTd.setBounds(field(&logitTdLabel).removeFromLeft(22));
 
     section(outputSection);
-    outputList.setBounds(field(&outputListLabel));
+    auto outputRow = field(&outputListLabel);
+    sweepButton.setBounds(outputRow.removeFromRight(juce::jmin(240, outputRow.getWidth() / 2)));
+    outputRow.removeFromRight(gap);
+    outputList.setBounds(outputRow);
 
     const auto oscRow = [&field, gap](juce::Label &label, auto &ip, juce::Label &separator,
                                      auto &port, auto &button) {
@@ -2016,6 +2094,54 @@ void MainComponent::resized() {
     openTransport.setBounds(tools.removeFromLeft(tools.getWidth() / 3).withTrimmedRight(gap / 2));
     openMetrics.setBounds(tools.removeFromLeft(tools.getWidth() / 2).reduced(gap / 2, 0));
     saveLastGenButton.setBounds(tools.withTrimmedLeft(gap / 2));
+}
+
+// The sound check: one note per tick, each channel from its lowest to its highest allowed pitch, a rest between
+// channels. It plays through whatever output is selected (also while a run plays; its notes then mix in).
+void MainComponent::startSweep() {
+    if (session.outputProcessor == nullptr) {
+        sweepButton.setButtonText("No output selected");
+        return;
+    }
+    sweep = std::make_unique<ChannelSweep::Runner>();
+    SessionLog::add("SWEEP", "channel sweep started");
+    sweepTimer.startTimer(70); // ~55 s for all 16 channels
+    sweepStep();
+}
+
+void MainComponent::stopSweep() {
+    sweepTimer.stopTimer();
+    if (sweep != nullptr && session.outputProcessor != nullptr) {
+        const auto s = sweep->release();
+        if (s.off)
+            session.outputProcessor->send(NoteOffEvent{.instrument = s.offLocalId, .note = s.offPitch});
+    }
+    sweep.reset();
+    sweepButton.setButtonText("Sweep channels");
+}
+
+void MainComponent::sweepStep() {
+    if (sweep == nullptr)
+        return;
+    auto *out = session.outputProcessor.get();
+    if (out == nullptr) { // the output was changed: its notes were cleared with it
+        sweep.reset();
+        sweepTimer.stopTimer();
+        sweepButton.setButtonText("Sweep channels");
+        return;
+    }
+    const auto s = sweep->next();
+    if (s.off)
+        out->send(NoteOffEvent{.instrument = s.offLocalId, .note = s.offPitch});
+    if (s.on) {
+        out->send(NoteOnEvent{.instrument = s.channel.localId, .note = s.pitch, .velocity = 90.0f / 127.0f});
+        sweepButton.setButtonText("Stop sweep (ch " + juce::String(s.channel.channel) + " " + s.channel.name + " "
+                                  + juce::MidiMessage::getMidiNoteName(s.pitch, true, true, 4) + ")");
+    }
+    if (sweep->done() && ! s.on) {
+        SessionLog::add("SWEEP", "channel sweep finished");
+        stopSweep();
+    }
 }
 
 void MainComponent::updateOutputProcessor() {

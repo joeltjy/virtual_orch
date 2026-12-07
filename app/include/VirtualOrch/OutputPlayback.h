@@ -105,6 +105,19 @@ public:
      * e.g. to BBC SO's Tightness. Set by AppSession::bindActiveMusicBackend (setSimultaneousModelActive).
      */
     static constexpr int32_t kModelSwitchCc = 17;
+    /**
+     * The shortest an orchestra note sounds (Joel, Dec 6 2026: 100 ms), counted from its note-on (a late one too). Its
+     * note-off waits until then (also after a duration update: the OT's clash release, model 2's cuts), unless a note a
+     * semitone / major 7th from it starts once it is past its own end; a note starting on a channel and pitch already
+     * sounding either ends the old one (it had this long) or, when the old one started under this long ago, is merged
+     * into it, so a note-off never cuts a fresh note. The models' contexts have the same floor (kContextMinCs).
+     */
+    static constexpr int32_t kMinNoteCs = 10;
+    /** A hybrid's simultaneous model (model 2) is drawing now; false for a model without one. */
+    [[nodiscard]] auto isSimultaneousModelActive() -> bool {
+        const juce::SpinLock::ScopedLockType lock(modelSwitchLock);
+        return simultaneousModelActive != nullptr && simultaneousModelActive();
+    }
     auto setSimultaneousModelActive(std::function<bool()> provider) -> void {
         const juce::SpinLock::ScopedLockType lock(modelSwitchLock);
         simultaneousModelActive = std::move(provider);

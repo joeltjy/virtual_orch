@@ -37,6 +37,21 @@ auto mapAppInstruments(LaunchpadGrid &grid) -> void {
     }
 }
 
+/** Layout 6 (as AppSession maps it): row 3 Str Ens / Pizz / Tremolo; row 4 Woodwinds / Brass / Timpani groups. */
+constexpr int kRow3 = LaunchpadGrid::kInstrumentRowFirst + 1;
+constexpr int kRow4 = LaunchpadGrid::kInstrumentRowFirst + 2;
+const std::vector<int32_t> kAppInstruments{4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16};
+auto mapLayout6(LaunchpadGrid &grid) -> void {
+    struct Pad { int row, col; std::vector<int32_t> ids; };
+    const Pad pads[] = {{kRow3, 0, {6}},           {kRow3, 1, {5}},              {kRow3, 2, {4}},
+                        {kRow4, 0, {7, 8, 9, 10}}, {kRow4, 1, {12, 11, 13, 14}}, {kRow4, 2, {16}}};
+    for (const auto &pad: pads)
+        for (const int col: {user(pad.col), model(pad.col)}) {
+            grid.padInstruments[static_cast<size_t>(pad.row)][static_cast<size_t>(col)] = pad.ids.front();
+            grid.padMembers[static_cast<size_t>(pad.row)][static_cast<size_t>(col)] = pad.ids;
+        }
+}
+
 auto drain(CircularFifo<InstrumentUpdate> &updates) -> std::vector<InstrumentUpdate> {
     std::vector<InstrumentUpdate> out;
     InstrumentUpdate u{};
@@ -499,11 +514,11 @@ TEST(LaunchpadGrid, PolyphonyPadsAreTheRightHalfOfRow6) {
     EXPECT_TRUE(LaunchpadGrid::registerForPad(LaunchpadGrid::kRegisterRow, 2).has_value());
 }
 
-TEST(LaunchpadGrid, NoPresetLeavesStringEnsembleWithTdAndRegisterAuto) {
+TEST(LaunchpadGrid, NoPresetTurnsTheSideAllOnWithTdAndRegisterAuto) {
     LaunchpadGrid grid;
     std::map<int, uint8_t> leds;
     grid.set_led = [&](int note, uint8_t colour) { leds[note] = colour; };
-    mapAppInstruments(grid);
+    mapLayout6(grid);
     std::vector<int> applied;
     grid.preset_callback = [&](int idx) { applied.push_back(idx); };
     grid.setSelectedMode(OrchestrationMode::Jam);
@@ -517,13 +532,9 @@ TEST(LaunchpadGrid, NoPresetLeavesStringEnsembleWithTdAndRegisterAuto) {
 
     ASSERT_EQ(applied.size(), 2u);
     EXPECT_EQ(applied[1], -1);
-    for (int row = kStrings; row <= kPerc; ++row)
-        for (int c = 0; c < LaunchpadGrid::kColsPerSide; ++c) {
-            const auto &id = grid.padInstruments[static_cast<size_t>(row)][static_cast<size_t>(model(c))];
-            if (id.has_value())
-                EXPECT_EQ(grid.getGridState(row, model(c)), *id == LaunchpadGrid::kNoPresetInstrument)
-                    << "model pad " << row << "," << c;
-        }
+    for (const int32_t id: kAppInstruments)
+        EXPECT_TRUE(grid.isInstrumentOn(InstrumentUpdateTarget::Model, id)) << id; // no restrictions: all on
+    EXPECT_EQ(ledFor(leds, kRow4, model(LaunchpadGrid::kAllColInSide)), LaunchpadLighting::kWhite); // ALL lit: all on
     EXPECT_TRUE(TemporalDensity::isAuto());
     EXPECT_TRUE(RegisterRange::isAuto());
     EXPECT_EQ(RegisterRange::highPitch(), RegisterRange::kRtHigh);
@@ -535,53 +546,126 @@ TEST(LaunchpadGrid, NoPresetLeavesStringEnsembleWithTdAndRegisterAuto) {
     EXPECT_EQ(ledFor(leds, LaunchpadGrid::kPresetRow, LaunchpadGrid::kSideCol), LaunchpadLighting::kWhite);
 }
 
-TEST(LaunchpadGrid, SimultaneousModesMonoHybridAutoAreOneChoice) {
-    const bool hybridBefore = UserSettings::simultaneousHybrid();
+TEST(LaunchpadGrid, APresetExpiresAfter20sUnlessAnotherIsPressed) {
+    LaunchpadGrid grid;
+    mapLayout6(grid);
+    std::vector<int> applied;
+    grid.preset_callback = [&](int idx) { applied.push_back(idx); };
+    grid.setSelectedMode(OrchestrationMode::Jam);
+    grid.handleInput(LaunchpadGrid::kPresetRow, 6, true, 1000);
+    ASSERT_EQ(grid.getActivePreset(), 6);
+    EXPECT_FALSE(grid.tickPresetExpiry(1000 + LaunchpadGrid::kPresetExpiryMs - 1));
+    grid.handleInput(LaunchpadGrid::kPresetRow, 2, true, 15000); // another preset restarts the 20 s
+    EXPECT_FALSE(grid.tickPresetExpiry(1000 + LaunchpadGrid::kPresetExpiryMs + 10));
+    EXPECT_EQ(grid.getActivePreset(), 2);
+    EXPECT_TRUE(grid.tickPresetExpiry(15000 + LaunchpadGrid::kPresetExpiryMs));
+    EXPECT_EQ(grid.getActivePreset(), -1);
+    EXPECT_EQ(applied.back(), -1);
+    EXPECT_TRUE(TemporalDensity::isAuto());
+    EXPECT_TRUE(RegisterRange::isAuto());
+    for (const int32_t id: kAppInstruments)
+        EXPECT_TRUE(grid.isInstrumentOn(InstrumentUpdateTarget::Model, id)) << id;
+    EXPECT_FALSE(grid.tickPresetExpiry(100000)); // nothing left to expire
+}
+
+TEST(LaunchpadGrid, GroupPadsToggleTheirWholeGroupAndLightWhileAnyIsOn) {
+    LaunchpadGrid grid;
+    CircularFifo<InstrumentUpdate> updates;
+    grid.instrumentUpdates = &updates;
+    mapLayout6(grid);
+    grid.setSelectedMode(OrchestrationMode::Jam);
+    const int woodwinds = model(0);
+    grid.handleInput(kRow4, woodwinds, true, 1000); // all off: all four on
+    for (const int32_t id: {7, 8, 9, 10})
+        EXPECT_TRUE(grid.isInstrumentOn(InstrumentUpdateTarget::Model, id)) << id;
+    EXPECT_EQ(drain(updates).size(), 4u);
+    EXPECT_TRUE(grid.getGridState(kRow4, woodwinds));
+
+    grid.setInstrumentOn(InstrumentUpdateTarget::Model, 8, false); // e.g. a preset: some on, the pad still lit
+    EXPECT_TRUE(grid.getGridState(kRow4, woodwinds));
+    grid.handleInput(kRow4, woodwinds, true, 2000); // not all on: all on
+    EXPECT_TRUE(grid.isInstrumentOn(InstrumentUpdateTarget::Model, 8));
+    grid.handleInput(kRow4, woodwinds, true, 3000); // all on: all off
+    for (const int32_t id: {7, 8, 9, 10})
+        EXPECT_FALSE(grid.isInstrumentOn(InstrumentUpdateTarget::Model, id)) << id;
+    EXPECT_FALSE(grid.getGridState(kRow4, woodwinds));
+    EXPECT_FALSE(grid.isInstrumentOn(InstrumentUpdateTarget::Model, 12)); // brass untouched
+}
+
+TEST(LaunchpadGrid, AllPadAfterTimpaniTurnsItsSideAllOnThenAllOff) {
     LaunchpadGrid grid;
     std::map<int, uint8_t> leds;
     grid.set_led = [&](int note, uint8_t colour) { leds[note] = colour; };
+    mapLayout6(grid);
+    std::vector<PerformanceActivity::LaunchpadAction> actions;
+    grid.action_callback = [&](const PerformanceActivity::LaunchpadAction &a) { actions.push_back(a); };
+    grid.setSelectedMode(OrchestrationMode::Jam);
+    const int all = LaunchpadGrid::kAllColInSide;
+    ASSERT_EQ(LaunchpadGrid::kAllRow, kRow4);
+    ASSERT_EQ(LaunchpadGrid::allPadSide(kRow4, user(all)), InstrumentUpdateTarget::User);
+    ASSERT_EQ(LaunchpadGrid::allPadSide(kRow4, model(all)), InstrumentUpdateTarget::Model);
+    ASSERT_FALSE(grid.isInstrumentPad(kRow4, model(all)));
+    const auto modelOn = [&] {
+        int n = 0;
+        for (const int32_t id: kAppInstruments)
+            n += grid.isInstrumentOn(InstrumentUpdateTarget::Model, id);
+        return n;
+    };
+    grid.handleInput(kRow3, model(1), true, 1000); // one instrument on: not all
+    ASSERT_EQ(modelOn(), 1);
+    EXPECT_EQ(ledFor(leds, kRow4, model(all)), LaunchpadLighting::dimmed(LaunchpadLighting::kWhite, 1));
+
+    grid.handleInput(kRow4, model(all), true, 2000); // not all on: all on
+    EXPECT_EQ(modelOn(), 12);
+    EXPECT_EQ(ledFor(leds, kRow4, model(all)), LaunchpadLighting::kWhite);
+    ASSERT_FALSE(actions.empty());
+    EXPECT_EQ(actions.back().kind, PerformanceActivity::LaunchpadAction::Kind::AllInstruments);
+    EXPECT_TRUE(actions.back().on);
+    EXPECT_TRUE(actions.back().model);
+
+    grid.handleInput(kRow4, model(all), true, 3000); // all on: all off
+    EXPECT_EQ(modelOn(), 0);
+    EXPECT_FALSE(actions.back().on);
+
+    // Jam: your side's ALL does nothing; Step-in: it switches your side
+    grid.handleInput(kRow4, user(all), true, 4000);
+    EXPECT_FALSE(grid.getGridState(kRow3, user(0)));
+    grid.setSelectedMode(OrchestrationMode::Edit);
+    grid.handleInput(kRow4, user(all), true, 5000);
+    EXPECT_TRUE(grid.getGridState(kRow3, user(0)));
+    EXPECT_TRUE(grid.getGridState(kRow4, user(2)));
+    EXPECT_EQ(modelOn(), 0);
+
+    // a hand toggle that breaks "all on" relights the pad
+    grid.handleInput(kRow4, user(1), true, 6000);
+    EXPECT_EQ(ledFor(leds, kRow4, user(all)), LaunchpadLighting::dimmed(LaunchpadLighting::kWhite, 1));
+}
+
+TEST(LaunchpadGrid, SimultaneousHasOneModeAndNoPads) {
+    LaunchpadGrid grid;
     int capChanges = 0;
     grid.accompaniment_callback = [&] { ++capChanges; };
-    using Mode = LaunchpadGrid::SimultaneousMode;
-    const auto lit = [&](int col) { return ledFor(leds, LaunchpadGrid::kAccompRow, col) != LaunchpadLighting::kOff; };
-    constexpr int mono = LaunchpadGrid::kMonoCol, hybrid = LaunchpadGrid::kHybridCol,
-                  autoCol = LaunchpadGrid::kSimultaneousAutoCol;
-    EXPECT_EQ(hybrid, mono + 1);
-    EXPECT_EQ(autoCol, mono + 2);
-
-    grid.handleInput(LaunchpadGrid::kAccompRow, autoCol, true, 1000);
-    EXPECT_EQ(grid.getSimultaneousMode(), Mode::Auto);
-    EXPECT_FALSE(UserSettings::simultaneousHybrid());
+    EXPECT_EQ(LaunchpadGrid::kPolyphonyPadCount, 0);
+    for (int c = 0; c < LaunchpadGrid::kCols; ++c) {
+        EXPECT_FALSE(LaunchpadGrid::simultaneousModeForPad(LaunchpadGrid::kAccompRow, c).has_value()) << c;
+        if (c != LaunchpadGrid::kSideCol && ! LaunchpadGrid::registerForPad(LaunchpadGrid::kAccompRow, c))
+            grid.handleInput(LaunchpadGrid::kAccompRow, c, true, 1000 + 1000 * static_cast<uint32_t>(c));
+    }
     EXPECT_EQ(grid.effectivePolyphonyCap(), 0);
-    EXPECT_TRUE(lit(autoCol));
-    EXPECT_FALSE(lit(mono));
-    EXPECT_FALSE(lit(hybrid));
+    EXPECT_EQ(capChanges, 0);
+}
 
-    grid.handleInput(LaunchpadGrid::kAccompRow, hybrid, true, 2000);
-    EXPECT_EQ(grid.getSimultaneousMode(), Mode::Hybrid);
-    EXPECT_TRUE(UserSettings::simultaneousHybrid());
-    EXPECT_EQ(grid.effectivePolyphonyCap(), 0);
-    EXPECT_TRUE(lit(hybrid));
-    EXPECT_FALSE(lit(autoCol));
-
-    // MONO: cap 1, lit alone; it wins over the hybrid flag, which is kept for when MONO is cleared
-    grid.handleInput(LaunchpadGrid::kAccompRow, mono, true, 3000);
-    EXPECT_EQ(grid.getSimultaneousMode(), Mode::Mono);
-    EXPECT_EQ(grid.effectivePolyphonyCap(), 1);
-    EXPECT_TRUE(lit(mono));
-    EXPECT_FALSE(lit(hybrid));
-    // pressing MONO again clears the cap, as before: back to HYBRID
-    grid.handleInput(LaunchpadGrid::kAccompRow, mono, true, 4000);
-    EXPECT_EQ(grid.getSimultaneousMode(), Mode::Hybrid);
-    EXPECT_TRUE(lit(hybrid));
-    // MONO, then AUTO: the cap off
-    grid.handleInput(LaunchpadGrid::kAccompRow, mono, true, 5000);
-    grid.handleInput(LaunchpadGrid::kAccompRow, autoCol, true, 6000);
-    EXPECT_EQ(grid.getSimultaneousMode(), Mode::Auto);
-    EXPECT_EQ(grid.effectivePolyphonyCap(), 0);
-    EXPECT_EQ(capChanges, 6);
-
-    UserSettings::setSimultaneousHybrid(hybridBefore);
+TEST(SilenceRestart, FiresOnceAfter10sOfSilenceAndRearmsOnSound) {
+    PerformanceActivity::SilenceRestart s;
+    EXPECT_FALSE(s.tick(20000, 20000, true)); // never armed: silence at start is not a restart
+    EXPECT_FALSE(s.tick(0, 20000, true));     // the piano sounds: armed
+    EXPECT_FALSE(s.tick(10000, 10000, true)); // not yet more than 10 s
+    EXPECT_FALSE(s.tick(10001, 9000, true));  // the orchestra was sounding
+    EXPECT_TRUE(s.tick(10001, 10001, true));
+    EXPECT_FALSE(s.tick(30000, 30000, true)); // once
+    EXPECT_FALSE(s.tick(30000, 0, true));     // the orchestra sounds: armed again
+    EXPECT_FALSE(s.tick(11000, 11000, false)); // not while stopped
+    EXPECT_TRUE(s.tick(11000, 11000, true));
 }
 
 TEST(MoodPresets, InstrumentsAreMappedAndValuesValid) {
@@ -663,8 +747,8 @@ TEST(LaunchpadGrid, Layout1PadsMapToTheirLayout2Meaning) {
     EXPECT_EQ(LaunchpadGrid::layout1Pad(3, 4), P({kPerc, user(0)}));     // your Timpani
     EXPECT_EQ(LaunchpadGrid::layout1Pad(4, 0), P({kStrings, model(0)})); // model Str Ens
     EXPECT_EQ(LaunchpadGrid::layout1Pad(5, 4), P({kPerc, model(0)}));    // model Timpani
-    // old row 7 polyphony 1 -> row 6 col 4 (monophonic); caps 2-4 no longer exist; old empty pads do nothing
-    EXPECT_EQ(LaunchpadGrid::layout1Pad(7, 0), P({LaunchpadGrid::kAccompRow, LaunchpadGrid::kPolyphonyColFirst}));
+    // old row 7 polyphony pads no longer exist; old empty pads do nothing
+    EXPECT_EQ(LaunchpadGrid::layout1Pad(7, 0), std::nullopt); // no simultaneous mode pads since layout 6
     EXPECT_EQ(LaunchpadGrid::layout1Pad(7, 2), std::nullopt);
     EXPECT_EQ(LaunchpadGrid::layout1Pad(7, 5), std::nullopt);
     EXPECT_EQ(LaunchpadGrid::layout1Pad(2, 3), std::nullopt);
@@ -695,6 +779,25 @@ TEST(LaunchpadGrid, Layout1ReplayActsLikeTheOldGrid) {
 
     grid.handleInput(7, 5, true, 3000); // an empty old pad is not a preset now
     EXPECT_EQ(grid.getActivePreset(), -1);
+}
+
+TEST(LaunchpadGrid, ReplayBeforeLayout6TogglesTheOldPadsInstrument) {
+    LaunchpadGrid grid;
+    mapLayout6(grid);
+    grid.legacyInstrumentPads = true;
+    grid.setSelectedMode(OrchestrationMode::Jam);
+    grid.handleInput(3, model(1), true, 1000); // old model Oboe (today: model Pizz)
+    EXPECT_TRUE(grid.isInstrumentOn(InstrumentUpdateTarget::Model, 8));
+    EXPECT_FALSE(grid.isInstrumentOn(InstrumentUpdateTarget::Model, 7)) << "one instrument, not the group";
+    EXPECT_FALSE(grid.isInstrumentOn(InstrumentUpdateTarget::Model, 5));
+    grid.handleInput(4, model(3), true, 2000); // old model Tuba (today: ALL)
+    EXPECT_TRUE(grid.isInstrumentOn(InstrumentUpdateTarget::Model, 14));
+    EXPECT_FALSE(grid.isInstrumentOn(InstrumentUpdateTarget::Model, 12));
+    grid.handleInput(5, model(3), true, 3000); // layout 5's ALL
+    for (const int32_t id: kAppInstruments)
+        EXPECT_TRUE(grid.isInstrumentOn(InstrumentUpdateTarget::Model, id)) << id;
+    grid.handleInput(2, user(0), true, 4000); // Jam: your side does nothing
+    EXPECT_FALSE(grid.isInstrumentOn(InstrumentUpdateTarget::User, 6));
 }
 
 } // namespace virtual_orch_test

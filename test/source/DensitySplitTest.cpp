@@ -131,7 +131,7 @@ TEST(DensitySplit, odV2MeasuresTheLastTenOnsetsInThreeSecondsAndNeedsFive) {
     EXPECT_NEAR(last10->od, 10.0, 1e-9) << "the 10 newest, 0.1 s apart";
 }
 
-TEST(DensitySplit, odGuardTripsAfterTwoSecondsBeyondFourTimesAndLastsTenOnsets) {
+TEST(DensitySplit, odGuardTripsAfterTwoSecondsBeyondTwiceAndLastsTenOnsets) {
     DensitySplit::OdGuard g;
     const double target = 1.0;
     int32_t t = 0;
@@ -148,7 +148,7 @@ TEST(DensitySplit, odGuardTripsAfterTwoSecondsBeyondFourTimesAndLastsTenOnsets) 
     DensitySplit::OdGuard h;
     for (t = 0; t < 150; t += 10)
         h.onOnset(t, 10.0, target);
-    h.onOnset(150, 2.0, target); // in range
+    h.onOnset(150, 1.5, target); // in range
     bool late = false;
     for (t = 160; t < 300; t += 10)
         late = late || h.onOnset(t, 10.0, target);
@@ -160,6 +160,21 @@ TEST(DensitySplit, odGuardTripsAfterTwoSecondsBeyondFourTimesAndLastsTenOnsets) 
         under = under || u.onOnset(t, 0.2, target);
     EXPECT_TRUE(under);
     EXPECT_EQ(u.lastSide(), -1);
+    // 2.5x trips (5-7 / s at Solemn's 2 did not under the old 4x); 1.9x does not
+    DensitySplit::OdGuard over, near;
+    bool o = false, n = false;
+    for (t = 0; t <= 200; t += 20) {
+        o = o || over.onOnset(t, 2.5, target);
+        n = n || near.onOnset(t, 1.9, target);
+    }
+    EXPECT_TRUE(o);
+    EXPECT_FALSE(n);
+    // the starved side stays at a quarter: 0.3x does not trip
+    DensitySplit::OdGuard s;
+    bool starved = false;
+    for (t = 0; t <= 300; t += 50)
+        starved = starved || s.onOnset(t, 0.3, target);
+    EXPECT_FALSE(starved);
 }
 
 TEST(DensitySplit, odGammaControllerStepsDownWhenTooDenseAndHoldsInBandAndInTheGuard) {
@@ -275,6 +290,63 @@ TEST(DensitySplit, cdWithoutTheTremoloPadLeavesThetaAndDeltaAtRest) {
     EXPECT_DOUBLE_EQ(c.current().x[CdController::Tremolo], 0.0);
     EXPECT_DOUBLE_EQ(c.current().x[CdController::Length], 0.0);
     EXPECT_GT(c.current().x[CdController::Size], 0.0);
+}
+
+// Dec 6 2026: delta (every duration's tilt) reaches CD only through tremolo; once no tremolo plays its gradient is 0
+// and the step left it where it was (the 14:21 log: 1.43 for the rest of the session, every note at the longest
+// duration). It now relaxes halfway per update while it has no effect.
+TEST(DensitySplit, cdLengthRelaxesWhenNoTremoloPlays) {
+    const BoostMode mode{false, false}; // the ordinary step moves theta and delta
+    CdController c;
+    Plant plant;
+    run(c, plant, 12.0, 30);
+    const double high = c.current().x[CdController::Length];
+    ASSERT_GT(high, 0.1) << "the tremolo pad on: delta lengthens the tremolo notes";
+    plant.tremoloPad = false; // the tremolo is gone
+    c.tick(plant.input(c.current(), 12.0));
+    EXPECT_NEAR(c.current().x[CdController::Length], 0.5 * high, 1e-9) << "halfway per update";
+    run(c, plant, 12.0, 12);
+    EXPECT_DOUBLE_EQ(c.current().x[CdController::Length], 0.0);
+    EXPECT_GT(c.current().x[CdController::Size], 0.0) << "the other levers carry on";
+}
+
+TEST(DensitySplit, cdAfterACappedStepWaitsTheSettleTimeBeforePushingTheSameWayAgain) {
+    // a far target asks for more than kMaxStep: the step is capped, and the next one the same way waits settleCs of
+    // music (the 16:21 log: alpha +1 per update for 4 updates, then CD 5-7 against 2)
+    const BoostMode mode{false, false};
+    CdController c;
+    Plant plant;
+    int32_t music = 0;
+    auto in = plant.input(c.current(), 30.0);
+    in.musicCs = music;
+    auto before = c.current().x;
+    c.tick(in);
+    double moved = 0.0;
+    for (int k = 0; k < 4; ++k)
+        moved = std::max(moved, std::abs(c.current().x[static_cast<size_t>(k)] - before[static_cast<size_t>(k)]));
+    ASSERT_NEAR(moved, CdController::kMaxStep, 1e-9) << "capped";
+    before = c.current().x;
+    music += 100; // 1 s later, still settling
+    in = plant.input(c.current(), 30.0);
+    in.musicCs = music;
+    c.tick(in);
+    EXPECT_EQ(c.current().x, before) << "no further push the same way";
+    EXPECT_TRUE(c.current().pushHeld);
+    // a move back (the target now below) is not held
+    in = plant.input(c.current(), 1.0);
+    in.musicCs = music + 50;
+    c.tick(in);
+    EXPECT_NE(c.current().x, before);
+    // after the settle time it may push again
+    c = CdController{};
+    in = plant.input(c.current(), 30.0);
+    in.musicCs = 0;
+    c.tick(in);
+    before = c.current().x;
+    in = plant.input(c.current(), 30.0);
+    in.musicCs = CdController::kSettleCs;
+    c.tick(in);
+    EXPECT_NE(c.current().x, before);
 }
 
 TEST(DensitySplit, cdStepsAreBoundedPerUpdate) {

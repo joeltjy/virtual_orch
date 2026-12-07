@@ -31,6 +31,8 @@ private:
     std::unique_ptr<juce::ProgressBar> progressBar;
     juce::Label timeLabel;
     juce::ToggleButton playLateNotes{"Late Notes"};
+    juce::ToggleButton melodyBiasToggle{"Melody pitch bias"}; // UserSettings::melodyPitchBias (hybrid v1.6)
+    juce::ToggleButton melodyContToggle{"Melody continuation"}; // UserSettings::melodyContinuation (v1.6 model 2, R106)
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(GenerationWidget)
 };

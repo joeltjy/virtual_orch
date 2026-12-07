@@ -1,5 +1,6 @@
 #pragma once
 
+#include "VirtualOrch/ChannelSweep.h"
 #include <JuceHeader.h>
 
 #include "VirtualOrch/AppSession.h"
@@ -119,6 +120,13 @@ private:
 
     juce::TextButton modelConfigurationButton{"Model Configuration"};
 
+    /* Sound check: every output channel, lowest to highest allowed pitch (ChannelSweep). */
+    juce::TextButton sweepButton{"Sweep channels"};
+    std::unique_ptr<ChannelSweep::Runner> sweep;
+    void startSweep();
+    void stopSweep();
+    void sweepStep();
+
     bool enableOscConfig = false;
     juce::TextEditor oscIp, oscPort;
     juce::TextButton connectButton{"Connect"};
@@ -178,6 +186,7 @@ private:
                 fn();
         }
     } scriptStatusTimer;
+    LambdaTimer sweepTimer;
 
     bool keyPressed(const KeyPress &key) override;
 

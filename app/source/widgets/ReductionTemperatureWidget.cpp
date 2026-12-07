@@ -58,6 +58,18 @@ ReductionTemperatureWidget::ReductionTemperatureWidget(AppSession &sessionIn)
     configureTempSlider(velocitySlider, velocityLabel, "Velocity");
     configurePropSlider(addPSlider, addPLabel, "Add P");
     configurePropSlider(removePSlider, removePLabel, "Remove P");
+    configurePropSlider(melPhraseSlider, melPhraseLabel, "New phrase");
+    melPhraseSlider.setTooltip("Hybrid v1.6, model 2: the model's p(melody) a melody note needs to start a new phrase "
+                               "(no melody in the last 30 cs). 0 = off; 1 = almost never.");
+    configurePropSlider(chordGainSlider, chordGainLabel, "Chord x");
+    chordGainSlider.setRange(0.0, 2.0, 0.05);
+    chordGainSlider.setTooltip("Hybrid v1.6, both models: a chord / accompaniment note plays at p + (v - p) x this, never above p (p the piano's "
+                               "median velocity, v the model's). Above 1: softer chords go further down (default 1.5). "
+                               "Only what is played.");
+    configurePropSlider(melBoostSlider, melBoostLabel, "Melody x");
+    melBoostSlider.setRange(0.0, 3.0, 0.05);
+    melBoostSlider.setTooltip("Hybrid v1.6, both models: a melody note plays at p + (v - p) x this, never below p, at most 120 (default 1.5). "
+                              "Only what is played.");
 
     auto &host = getContentComponent();
     for (juce::Component *c: {static_cast<juce::Component *>(&onsetLabel),
@@ -71,7 +83,13 @@ ReductionTemperatureWidget::ReductionTemperatureWidget(AppSession &sessionIn)
                               static_cast<juce::Component *>(&addPLabel),
                               static_cast<juce::Component *>(&removePLabel),
                               static_cast<juce::Component *>(&addPSlider),
-                              static_cast<juce::Component *>(&removePSlider)}) {
+                              static_cast<juce::Component *>(&removePSlider),
+                              static_cast<juce::Component *>(&melPhraseLabel),
+                              static_cast<juce::Component *>(&melPhraseSlider),
+                              static_cast<juce::Component *>(&chordGainLabel),
+                              static_cast<juce::Component *>(&chordGainSlider),
+                              static_cast<juce::Component *>(&melBoostLabel),
+                              static_cast<juce::Component *>(&melBoostSlider)}) {
         host.addAndMakeVisible(c);
     }
 
@@ -114,6 +132,19 @@ ReductionTemperatureWidget::ReductionTemperatureWidget(AppSession &sessionIn)
     };
     addPSlider.onValueChange = persistAndPushEnsemble;
     removePSlider.onValueChange = persistAndPushEnsemble;
+
+    melPhraseSlider.setValue(session.reductionTransformerHybridV16.getModel2MelPhrase(), juce::dontSendNotification);
+    melPhraseSlider.onValueChange = [this] {
+        session.reductionTransformerHybridV16.setModel2MelPhrase(static_cast<float>(melPhraseSlider.getValue()));
+    };
+    chordGainSlider.setValue(session.reductionTransformerHybridV16.getModel2ChordRel(), juce::dontSendNotification);
+    chordGainSlider.onValueChange = [this] {
+        session.reductionTransformerHybridV16.setModel2ChordRel(static_cast<float>(chordGainSlider.getValue()));
+    };
+    melBoostSlider.setValue(session.reductionTransformerHybridV16.getModel2MelodyRel(), juce::dontSendNotification);
+    melBoostSlider.onValueChange = [this] {
+        session.reductionTransformerHybridV16.setModel2MelodyRel(static_cast<float>(melBoostSlider.getValue()));
+    };
 }
 
 auto ReductionTemperatureWidget::syncEnsembleFromSettings() -> void {
@@ -182,4 +213,7 @@ auto ReductionTemperatureWidget::resized() -> void {
 
     placeRow(addPLabel, addPSlider);
     placeRow(removePLabel, removePSlider);
+    placeRow(melPhraseLabel, melPhraseSlider);
+    placeRow(chordGainLabel, chordGainSlider);
+    placeRow(melBoostLabel, melBoostSlider);
 }

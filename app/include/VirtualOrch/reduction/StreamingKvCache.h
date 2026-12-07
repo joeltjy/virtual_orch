@@ -189,6 +189,9 @@ public:
     [[nodiscard]] auto isLoaded() const -> bool { return session != nullptr; }
     /** True when the cache stays in GPU memory between calls (CUDA session + libcudart). */
     [[nodiscard]] auto keepsKvOnDevice() const -> bool { return cuda != nullptr; }
+    /** The session got CUDA (else it runs on the CPU; deviceNote says why). */
+    [[nodiscard]] auto onGpu() const -> bool { return onCudaSession; }
+    std::string deviceNote;
     /** True for the learned-position export (T8): it takes explicit position_ids. */
     [[nodiscard]] auto usesPositionIds() const -> bool { return hasPositionIds; }
     /**
@@ -205,6 +208,7 @@ public:
                                   std::vector<float> &logits) -> bool override;
 
     std::string lastError;
+    bool onCudaSession = false;
 
     struct CudaContext;
 

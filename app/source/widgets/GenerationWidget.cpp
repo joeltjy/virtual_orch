@@ -1,6 +1,7 @@
 #include "VirtualOrch/widgets/GenerationWidget.h"
 
 #include "VirtualOrch/AppSession.h"
+#include "VirtualOrch/UserSettings.h"
 #include "VirtualOrch/ui/UiConstants.h"
 
 GenerationWidget::GenerationWidget(AppSession &sessionIn)
@@ -33,6 +34,26 @@ GenerationWidget::GenerationWidget(AppSession &sessionIn)
     };
     body.addAndMakeVisible(playLateNotes);
 
+    // hybrid v1.6: the melody-only pitch bias (Joel, Dec 6 2026), a saved setting
+    melodyBiasToggle.setTooltip("Hybrid v1.6, both models: a mild pitch / interval bias on the melody notes only, which "
+                                "grows on long scales and arpeggios (base tau in the preset: melodyPitchTau)");
+    melodyBiasToggle.setToggleState(UserSettings::melodyPitchBias(), juce::dontSendNotification);
+    melodyBiasToggle.onClick = [this] {
+        UserSettings::setMelodyPitchBias(melodyBiasToggle.getToggleState());
+        session.saveUserSettings();
+    };
+    body.addAndMakeVisible(melodyBiasToggle);
+
+    // hybrid v1.6 model 2: R106 phrase continuation (Joel, Dec 7 2026), a saved setting
+    melodyContToggle.setTooltip("Hybrid v1.6, model 2: when a melody note ends, offer the next one right at its end, kept "
+                                "if p(melody) >= the preset's model2MelCont (0.5)");
+    melodyContToggle.setToggleState(UserSettings::melodyContinuation(), juce::dontSendNotification);
+    melodyContToggle.onClick = [this] {
+        UserSettings::setMelodyContinuation(melodyContToggle.getToggleState());
+        session.saveUserSettings();
+    };
+    body.addAndMakeVisible(melodyContToggle);
+
     updateTimeDisplay();
     startTimer(UiConstants::workspaceGenerationClockTimerIntervalMs);
 }
@@ -51,10 +72,12 @@ auto GenerationWidget::resized() -> void {
 
     constexpr int gap = UiConstants::workspaceGenerationControlGap;
     const int rowHeight = juce::jlimit(0, UiConstants::workspaceGenerationButtonHeight,
-                                        (area.getHeight() - gap) / 2);
+                                        (area.getHeight() - 2 * gap) / 3);
     auto top = area.removeFromTop(rowHeight);
     area.removeFromTop(gap);
     auto bottom = area.removeFromTop(rowHeight);
+    area.removeFromTop(gap);
+    auto melody = area.removeFromTop(rowHeight);
 
     const int buttonWidth = juce::jmin(72, juce::jmax(0, (top.getWidth() - 2 * gap) / 4));
     startButton.setBounds(top.removeFromLeft(buttonWidth));
@@ -66,6 +89,10 @@ auto GenerationWidget::resized() -> void {
     playLateNotes.setBounds(bottom.removeFromLeft(juce::jmin(104, bottom.getWidth() * 2 / 3)));
     bottom.removeFromLeft(gap);
     progressBar->setBounds(bottom.withSizeKeepingCentre(bottom.getWidth(), juce::jmin(12, rowHeight)));
+
+    // hybrid v1.6's melody toggles, side by side in a third row
+    melodyBiasToggle.setBounds(melody.removeFromLeft(melody.getWidth() / 2));
+    melodyContToggle.setBounds(melody);
 }
 
 auto GenerationWidget::textScaleChanged() -> void {
@@ -75,6 +102,10 @@ auto GenerationWidget::textScaleChanged() -> void {
 
 auto GenerationWidget::timerCallback() -> void {
     updateTimeDisplay();
+    if (melodyBiasToggle.getToggleState() != UserSettings::melodyPitchBias())
+        melodyBiasToggle.setToggleState(UserSettings::melodyPitchBias(), juce::dontSendNotification);
+    if (melodyContToggle.getToggleState() != UserSettings::melodyContinuation())
+        melodyContToggle.setToggleState(UserSettings::melodyContinuation(), juce::dontSendNotification);
 }
 
 auto GenerationWidget::updateTimeDisplay() -> void {

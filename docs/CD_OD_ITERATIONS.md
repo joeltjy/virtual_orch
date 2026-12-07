@@ -597,7 +597,7 @@ compensate. That is a property of the preset, not a controller bug, so it is not
   - TD auto with OD only: CD is off.
 - **γ is the iteration-3 kernel controller** (TdController), unchanged: its kernel, the onsets counted in the 3 s window,
   a 2 s cadence, option B's step, and γ ∈ [−6, 20].
-- **Runaway guard** (OdGuard). If OD stays beyond 4× (or under ¼×) the target over 2 s of drawn music without a break,
+- **Runaway guard** (OdGuard). If OD stays beyond 2× (4× until Dec 6 2026; or under ¼×) the target over 2 s of drawn music without a break,
   the next 10 new onsets may only be drawn at real gaps within [g*/2, 2g*], with g* = 1/OD*. Stacking stays allowed,
   and γ is frozen while the guard is on. It is logged as OD_GUARD.
 - **CD** updates every 5 drawn onsets (the CD v2 session's tickCd, hooked at the end of tickOdV2).
@@ -729,3 +729,51 @@ Stormy lowered to below E4 (Joel, 15:30): 1 run, RT median 56 (was 61), range 33
   otherwise). OD and CD now steer model 1 (continuation) only.
 - 49aaa6f (duration temperature 1.0 / min-p 0, WAIT ceiling 0.8) was cherry-picked on top. The δ curve uses the
   duration draws' temperature. The numbers above were measured at 0.5 / 0.25.
+
+## v1.6 model 1: accompaniment only, reset on a new target, δ relaxes (Dec 6 2026)
+
+From the 14:21 live log (every preset 20 s, piano silent): Passionate's δ went 0.4 → 2.3 in 2 s while θ ramped, θ was
+then cut and δ stayed at 1.43 for the rest of the session (its gradient is 0 without tremolo). With α 4–6 carried
+over, Passionate again and Heroic drew the longest duration (995 cs) ~96% of the time, 8–9-note groups every ~10 cs,
+the melody on one pitch. β cut to −1.6 after the overshoot left one item per onset, and the melody (the first item
+at an onset) mostly lost to a group. All model-agnostic:
+- OD / B / N count the accompaniment only; melody durations are drawn without δ.
+- Every lever and the OD guard reset when the TD, the preset's OD or an override changes.
+- δ halves per update while |d log2 CD / dδ| < 1e-3 (no tremolo playing).
+- The OT's release on clash is off only while model 2 draws (it was off for all of v1.6).
+Not measured yet: needs a live run or renders through the presets.
+
+
+## v1.6 model 1: the runaway guard trips at 2× (Dec 6 2026)
+
+Problem (oplog 2026-12-06 15:54, two Solemn stretches, model 1): OD 5–7 / s against the target 2, the same as AUTO
+(accompaniment 5.0 / 5.3 vs 4.5 / 4.7 onsets / s). The kernel γ reached its floor (−6) within ~6 s and changed nothing:
+the logged p of the chosen onset equalled p_model (0.877 vs 0.877). The kernel −¼ ln(1 + (c/g)⁴) is flat well under the
+target gap (+0.005 at 12 cs, +0.09 at 25 cs, +1 at 50 cs for γ = −6, OD 2), and cont_r5 put 80–90% on a ~12 cs gap.
+The guard needed 8 / s to trip, so it never did.
+
+Change (model-agnostic): `OdGuard::kRunaway` 4 → 2 (the starved side stays at ¼×, `kStarved`). Not yet measured; a
+2× trip may also fire on the fast presets' natural spread (their OD is noisier), which would show as OD_GUARD lines.
+
+## v1.6 model 1: the CD step settles after a capped step (Dec 6 2026)
+
+Problem (oplog 2026-12-06 16:21, Solemn and Tender, model 1, the piano nearly silent): the CD lever swung. alpha went
++1 per update (the kMaxStep cap) for 3–4 updates while the predicted CD stayed ~1.5 against 2, then N jumped to ~3.6
+(predicted CD 5–7), and alpha swung down to −3 and back up. A capped step is one the curves call weak; pooled curves
+lag a lever that unlocks under min-p, so repeated full steps overshoot.
+
+Change (model-agnostic): after a step cut to kMaxStep, no lever moves on in the same direction until `settleCs` (4 s)
+of music has been drawn; a move back is never held. CD_CTRL logs `settle_held`, and `why: "settling"` when nothing
+moved. OD (the kernel γ, swinging −6 ↔ +8 on the same presets) is unchanged. Not yet measured.
+
+The same day, model 1's accompaniment items above the melody line end with its note (`capAboveMelody`, see
+HYBRID_V16.md); that shortens some durations but changes no lever.
+
+## v1.6 model 1: the melody counts for OD again (Dec 6 2026, evening)
+
+The 18:21 log: OD and CD held their targets on the calm presets (Solemn OD 2.7 / 2, CD 2.0–2.5 / 2; Tender 4.5 / 4,
+2 / 2), but the melody, out of both, added 2–7 notes / s on top, so the presets still sounded busy. Change: every
+onset counts for OD (the melody's included: `ItemRecord::melody`, kept in the records the OD readings use); B and N
+stay on the accompaniment (a melody note is never an item, and B is items per accompaniment onset). The melody's
+duration still ignores the length lever. Also that day: a pedal press keeps the levers while a density target is set
+(the soft reset dropped a negative γ at every press). Not yet measured.

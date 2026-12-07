@@ -485,6 +485,8 @@ auto OnnxBackend::init(const char *modelPath, std::string &error) -> bool {
     session.reset();
     cuda.reset();
     bool onCuda = false;
+    onCudaSession = false;
+    deviceNote.clear();
     const auto tryCreate = [&](Ort::SessionOptions &opts) {
         session = std::make_shared<Ort::Session>(sharedOrtEnv(), modelPath, opts);
     };
@@ -500,6 +502,7 @@ auto OnnxBackend::init(const char *modelPath, std::string &error) -> bool {
         onCuda = true;
     } catch (const Ort::Exception &ex) {
         std::fprintf(stderr, "[kv] CUDA unavailable for %s: %s (using the CPU)\n", modelPath, ex.what());
+        deviceNote = std::string("CUDA unavailable: ") + ex.what();
         session.reset();
     }
 #endif
@@ -560,6 +563,10 @@ auto OnnxBackend::init(const char *modelPath, std::string &error) -> bool {
             std::fprintf(stderr, "[kv] cudaMemcpy2D not found for %s (host KV path)\n", modelPath);
         }
     }
+    onCudaSession = onCuda;
+#ifndef __linux__
+    deviceNote = "no CUDA build on this platform";
+#endif
     std::fprintf(stderr, "[kv] %s: %s, %s KV\n", modelPath, onCuda ? "CUDA" : "CPU",
                  cuda != nullptr ? "device" : "host");
     return true;

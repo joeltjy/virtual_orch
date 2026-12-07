@@ -1,5 +1,7 @@
 #include "VirtualOrch/reduction/GroupChord.h"
 
+#include <set>
+
 #include "VirtualOrch/MusicToken.h"
 #include "VirtualOrch/RegisterRange.h"
 
@@ -187,6 +189,56 @@ auto VoicingBankV4::decode(int32_t bassPitch, int32_t offset, uint64_t seed, int
             out.push_back(p);
     std::sort(out.begin(), out.end());
     return out;
+}
+
+auto VoicingBankV4::spans(int32_t offset) const -> std::vector<int32_t> {
+    std::set<int32_t> out;
+    if (const auto it = bank.find(offset); it != bank.end())
+        for (const auto &[iv, c]: it->second)
+            if (! iv.empty())
+                out.insert(*std::max_element(iv.begin(), iv.end()));
+    return {out.begin(), out.end()};
+}
+
+auto VoicingBankV4::decodeTop(int32_t bassPitch, int32_t offset, int32_t topPitch, uint64_t seed) const -> std::vector<int32_t> {
+    const int32_t span = topPitch - bassPitch;
+    std::vector<int32_t> ps;
+    if (const auto it = bank.find(offset); it != bank.end()) {
+        std::vector<std::pair<const std::vector<int32_t> *, int64_t>> fit;
+        int64_t total = 0;
+        for (const auto &[iv, c]: it->second)
+            if (! iv.empty() && *std::max_element(iv.begin(), iv.end()) == span) {
+                fit.push_back({&iv, std::max<int64_t>(1, c)});
+                total += std::max<int64_t>(1, c);
+            }
+        if (! fit.empty()) {
+            std::mt19937_64 rng(seed * 0x9E3779B97F4A7C15ull + static_cast<uint64_t>(offset));
+            int64_t u = static_cast<int64_t>(rng() % static_cast<uint64_t>(total));
+            const auto *pick = fit.front().first;
+            for (const auto &[iv, c]: fit) {
+                u -= c;
+                if (u < 0) {
+                    pick = iv;
+                    break;
+                }
+            }
+            for (const int32_t x: *pick)
+                ps.push_back(bassPitch + x);
+        }
+    }
+    if (ps.empty()) { // the bass, the top, the shape's other pitch classes downward from the top until N notes
+        const auto &s = shape(offset);
+        const uint16_t pcs = pitchClassMask(bassPitch, offset);
+        ps = {bassPitch};
+        if (topPitch > bassPitch)
+            ps.push_back(topPitch);
+        for (int32_t p = topPitch - 1; p > bassPitch && static_cast<int32_t>(ps.size()) < s.n; --p)
+            if ((pcs >> (((p % 12) + 12) % 12)) & 1u)
+                ps.push_back(p);
+    }
+    std::sort(ps.begin(), ps.end());
+    ps.erase(std::unique(ps.begin(), ps.end()), ps.end());
+    return ps;
 }
 
 auto setSharedBank(std::shared_ptr<const VoicingBankV4> bank) -> void {

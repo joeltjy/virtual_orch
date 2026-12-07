@@ -68,6 +68,25 @@ auto OrchestrationModel::recordWithResult(const Token &token, std::vector<int32_
     rec.hasResult = true;
 }
 
+auto OrchestrationModel::continuingVoiceNote(int32_t noteId) const -> std::optional<size_t> {
+    if (! ensembleEnabled.load() || noteId < 0)
+        return std::nullopt;
+    for (size_t i = inputNotes.size(); i-- > 0;) {
+        const auto &cur = inputNotes[i];
+        if (cur.token.noteId != noteId)
+            continue;
+        if (! cur.hasResult || cur.token.voiceId < 0)
+            return std::nullopt;
+        for (size_t j = i; j-- > 0;) {
+            const auto &prev = inputNotes[j];
+            if (prev.hasResult && prev.token.voiceId == cur.token.voiceId && prev.stream == cur.stream)
+                return i;
+        }
+        return std::nullopt;
+    }
+    return std::nullopt;
+}
+
 auto OrchestrationModel::ensembleKeysB(size_t idx) const -> std::vector<int32_t> {
     return VocsepEnsemble::computeKeysB(inputNotes, idx, ensembleAddP.load(), ensembleRemoveP.load());
 }

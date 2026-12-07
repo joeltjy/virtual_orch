@@ -148,23 +148,15 @@ auto ActiveInstrumentsView::rebuildCells(const LaunchpadGrid &grid, uint32_t tan
         autoReg.lit = true;
     }
 
-    // Row 6, col 4: the monophonic pad (max polyphony 1), lit while on, in every mode.
-    const bool polyActive = grid.isPolyphonyActive();
-    for (int pad = 0; pad < LaunchpadGrid::kPolyphonyPadCount; ++pad) {
-        const int col = LaunchpadGrid::kPolyphonyColFirst + pad;
-        const int polyphony = *LaunchpadGrid::polyphonyForPad(LaunchpadGrid::kAccompRow, col);
-        auto &cell = cellAt(LaunchpadGrid::kAccompRow, col);
-        cell.label = polyphony == 1 ? juce::String("Mono") : UiConstants::workspaceActiveInstrumentsPolyphonyPrefix + juce::String(polyphony);
-        cell.onPalette = LaunchpadLighting::colourForPolyphonyPad(true, true);
-        cell.lit = polyActive && polyphony == grid.getMaxPolyphony();
-    }
-    // Cols 5, 6: the other simultaneous modes, HYBRID / AUTO (the selected one of the three lit).
-    for (const auto &[col, label]: {std::pair{LaunchpadGrid::kHybridCol, "Hybrid"},
-                                    std::pair{LaunchpadGrid::kSimultaneousAutoCol, "Auto"}}) {
-        auto &cell = cellAt(LaunchpadGrid::kAccompRow, col);
-        cell.label = label;
-        cell.onPalette = LaunchpadLighting::colourForPolyphonyPad(true, true);
-        cell.lit = LaunchpadGrid::simultaneousModeForPad(LaunchpadGrid::kAccompRow, col) == grid.getSimultaneousMode();
+    // (layout 6: no MONO / HYBRID / AUTO pads on row 6; simultaneous playing has one mode)
+    // Row 4, col 3 of each side (after Timpani, layout 6): ALL, white while that side's instruments are all on.
+    for (const auto side: {InstrumentUpdateTarget::User, InstrumentUpdateTarget::Model}) {
+        const int col = (side == InstrumentUpdateTarget::User ? LaunchpadGrid::kUserColFirst : LaunchpadGrid::kModelColFirst)
+                        + LaunchpadGrid::kAllColInSide;
+        auto &cell = cellAt(LaunchpadGrid::kAllRow, col);
+        cell.label = "All";
+        cell.onPalette = grid.allPadColour(side);
+        cell.lit = true;
     }
     // Side of the preset row: NO PRESET, white while no preset is active.
     {
@@ -195,7 +187,10 @@ auto ActiveInstrumentsView::rebuildCells(const LaunchpadGrid &grid, uint32_t tan
             if (! mapped.has_value())
                 continue;
             auto &cell = cellAt(padRow, padCol);
-            cell.label = shortNameForLocal(*mapped);
+            const auto members = grid.membersOf(padRow, padCol);
+            // a group pad (layout 6): its family's name
+            cell.label = members.size() > 1 ? juce::String(*mapped == 7 ? "Woodwinds" : *mapped == 12 ? "Brass" : "Group")
+                                            : shortNameForLocal(*mapped);
             cell.instrument = *mapped;
             cell.lit = grid.getEffectiveState(padRow, padCol) != 0;
             cell.onPalette = cell.lit ? grid.instrumentPadColour(padRow, padCol)

@@ -107,5 +107,14 @@ TEST(IodPretrainedEncode, SecondWindowSlice) {
     EXPECT_EQ(w1.noteValid[2], 0);
 }
 
+// The model reads durations on the 5 cs grid (Joel, Dec 6 2026); the window keeps the real one for the output.
+TEST(IodPretrainedEncode, DurationsEnterTheModelOnTheFiveCsGrid) {
+    const auto w = IodPretrainedTypes::packEncoderWindow({makeToken(10, 43, 60, 90), makeToken(20, 7, 64, 90), makeToken(30, 2, 67, 90)});
+    EXPECT_EQ(w.inputIds[1], IodPretrainedTypes::encoderDurOffset + 45);
+    EXPECT_EQ(w.inputIds[4], IodPretrainedTypes::encoderDurOffset + 10); // never under 100 ms
+    EXPECT_EQ(w.inputIds[7], IodPretrainedTypes::encoderDurOffset + 10);
+    EXPECT_EQ(IodPretrainedTypes::durationCsFromToken(w.durationToken[0]), 43);
+}
+
 } // namespace
 } // namespace virtual_orch_test

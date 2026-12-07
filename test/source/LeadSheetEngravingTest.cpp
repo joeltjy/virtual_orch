@@ -496,4 +496,34 @@ TEST(LeadSheetView, RepeatedNotesWithNoRestBetweenAreMerged) {
     EXPECT_EQ(merged->treble[2].s, 168); // the rest keeps it apart
 }
 
+TEST(LeadSheetChords, onlyADominantSeventhKeepsItsSeven) {
+    EXPECT_EQ(triadName("C7"), "C7");
+    EXPECT_EQ(triadName("Bbmaj7"), "Bb");
+    EXPECT_EQ(triadName("Am7"), "Am");
+    EXPECT_EQ(triadName("B\xC3\xB8" "7"), "Bdim");
+    EXPECT_EQ(triadName("G#dim7"), "G#dim");
+    EXPECT_EQ(triadName("Ebm"), "Ebm");
+    EXPECT_EQ(triadName("F"), "F");
+}
+
+TEST(LeadSheetChords, chordNamesGoOffAboveTwoChangesASecondAndComeBack) {
+    std::vector<double> beats;
+    for (int k = 0; k <= 40; ++k)
+        beats.push_back(k * 50.0); // 2 beats a second
+    std::vector<double> changes;
+    for (int k = 0; k < 8; ++k)
+        changes.push_back(k * 100.0); // 1 a second: 0..7 s
+    for (int k = 0; k < 16; ++k)
+        changes.push_back(800.0 + k * 25.0); // 4 a second: 8..12 s
+    for (int k = 0; k < 6; ++k)
+        changes.push_back(1300.0 + k * 100.0); // 1 a second again: 13..18 s
+    const auto shown = chordRateShown(changes, beats);
+    for (int k = 0; k < 8; ++k)
+        EXPECT_TRUE(shown[static_cast<size_t>(k)]) << k;
+    EXPECT_TRUE(shown[8]) << "one fast change is not yet a rate";
+    EXPECT_FALSE(shown[23]) << "off while they change 4 a second";
+    EXPECT_FALSE(shown[24]) << "still off right after: the last 3 s held over 4 changes";
+    EXPECT_TRUE(shown[29]) << "back on once the rate is down";
+}
+
 } // namespace virtual_orch_test

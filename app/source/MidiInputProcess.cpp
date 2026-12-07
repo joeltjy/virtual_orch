@@ -1,3 +1,4 @@
+#include "VirtualOrch/AccompanimentMix.h"
 #include "VirtualOrch/MidiInputProcess.h"
 #include "VirtualOrch/KeyLanding.h"
 #include "VirtualOrch/OpLog.h"
@@ -541,11 +542,18 @@ void MidiInputProcess::handleMidiFrom(const juce::String &sourceId, const juce::
     const auto relay = [&] {
         if (! inputThruEnabled || outputProcessor == nullptr || (allowInputThru && ! allowInputThru()))
             return;
-        outputProcessor->relayMidi(message);
+        if (message.isNoteOn() && AccompanimentMix::active.load(std::memory_order_relaxed)) {
+            // Accompaniment mode: the piano louder (AccompanimentMix), as passed through only
+            auto louder = message;
+            louder.setVelocity(static_cast<float>(AccompanimentMix::piano(message.getVelocity())) / 127.0f);
+            outputProcessor->relayMidi(louder);
+        } else {
+            outputProcessor->relayMidi(message);
+        }
         if (OpLog::on() && (message.isNoteOnOrOff() || message.isController()))
             OpLog::emit(OpLog::Src::Play, "MIDI_OUT",
                         {{"kind", "thru"}, {"pitch", message.isNoteOnOrOff() ? OpLog::Value(static_cast<int64_t>(message.getNoteNumber())) : OpLog::Value()},
-                         {"vel", message.isNoteOn() ? OpLog::Value(static_cast<int64_t>(message.getVelocity())) : OpLog::Value()},
+                         {"vel", message.isNoteOn() ? OpLog::Value(static_cast<int64_t>(AccompanimentMix::piano(message.getVelocity()))) : OpLog::Value()},
                          {"cc", message.isController() ? OpLog::Value(static_cast<int64_t>(message.getControllerNumber())) : OpLog::Value()},
                          {"value", message.isController() ? OpLog::Value(static_cast<int64_t>(message.getControllerValue())) : OpLog::Value()},
                          {"on", message.isNoteOn()}});

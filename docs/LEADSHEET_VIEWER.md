@@ -102,3 +102,29 @@ and melody lags) waiting for more notes, and on the look-ahead copy that cut too
 2. Each snapshot copies the full history at every committed beat (about twice a second); grows linearly over a session.
 3. The chord decoder's back-pointer history is never trimmed (about 3 MB per hour).
 4. With a reduction that shortens notes afterwards (EventReductionTransformer), a note may be released at a provisional length if that runs out before the update arrives.
+
+## Notes still sounding reach the look-ahead with their planned release (Dec 6 2026)
+
+The viewer hands a note's release to the heard tracker only once its end is reached, so in the look-ahead copy every
+note sounding at the nowbar had no release and was held to the horizon (up to 5 s). Those long notes outweighed the
+generated ones in the melody and chord choice near the nowbar, which were redrawn as the horizon moved. The viewer
+now passes each sounding note's planned release (`FutureNote::heldOnly`). Replaying the 22:59 run's Accompaniment
+stretch (model 1 3.5-5.5 s ahead), the +-0.5 s at the nowbar differed from what was shown 1 s earlier in 913 of
+2,246 frames before and 4 after.
+
+## Chords in the key, sevenths, fast chords, and the modes the viewer is shown in (Dec 6 2026)
+
+- **Key-aware chords** (`chords::emission` with a `KeyContext`; the viewer hands its estimated key to the tracker,
+  `LeadSheetRunner::setKey`, whether or not the signature is shown). A chord pays `keyStep` (0.1) per circle-of-fifths
+  step from the key to the nearest key whose scale holds it (a major scale, or a harmonic minor counted as its relative
+  major, so V and vii°7 of a minor key are in it), `keyUnheard` (0.4) per tone outside the key that is not sounding,
+  and a bare diminished triad `keyDim` (0.2). E G in F major: C, not Em (an unheard B) or Edim. Played out-of-key
+  notes still win (E G B: Em; A C# E G: A7). The key estimate starts 30 s after the first note; before it, chords are
+  named as before.
+- **Sevenths**: only a dominant seventh is shown with its 7 (C7); Cmaj7 -> C, Cm7 -> Cm, Cø7 / Cdim7 -> Cdim
+  (`triadName`). The tracker still scores the seventh chords.
+- **Fast chords** (`chordRateShown`): walking the beats, chord names go off once more than 6 changes fell in the last
+  3 s (over 2 a second) and come back once at most 4 did. Only the names: the chords still spell the notes.
+- **Modes** (`UserSettings::scoreViewerModes`, the "Show in..." menu on the viewer, saved in settings.xml): Jam /
+  Step-in x continuation (model 1) / simultaneous (model 2), and Accompaniment. Default: both continuations and
+  Accompaniment. Off, the viewer shows a note instead of the score and keeps tracking.

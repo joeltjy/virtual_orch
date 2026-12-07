@@ -503,6 +503,29 @@ ScoreWidget::ScoreWidget(AppSession &sessionIn)
         session.saveUserSettings();
     };
     getContentComponent().addAndMakeVisible(keySignatureToggle);
+    // the modes the viewer is shown in (Joel, Dec 6 2026): Jam / Step-in x continuation / simultaneous, Accompaniment
+    modesButton.setTooltip("The modes the score viewer is shown in");
+    modesButton.onClick = [this] {
+        juce::PopupMenu menu;
+        const int bits = UserSettings::scoreViewerModes();
+        const std::pair<int, const char *> items[] = {{UserSettings::JamCont, "Jam - continuation"},
+                                                      {UserSettings::JamSimul, "Jam - simultaneous"},
+                                                      {UserSettings::StepInCont, "Step-in - continuation"},
+                                                      {UserSettings::StepInSimul, "Step-in - simultaneous"},
+                                                      {UserSettings::Accom, "Accompaniment"}};
+        for (const auto &[bit, label]: items)
+            menu.addItem(bit, label, true, (bits & bit) != 0);
+        menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&modesButton), [this](int bit) {
+            if (bit <= 0)
+                return;
+            UserSettings::setScoreViewerModes(UserSettings::scoreViewerModes() ^ bit);
+            session.saveUserSettings();
+        });
+    };
+    getContentComponent().addAndMakeVisible(modesButton);
+    offLabel.setJustificationType(juce::Justification::centred);
+    offLabel.setColour(juce::Label::textColourId, juce::Colours::grey);
+    getContentComponent().addChildComponent(offLabel);
     startTimerHz(30);
 }
 
@@ -516,6 +539,9 @@ auto ScoreWidget::resized() -> void {
     view.setBounds(area);
     keySignatureToggle.setBounds(area.getRight() - 130, area.getY() + 2, 126, 22);
     keySignatureToggle.toFront(false);
+    modesButton.setBounds(area.getRight() - 222, area.getY() + 2, 86, 22);
+    modesButton.toFront(false);
+    offLabel.setBounds(area);
 }
 
 auto ScoreWidget::resetRun() -> void {
@@ -531,6 +557,8 @@ auto ScoreWidget::resetRun() -> void {
     staleOk = false;
     lastFuture.clear();
     lastFutureHorizon = -1.0;
+    keyChanges.clear();
+    sentKey.reset();
     runner.setFuture({}, 0.0); // the look-ahead belongs to the old run
 }
 
@@ -550,6 +578,8 @@ auto ScoreWidget::replayWithout(const std::vector<int32_t> &cut) -> void {
     if (! originCs.has_value())
         return;
     const int32_t origin = *originCs;
+    for (const auto &[at, k]: keyChanges) // in time order with the notes (the feeder sorts)
+        runner.setKey(at, k);
     for (const auto id: fedOrder) {
         const auto &f = fed.at(id);
         runner.noteOn(id, (f.onsetCs - origin) / 100.0, f.pitch, f.velocity);
@@ -558,7 +588,29 @@ auto ScoreWidget::replayWithout(const std::vector<int32_t> &cut) -> void {
     }
 }
 
+auto ScoreWidget::currentViewerMode() const -> std::pair<int, juce::String> {
+    const auto mode = session.orchestrationTransformer.getMode();
+    if (mode == OrchestrationMode::Accompaniment)
+        return {UserSettings::Accom, "Accompaniment"};
+    const bool simul = session.outputPlayback.isSimultaneousModelActive();
+    if (mode == OrchestrationMode::Edit)
+        return simul ? std::pair<int, juce::String>{UserSettings::StepInSimul, "Step-in, simultaneous"}
+                     : std::pair<int, juce::String>{UserSettings::StepInCont, "Step-in, continuation"};
+    return simul ? std::pair<int, juce::String>{UserSettings::JamSimul, "Jam, simultaneous"}
+                 : std::pair<int, juce::String>{UserSettings::JamCont, "Jam, continuation"};
+}
+
 auto ScoreWidget::timerCallback() -> void {
+    {
+        // shown only in the chosen modes; the tracking below goes on either way
+        const auto [bit, label] = currentViewerMode();
+        const bool on = (UserSettings::scoreViewerModes() & bit) != 0;
+        if (view.isVisible() != on)
+            view.setVisible(on);
+        offLabel.setText("Score viewer off in " + label + " (Show in...)", juce::dontSendNotification);
+        if (offLabel.isVisible() == on)
+            offLabel.setVisible(! on);
+    }
     // follow the saved setting when it changes elsewhere (the Settings widget)
     if (keySignatureToggle.getToggleState() != UserSettings::showKeySignature())
         keySignatureToggle.setToggleState(UserSettings::showKeySignature(), juce::dontSendNotification);
@@ -658,8 +710,17 @@ auto ScoreWidget::timerCallback() -> void {
             future.push_back({keyOf(t), on, on + std::max(1, t.getRealDuration()) / 100.0, t.getPitch(), t.velocity});
             horizon = std::max(horizon, on);
         }
+        // notes handed over and still sounding: the look-ahead takes their planned release. Without it they were held
+        // to the horizon there, and the melody and chords at the nowbar were redrawn as the horizon moved (Dec 6 2026).
+        if (! future.empty())
+            for (const auto id: open) {
+                const auto &f = fed.at(id);
+                future.push_back({id, (f.onsetCs - origin) / 100.0, (f.onsetCs + std::max(1, f.durCs) - origin) / 100.0,
+                                  f.pitch, f.velocity, true});
+            }
         const auto same = [](const leadsheet::LeadSheetRunner::FutureNote &a, const leadsheet::LeadSheetRunner::FutureNote &b) {
-            return a.id == b.id && a.on == b.on && a.off == b.off && a.pitch == b.pitch && a.velocity == b.velocity;
+            return a.id == b.id && a.on == b.on && a.off == b.off && a.pitch == b.pitch && a.velocity == b.velocity
+                   && a.heldOnly == b.heldOnly;
         };
         if (horizon != lastFutureHorizon || future.size() != lastFuture.size()
             || ! std::equal(future.begin(), future.end(), lastFuture.begin(), same)) {
@@ -680,6 +741,20 @@ auto ScoreWidget::timerCallback() -> void {
         }
         if (! rows.empty())
             keyTimeline.update(rows, rows.front().onsetCs, lastEndCs, now - origin);
+        // the chords are named in the estimated key from here on (Dec 6 2026), whether or not it is shown
+        std::optional<leadsheet::chords::KeyContext> chordKey;
+        if (const auto &k = keyTimeline.current(); k.has_value())
+            chordKey = leadsheet::chords::KeyContext{k->tonic, k->minor};
+        const auto sameKey = [](const std::optional<leadsheet::chords::KeyContext> &a,
+                                const std::optional<leadsheet::chords::KeyContext> &b) {
+            return a.has_value() == b.has_value() && (! a.has_value() || (a->tonic == b->tonic && a->minor == b->minor));
+        };
+        if (! sameKey(chordKey, sentKey)) {
+            const double at = (feedCs - origin) / 100.0;
+            runner.setKey(at, chordKey);
+            keyChanges.emplace_back(at, chordKey);
+            sentKey = chordKey;
+        }
     }
 
     std::optional<ViewState> st;
@@ -692,15 +767,15 @@ auto ScoreWidget::timerCallback() -> void {
             // a speculative run: what it committed up to its horizon, the generated notes up to there as grey heads
             std::vector<NoteRow> ahead = rows;
             for (const auto &f: lastFuture)
-                if (f.on * 100.0 > clock && f.on * 100.0 <= horizonCs)
+                if (! f.heldOnly && f.on * 100.0 > clock && f.on * 100.0 <= horizonCs)
                     ahead.push_back({f.id, static_cast<int32_t>(std::lround(f.on * 100.0)),
                                      static_cast<int32_t>(std::lround((f.off - f.on) * 100.0)), f.pitch});
             std::stable_sort(ahead.begin(), ahead.end(), [](const NoteRow &a, const NoteRow &b) {
                 return a.onsetCs != b.onsetCs ? a.onsetCs < b.onsetCs : a.pitch < b.pitch;
             });
-            st = buildViewState(*snap, ahead, key, horizonCs, clock, true, true); // chord spelling, repeats merged
+            st = buildViewState(*snap, ahead, key, horizonCs, clock, true, true, true); // chord spelling, repeats merged, app chords
         } else {
-            st = buildViewState(*snap, rows, key, clock, std::nullopt, true, true);
+            st = buildViewState(*snap, rows, key, clock, std::nullopt, true, true, true);
         }
     }
     // the readout: how far past the clock the generation is tracked, and how far the committed lead sheet reaches

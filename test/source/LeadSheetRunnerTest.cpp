@@ -122,4 +122,64 @@ TEST(LeadSheetRunner, aLookAheadIsTrackedOnACopyAndRolledBackWhenItGoes) {
         EXPECT_EQ(snap->beats[i].t, heard.beats[i].t);
 }
 
+TEST(LeadSheetRunner, aLookAheadReleasesTheNotesStillSoundingAsPlanned) {
+    // Dec 6 2026: the viewer hands a note's release over only once it is reached; the look-ahead takes the planned
+    // release of every note still sounding (heldOnly), as the tracker fed every note in full would
+    const auto g = leadsheet_fixtures::loadGolden("maestro_150");
+    ASSERT_TRUE(g.ok);
+    const double heardT = 20.0;
+    TrackerFeeder full;
+    std::vector<LeadSheetRunner::FutureNote> future, held;
+    double horizon = heardT;
+    LeadSheetRunner runner;
+    runner.reset();
+    for (const auto &n: g.notes) {
+        if (n.on <= heardT) {
+            runner.noteOn(n.id, n.on, n.pitch, n.vel);
+            if (n.off <= heardT)
+                runner.noteOff(n.id, n.off);
+            else
+                held.push_back({n.id, n.on, n.off, n.pitch, n.vel, true});
+        } else if (n.on <= heardT + 4.0) {
+            future.push_back({n.id, n.on, n.off, n.pitch, n.vel});
+            horizon = std::max(horizon, n.on);
+        }
+        if (n.on <= heardT + 4.0)
+            full.addNote(n.id, n.on, n.off, n.pitch, n.vel);
+    }
+    ASSERT_FALSE(held.empty()) << "the fixture has notes sounding across the heard clock";
+    for (double t = 0.0; t <= heardT; t += 0.25)
+        runner.advanceTo(t);
+    full.advanceTo(horizon);
+    full.finishAll();
+    const auto want = clipToHorizon(exportSnapshot(full.get()), horizon);
+
+    runner.setFuture(future, horizon); // without the held notes' releases: they sound to the horizon
+    runner.waitIdle();
+    const auto without = *runner.snapshot();
+    auto withHeld = future;
+    withHeld.insert(withHeld.end(), held.begin(), held.end());
+    runner.setFuture(withHeld, horizon);
+    runner.waitIdle();
+    const auto snap = runner.snapshot();
+    ASSERT_NE(snap, nullptr);
+    ASSERT_EQ(snap->beats.size(), want.beats.size());
+    for (size_t i = 0; i < want.beats.size(); ++i)
+        EXPECT_EQ(snap->beats[i].t, want.beats[i].t);
+    ASSERT_EQ(snap->melody.size(), want.melody.size());
+    for (size_t i = 0; i < want.melody.size(); ++i) {
+        EXPECT_EQ(snap->melody[i].pitch, want.melody[i].pitch);
+        EXPECT_EQ(snap->melody[i].beat, want.melody[i].beat);
+    }
+    ASSERT_EQ(snap->chords.size(), want.chords.size());
+    for (size_t i = 0; i < want.chords.size(); ++i)
+        EXPECT_EQ(snap->chords[i].name, want.chords[i].name);
+    bool differs = without.melody.size() != want.melody.size() || without.chords.size() != want.chords.size();
+    for (size_t i = 0; ! differs && i < want.melody.size(); ++i)
+        differs = without.melody[i].pitch != want.melody[i].pitch || without.melody[i].beat != want.melody[i].beat;
+    for (size_t i = 0; ! differs && i < want.chords.size(); ++i)
+        differs = without.chords[i].name != want.chords[i].name;
+    EXPECT_TRUE(differs) << "held to the horizon, the sounding notes change the look-ahead";
+}
+
 } // namespace virtual_orch_test

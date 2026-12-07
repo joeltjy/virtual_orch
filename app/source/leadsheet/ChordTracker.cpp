@@ -88,7 +88,56 @@ auto unitProfile(const std::vector<SoundingNote> &notes, double u0, double u1) -
     return out;
 }
 
-auto emission(const UnitProfile &profile, const Params &p) -> Scores {
+auto keyTones(const KeyContext &key) -> std::array<bool, 12> {
+    std::array<bool, 12> in{};
+    static constexpr std::array<int, 7> kMajor{0, 2, 4, 5, 7, 9, 11};
+    static constexpr std::array<int, 8> kMinor{0, 2, 3, 5, 7, 8, 10, 11}; // natural minor + the raised seventh
+    if (key.minor)
+        for (const int iv: kMinor)
+            in[static_cast<size_t>((key.tonic + iv) % 12)] = true;
+    else
+        for (const int iv: kMajor)
+            in[static_cast<size_t>((key.tonic + iv) % 12)] = true;
+    return in;
+}
+
+auto keyDistance(int state, const KeyContext &key) -> int {
+    // per (relative-major tonic, state): 0..6 steps, computed once
+    static const auto table = [] {
+        std::array<std::array<int, kStates>, 12> d{};
+        const auto pos = [](int pc) { return (pc * 7) % 12; }; // place on the circle of fifths
+        static constexpr std::array<int, 7> kMajor{0, 2, 4, 5, 7, 9, 11};
+        static constexpr std::array<int, 7> kHarm{0, 2, 3, 5, 7, 8, 11};
+        for (int ref = 0; ref < 12; ++ref)
+            for (int s = 0; s < kStates; ++s) {
+                const auto &chord = templates().t[static_cast<size_t>(s)];
+                int best = 6;
+                for (int t = 0; t < 12; ++t) {
+                    std::array<bool, 12> maj{}, harm{};
+                    for (const int iv: kMajor)
+                        maj[static_cast<size_t>((t + iv) % 12)] = true;
+                    for (const int iv: kHarm) // the harmonic minor on t's relative minor
+                        harm[static_cast<size_t>((t + 9 + iv) % 12)] = true;
+                    bool inMaj = true, inHarm = true;
+                    for (size_t pc = 0; pc < 12; ++pc)
+                        if (chord[pc]) {
+                            inMaj = inMaj && maj[pc];
+                            inHarm = inHarm && harm[pc];
+                        }
+                    if (! inMaj && ! inHarm)
+                        continue;
+                    const int dd = std::abs(pos(t) - pos(ref));
+                    best = std::min(best, std::min(dd, 12 - dd));
+                }
+                d[static_cast<size_t>(ref)][static_cast<size_t>(s)] = best;
+            }
+        return d;
+    }();
+    const int ref = key.minor ? (key.tonic + 3) % 12 : key.tonic;
+    return table[static_cast<size_t>(ref)][static_cast<size_t>(state)];
+}
+
+auto emission(const UnitProfile &profile, const Params &p, const std::optional<KeyContext> &key) -> Scores {
     Scores sc{};
     if (profile.total < p.minSound)
         return sc;
@@ -108,6 +157,7 @@ auto emission(const UnitProfile &profile, const Params &p) -> Scores {
     for (size_t i = 0; i < 12; ++i)
         present[i] = wn[i] > 0.04;
     const double scale = std::min(1.0, profile.total);
+    const auto inKey = key.has_value() ? keyTones(*key) : std::array<bool, 12>{};
     for (int s = 0; s < kStates; ++s) {
         const auto su = static_cast<size_t>(s);
         double inside = 0.0;
@@ -134,6 +184,14 @@ auto emission(const UnitProfile &profile, const Params &p) -> Scores {
                 v += p.bassIn;
             if (bass == r)
                 v += p.bassRoot;
+        }
+        if (key.has_value()) {
+            v -= p.keyStep * keyDistance(s, *key);
+            if (qualityOf(s) == Quality::Dim)
+                v -= p.keyDim;
+            for (size_t i = 0; i < 12; ++i)
+                if (T[su][i] && ! inKey[i] && ! present[i])
+                    v -= p.keyUnheard;
         }
         sc[su] = v * scale;
     }

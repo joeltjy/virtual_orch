@@ -300,8 +300,50 @@ auto respell(const std::string &name, const std::optional<KeySpelling> &ks) -> s
 
 // ============================================================================ view state
 
+auto triadName(const std::string &name) -> std::string {
+    const auto ends = [&](const std::string &suf) {
+        return name.size() > suf.size() && name.compare(name.size() - suf.size(), suf.size(), suf) == 0;
+    };
+    const auto cut = [&](size_t n, const char *add) { return name.substr(0, name.size() - n) + add; };
+    if (ends("dim7"))
+        return cut(4, "dim");
+    if (ends("\xC3\xB8" "7")) // ø7
+        return cut(3, "dim");
+    if (ends("maj7"))
+        return cut(4, "");
+    if (ends("m7"))
+        return cut(2, "m");
+    return name; // a dominant seventh stays (C7)
+}
+
+auto chordRateShown(const std::vector<double> &changeCs, const std::vector<double> &beatCs) -> std::vector<bool> {
+    // the state at each change: decided at the beats (and at the change itself), from the changes before it
+    std::vector<bool> out(changeCs.size(), true);
+    bool fast = false;
+    size_t lo = 0, hi = 0, bi = 0;
+    const auto step = [&](double t) {
+        while (hi < changeCs.size() && changeCs[hi] <= t)
+            ++hi;
+        while (lo < hi && changeCs[lo] <= t - kChordRateWindowCs)
+            ++lo;
+        const int n = static_cast<int>(hi - lo);
+        if (! fast && n > kChordRateOn)
+            fast = true;
+        else if (fast && n <= kChordRateOff)
+            fast = false;
+    };
+    for (size_t i = 0; i < changeCs.size(); ++i) {
+        while (bi < beatCs.size() && beatCs[bi] < changeCs[i])
+            step(beatCs[bi++]);
+        step(changeCs[i]);
+        out[i] = ! fast;
+    }
+    return out;
+}
+
 auto buildViewState(const Snapshot &A, const std::vector<NoteRow> &rows, const std::optional<Key> &key, double t,
-                    std::optional<double> clockCs, bool chordSpelling, bool mergeRepeats) -> std::optional<ViewState> {
+                    std::optional<double> clockCs, bool chordSpelling, bool mergeRepeats, bool appChords)
+    -> std::optional<ViewState> {
     std::vector<Snapshot::Beat> beats;
     for (const auto &b: A.beats)
         if (b.commit <= t)
@@ -347,8 +389,26 @@ auto buildViewState(const Snapshot &A, const std::vector<NoteRow> &rows, const s
             continue;
         const int s = jsRound(c.unit / 2.0 * TPB);
         auto nm = chordSpelling && ! rootInKey(c.name, ks) ? c.name : respell(c.name, ks);
+        if (appChords) // the app (Dec 6 2026): only a dominant seventh keeps its 7
+            nm = triadName(nm);
         if (st.chords.empty() || st.chords.back().name != nm)
             st.chords.push_back({s, std::move(nm)});
+    }
+    if (appChords) {
+        // chord names off while they change more than twice a second (the chords still spell the notes)
+        std::vector<double> beatCs, changeCs;
+        for (const auto &b: beats)
+            beatCs.push_back(b.t);
+        for (const auto &c: st.chords) {
+            const int k = std::min(c.s / TPB, nb - 1);
+            const double frac = static_cast<double>(c.s - k * TPB) / TPB;
+            const double len = k + 1 < nb ? beatCs[static_cast<size_t>(k + 1)] - beatCs[static_cast<size_t>(k)]
+                                          : (nb > 1 ? beatCs[static_cast<size_t>(nb - 1)] - beatCs[static_cast<size_t>(nb - 2)] : 50.0);
+            changeCs.push_back(beatCs[static_cast<size_t>(k)] + frac * len);
+        }
+        const auto shown = chordRateShown(changeCs, beatCs);
+        for (size_t i = 0; i < st.chords.size(); ++i)
+            st.chords[i].shown = shown[i];
     }
     // the clock in beats: past the last committed beat, extrapolated at the last beat's length
     const double bl = beats[static_cast<size_t>(nb - 1)].t;
@@ -790,6 +850,14 @@ auto engrave(const ViewState &st) -> Engraving {
         eb.bass = std::move(V2.voice);
         out.bars.push_back(std::move(eb));
     }
+    // chord names off while they change too fast (ChordMark::shown): the symbol of a hidden chord is dropped
+    std::erase_if(symbols, [&](const Sym &sy) {
+        const ChordMark *at = nullptr;
+        for (const auto &c: chords)
+            if (c.s <= sy.tick)
+                at = &c;
+        return at != nullptr && ! at->shown;
+    });
     // one symbol per chord tick: on the staff whose note sounds there, else the first seen
     std::map<int, size_t> byTick;
     std::vector<Sym> uniq;

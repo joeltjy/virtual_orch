@@ -1,7 +1,7 @@
 // r66_probe: replay a session's piano through v1.6's model 2 (R66::HarmEngine + the real ONNX model) and write every
 // decision with its probabilities (HarmEngine::probe) for tools/r66_probe/viewer.html.
 //
-//   r66_probe --oplog oplog.jsonl.gz --out probe.jsonl [--model PATH.onnx] [--seed 1] [--quiet-ms 30]
+//   r66_probe --oplog oplog.jsonl.gz --out probe.jsonl [--model PATH.onnx] [--seed 1] [--quiet-ms 30] [--cpu] [--realtime]
 //
 // The oplog gives the keys (KEY_DOWN / KEY_UP, ms and cs), which model was on (RT_HYBRID), the pedal cuts (RT_CUT)
 // and model 1's notes (RT_NOTE of an m1 RT_DRAW), mirrored into model 2's context as the app does. Model 2 steps
@@ -17,6 +17,7 @@
 #include "VirtualOrch/reduction/R66OnnxModel.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <fstream>
 #include <map>
@@ -49,7 +50,7 @@ int main(int argc, char **argv) {
     const auto oplogPath = arg(a, "--oplog");
     const auto outPath = arg(a, "--out");
     if (oplogPath.isEmpty() || outPath.isEmpty()) {
-        std::printf("usage: r66_probe --oplog oplog.jsonl.gz --out probe.jsonl [--model PATH.onnx] [--seed 1] [--quiet-ms 30]\n");
+        std::printf("usage: r66_probe --oplog oplog.jsonl.gz --out probe.jsonl [--model PATH.onnx] [--seed 1] [--quiet-ms 30] [--cpu]\n");
         return 2;
     }
     const auto modelPath = arg(a, "--model",
@@ -58,6 +59,11 @@ int main(int argc, char **argv) {
                                    .getFullPathName());
     const auto seed = static_cast<uint64_t>(arg(a, "--seed", "1").getLargeIntValue());
     const double quietMs = arg(a, "--quiet-ms", "30").getDoubleValue();
+    // --realtime: the clock also moves by what each model step takes (as live: a proposal still being computed when
+    // the key comes is late); without it the model is instant
+    const bool realtime = a.contains("--realtime");
+    const bool cpu = a.contains("--cpu");
+    const double extraStepMs = arg(a, "--step-ms", "0").getDoubleValue(); // --realtime: each step also takes this long (a slow GPU) // the app may hold the GPU (its batched calls then fail for memory)
 
     // ---- the oplog
     std::vector<Rec> recs;
@@ -105,7 +111,7 @@ int main(int argc, char **argv) {
     // ---- model 2
     R66::OnnxModel model;
     std::string error;
-    if (! model.init(modelPath.toStdString(), error, 0, true, R66H::kVocab)) {
+    if (! model.init(modelPath.toStdString(), error, 0, ! cpu, R66H::kVocab)) {
         std::printf("model: %s\n", error.c_str());
         return 1;
     }
@@ -113,6 +119,8 @@ int main(int argc, char **argv) {
     engine.setModel(&model);
     engine.setSeed(seed);
     engine.setPedal(false);
+    engine.setMelPhrase(arg(a, "--melphr", "0.3").getDoubleValue()); // the app's "model2MelPhrase"
+    engine.setMelCont(arg(a, "--melcont", "1.1").getDoubleValue());  // the app's "model2MelCont" (1.1 = off)
     engine.setGroupTiming(quietMs, 10);
     double wall = t0;
     engine.msClock = [&] { return wall; };
@@ -126,7 +134,8 @@ int main(int argc, char **argv) {
     size_t i = 0;
     const double end = ev.empty() ? t0 : ev.back().ms + 3000;
     int lastPct = -1;
-    for (wall = t0; wall <= end; wall += 2.0) {
+    double stepMs = 0.0;
+    for (wall = t0; wall <= end; wall += 2.0 + (realtime ? stepMs : 0.0)) {
         const auto cs = static_cast<int32_t>(std::floor((wall - t0) / 10.0));
         for (; i < ev.size() && ev[i].ms <= wall; ++i) {
             const auto &v = ev[i].v;
@@ -158,7 +167,7 @@ int main(int argc, char **argv) {
                 engine.dropGeneratedFrom(static_cast<int>(v["from"]));
             } else if (op == "RT_NOTE") {
                 const auto r = v["r"].toString();
-                if (m1.count(r) != 0 && ! m2On)
+                if (! m2On && (m1.count(r) != 0 || v["model"].toString().isEmpty() || v["model"].toString() == "m1"))
                     engine.mirror(v["onset"], v["dur"], v["pitch"], v["vel"], false, -1);
             } else if (op == "RT_DRAW" && v["model"].toString() == "m2") {
                 line("{\"ev\":\"live\",\"t\":" + std::to_string(static_cast<int>(v["onset"])) + ",\"d\":"
@@ -166,7 +175,13 @@ int main(int argc, char **argv) {
                      + ",\"kind\":\"" + v["kind"].toString().toStdString() + "\"}");
             }
         }
+        const auto tStep = std::chrono::steady_clock::now();
         const auto o = m2On ? engine.step(cs) : engine.absorb(cs, true);
+        stepMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tStep).count();
+        if (m2On && extraStepMs > 0.0 && stepMs > 0.5)
+            stepMs += extraStepMs; // a step that ran the model
+        if (m2On && realtime && stepMs > 0.5)
+            line("{\"ev\":\"step\",\"now\":" + std::to_string(cs) + ",\"ms\":" + std::to_string(stepMs) + "}");
         for (const auto &n: o.notes) {
             sent[n.eventId] = {n.onsetCs, n.durationCs};
             line("{\"ev\":\"note\",\"now\":" + std::to_string(cs) + ",\"id\":" + std::to_string(n.eventId) + ",\"kind\":\""
@@ -193,6 +208,8 @@ int main(int argc, char **argv) {
     const auto &st = engine.stats();
     std::printf("proposals %d held %d sounded %d dropNoCandidate %d dropMinP %d melPre %d melAfter %d cutClash %d\n", st.proposals,
                 st.held, st.soundedHeld, st.dropNoCandidate, st.dropMinP, st.melPre, st.melAfter, st.cutClash);
+    std::printf("melCont %d melContNone %d\n", st.melCont, st.melContNone);
+    std::printf("model_ms %.0f topk_calls %d topk_ms %.0f topk_model_ms %.0f\n", st.modelMs, st.topkCalls, st.topkMs, st.topkModelMs);
     out.close();
     std::fflush(stdout);
     std::_Exit(0); // as sample_render: skip the ONNX / JUCE teardown (it crashed at exit)

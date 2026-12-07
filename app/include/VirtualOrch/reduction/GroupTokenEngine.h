@@ -106,6 +106,8 @@ public:
     auto estimatedKey(int32_t atCs) const -> int32_t;
     static constexpr int32_t kOnsetMax = 9999;
     static constexpr int32_t kDur0 = 10000;
+    /** No orchestra note in the context under 100 ms (Joel, Dec 6 2026): cuts are written as at least this. */
+    static constexpr int32_t kContextMinCs = 10;
     static constexpr int32_t kPiano0 = 11000;
     static constexpr int32_t kOrch0 = 11128;
     static constexpr int32_t kVel0 = 11640;
@@ -412,6 +414,8 @@ public:
         bool logitTd = false;
         float pitchTau = DensePitchBias::TauBase;
         float pitchTauPrime = DensePitchBias::TauBase;
+        /** v1.6 cont (melodySplit): the melody-only pitch bias's base τ / τ′ (DensePitchBias::MelodyPitchBias); 0 off. */
+        float melodyPitchTau = 0.0f;
         float durationTau = DenseDurationBias::TauBase;
         float durationTauPrime = DenseDurationBias::TauPrimeBase;
         /** The duration bias over coarse, roughly log-spaced bins (DenseDurationBias::CoarseEdgesCs) instead of
@@ -432,6 +436,13 @@ public:
          * accompaniment items, each above the last bass; no melody after an accompaniment item.
          */
         bool melodySplit = false;
+        /**
+         * With melodySplit (Joel, Dec 6 2026): an accompaniment item whose top (TOP, else its bass) is above the melody
+         * line (the latest melody note at or before its onset, within kMelodyLineCs) ends no later than that melody
+         * note, and lasts at least minDurationCs. Shortens only. A long note held over the tune covered it (16:21 log:
+         * ~170 long orchestra notes above the melody, nearly all chord groups).
+         */
+        bool capAboveMelody = true;
         /** cont_r5: a TOP token after an accompaniment group's SHAPE ([BASS][SHAPE x N][TOP][vel]); masked to the bass-top
          *  spans topBank has for that SHAPE x N (none: the shape's pitch classes up to 3 octaves above the bass). */
         bool groupTop = false;
@@ -470,6 +481,7 @@ public:
         int waitSnaps = 0; // fired on another of the top-K WAIT lengths (the WAIT rewritten)
         int cutNotes = 0;         // generated notes cut by an earlier piano onset
         int lateMerges = 0;       // mergeLateNotes: late notes merged into a closed group's onset
+        int cappedAboveMelody = 0; // capAboveMelody: accompaniment items shortened to the melody note under them
         int waitsDropped = 0;     // dropWaitOnsets: WAITs the piano played through, dropped
         int anticipated = 0;      // fires scored against an anticipation
         int antTop1 = 0;
@@ -659,6 +671,7 @@ public:
 private:
     /** Chord: a chord-token block [CHORD][SDUR][BASS][SVEL] (token, durationCs = q, pitch = bass, velocity = v). */
     enum class Kind { Piano, Orch, Wait, Count, Expired, Chord, Late };
+    static constexpr int32_t kMelodyLineCs = 200; // capAboveMelody: a melody note older than this is no line
     struct Item {
         Kind kind = Kind::Piano;
         int32_t onsetCs = 0; // absolute (WAIT / COUNT / EXPIRED / LATE: the time they refer to)
@@ -876,6 +889,8 @@ private:
     /** A precomputed branch's notes committed at a fire: the τ schedulers count them, as a decoded fire's. */
     auto countCommittedForBias(int32_t onsetCs, int notes) -> void;
     DensePitchBias::PitchTauScheduler pitchScheduler;
+    DensePitchBias::MelodyPitchBias melodyBias; // cfg.melodyPitchTau
+    [[nodiscard]] auto melodyLine() const -> DensePitchBias::MelodyPitchBias::Line;
     DenseDurationBias::DurationTauScheduler durationScheduler;
     double sensitivitySum = 0.0;
     int sensitivityDraws = 0;

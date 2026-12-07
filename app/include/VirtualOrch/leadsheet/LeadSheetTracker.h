@@ -162,6 +162,8 @@ public:
 
     auto noteOn(double t, int64_t id, int pitch, int velocity) -> void;
     auto noteOff(double t, int64_t id) -> void;
+    /** The key the chords are named in from now on (none: the prototype's choice; Dec 6 2026). */
+    auto setKey(std::optional<chords::KeyContext> key) -> void { chordKey = key; }
     auto advance(double t) -> void;
     /** End of input: advance 5 s past t and flush the chord decoder (as the prototype's finish). */
     auto finish(double t) -> void;
@@ -216,6 +218,7 @@ private:
     std::vector<MelodyNote> melodyNotes;
     std::vector<int64_t> skyIds;
     chords::OnlineViterbi vit;
+    std::optional<chords::KeyContext> chordKey;
     struct Unit {
         double start, end;
         bool onBeat, empty;
@@ -243,6 +246,8 @@ public:
     auto noteOn(int64_t id, double on, int pitch, int velocity) -> void;
     /** The release; as run_notes, never earlier than 10 ms after the onset. */
     auto noteOff(int64_t id, double off) -> void;
+    /** The chord key from t on (in time order with the notes). */
+    auto setKey(double t, std::optional<chords::KeyContext> key) -> void;
     /** Both at once (the notes of a finished performance). */
     auto addNote(int64_t id, double on, double off, int pitch, int velocity) -> void {
         noteOn(id, on, pitch, velocity);
@@ -258,7 +263,7 @@ public:
 private:
     struct Event {
         double t;
-        int kind; // 0 = off, 1 = on
+        int kind; // 0 = off, 1 = on, 2 = key (pitch: tonic or -1, velocity: minor)
         int64_t seq;
         int64_t id;
         int pitch;

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 #include "VirtualOrch/reduction/DenseTypes.h"
@@ -136,6 +137,30 @@ private:
     bool hasS = false;
     bool hasDeltas = false;
     bool hasScheduleNow = false;
+};
+
+/**
+ * The melody-only pitch bias (Joel, Dec 6 2026; hybrid v1.6 models 1 and 2): the same τ (pitch) and τ′ (interval)
+ * terms and schedule, on the melody line alone (its notes' onsets and pitches, in order) and on the melody's 128 note
+ * logits alone, from a small base (MelodyTauBase) so it hardly moves ordinary melodies; the ramp (x2 per 10 notes
+ * after the hold, at most x8) catches long scales and arpeggios, whose intervals repeat. The melody's total
+ * probability is kept: it changes which melody note, never whether one.
+ */
+inline constexpr float MelodyTauBase = 0.05f;
+
+class MelodyPitchBias {
+public:
+    using Line = std::vector<std::pair<int32_t, int32_t>>; // (onset cs, pitch), in onset order
+    /** On logits[base + p] (p 0..127) for a melody note at nowCs; returns the τ / τ′ used (none applied: tauBase <= 0). */
+    auto apply(std::vector<float> &logits, size_t base, const Line &line, int32_t nowCs, float tauBase)
+        -> PitchTauScheduler::Result;
+    /** A melody note was kept at nowCs (line: the notes before it): one note on the ramp. */
+    auto count(const Line &line, int32_t nowCs, float tauBase) -> void;
+    auto reset() -> void { scheduler.reset(); }
+    [[nodiscard]] static auto window(const Line &line, int32_t nowCs) -> PitchWindowStats;
+
+private:
+    PitchTauScheduler scheduler;
 };
 
 } // namespace DensePitchBias

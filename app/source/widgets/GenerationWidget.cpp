@@ -1,6 +1,7 @@
 #include "VirtualOrch/widgets/GenerationWidget.h"
 
 #include "VirtualOrch/AppSession.h"
+#include "VirtualOrch/UserSettings.h"
 #include "VirtualOrch/ui/UiConstants.h"
 
 GenerationWidget::GenerationWidget(AppSession &sessionIn)
@@ -24,6 +25,26 @@ GenerationWidget::GenerationWidget(AppSession &sessionIn)
     timeLabel.setFont(juce::Font(UiConstants::workspaceGenerationClockFontHeight));
     timeLabel.setInterceptsMouseClicks(false, false);
     body.addAndMakeVisible(timeLabel);
+
+    // hybrid v1.6: the melody-only pitch bias (Joel, Dec 6 2026), a saved setting
+    melodyBiasToggle.setTooltip("Hybrid v1.6, both models: a mild pitch / interval bias on the melody notes only, which "
+                                "grows on long scales and arpeggios (base tau in the preset: melodyPitchTau)");
+    melodyBiasToggle.setToggleState(UserSettings::melodyPitchBias(), juce::dontSendNotification);
+    melodyBiasToggle.onClick = [this] {
+        UserSettings::setMelodyPitchBias(melodyBiasToggle.getToggleState());
+        session.saveUserSettings();
+    };
+    body.addAndMakeVisible(melodyBiasToggle);
+
+    // hybrid v1.6 model 2: R106 phrase continuation (Joel, Dec 7 2026), a saved setting
+    melodyContToggle.setTooltip("Hybrid v1.6, model 2: when a melody note ends, offer the next one right at its end, kept "
+                                "if p(melody) >= the preset's model2MelCont (0.5)");
+    melodyContToggle.setToggleState(UserSettings::melodyContinuation(), juce::dontSendNotification);
+    melodyContToggle.onClick = [this] {
+        UserSettings::setMelodyContinuation(melodyContToggle.getToggleState());
+        session.saveUserSettings();
+    };
+    body.addAndMakeVisible(melodyContToggle);
 
     updateTimeDisplay();
     startTimer(UiConstants::workspaceGenerationClockTimerIntervalMs);
@@ -53,6 +74,9 @@ auto GenerationWidget::resized() -> void {
     area.removeFromTop(UiConstants::workspaceGenerationControlGap);
     timeLabel.setBounds(area.removeFromTop(
         juce::roundToInt(static_cast<float>(UiConstants::workspaceGenerationClockHeight) * getTextScale())));
+    area.removeFromTop(UiConstants::workspaceGenerationControlGap);
+    melodyBiasToggle.setBounds(area.removeFromTop(24));
+    melodyContToggle.setBounds(area.removeFromTop(24));
 }
 
 auto GenerationWidget::textScaleChanged() -> void {
@@ -62,6 +86,10 @@ auto GenerationWidget::textScaleChanged() -> void {
 
 auto GenerationWidget::timerCallback() -> void {
     updateTimeDisplay();
+    if (melodyBiasToggle.getToggleState() != UserSettings::melodyPitchBias())
+        melodyBiasToggle.setToggleState(UserSettings::melodyPitchBias(), juce::dontSendNotification);
+    if (melodyContToggle.getToggleState() != UserSettings::melodyContinuation())
+        melodyContToggle.setToggleState(UserSettings::melodyContinuation(), juce::dontSendNotification);
 }
 
 auto GenerationWidget::updateTimeDisplay() -> void {

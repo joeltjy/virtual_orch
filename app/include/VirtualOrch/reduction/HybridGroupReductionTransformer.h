@@ -136,25 +136,53 @@ public:
     /** v1.6: model 2's pedal notes (checkpoint JSON "model2Pedal", default false: Joel, Dec 6 2026, melody and chords
      *  only for now). Applied at the next stream reset (Start). */
     auto setModel2Pedal(bool on) -> void { model2Pedal.store(on); }
-    /** v1.6: model 2's new-phrase threshold (R105; checkpoint JSON "model2MelPhrase", default 0.5; the Reduction
-     *  Temperature widget's "New phrase" slider). Applied at model 2's next step. */
+    /** v1.6: model 2's new-phrase threshold (R105; checkpoint JSON "model2MelPhrase"; the Reduction Temperature
+     *  widget's "New phrase" slider). Applied at model 2's next step. Default 0.3 (Joel, Dec 6 2026: at samplingV2's 0.5
+     *  the melody hardly started); the phrase-continuation threshold (R106, "model2MelCont") likewise 0.3. */
+    auto setModel2MelCont(float p) -> void { model2MelCont.store(p); }
+    [[nodiscard]] auto getModel2MelCont() const -> float { return model2MelCont.load(); }
     auto setModel2MelPhrase(float p) -> void { model2MelPhrase.store(p); }
+    /** v1.6: R105's threshold for model 2's first melody note after each switch into simultaneous mode (checkpoint
+     *  JSON "model2FirstMelPhrase", default 0.1; Joel, Dec 7 2026: lock in to a melody sooner); then model2MelPhrase. */
+    auto setModel2FirstMelPhrase(float p) -> void { model2FirstMelPhrase.store(p); }
+    [[nodiscard]] auto getModel2FirstMelPhrase() const -> float { return model2FirstMelPhrase.load(); }
+    /** v1.6: the melody-only pitch bias's base τ / τ′, both models (checkpoint JSON "melodyPitchTau", default 0.05);
+     *  applied while UserSettings::melodyPitchBias() is on (the switch in the Generation widget). */
+    auto setMelodyPitchTau(float tau) -> void { melodyPitchTau.store(tau); }
+    [[nodiscard]] auto melodyPitchTauNow() const -> float;
     [[nodiscard]] auto getModel2MelPhrase() const -> float { return model2MelPhrase.load(); }
-    /** v1.6: model 2's mix (Joel, Dec 6 2026: a decent melody under chords too loud). Each melody note's velocity +
-     *  melodyBoost (default 8); a chord note's x chordGain (default 0.7, ~ -6 dB; after the / sqrt(n)) only while a
-     *  melody is playing (a melody note sounds at its onset or ended <= 30 cs before: R66H::kPhraseGap), else its
-     *  velocity is kept. Checkpoint
-     *  JSON "model2ChordGain" / "model2MelodyBoost"; live: the Reduction Temperature widget. Only what is played: the
-     *  models' contexts keep the model's own velocity. */
-    auto setModel2ChordGain(float g) -> void { model2ChordGain.store(g); }
-    [[nodiscard]] auto getModel2ChordGain() const -> float { return model2ChordGain.load(); }
-    auto setModel2MelodyBoost(int32_t v) -> void { model2MelodyBoost.store(v); }
-    [[nodiscard]] auto getModel2MelodyBoost() const -> int32_t { return model2MelodyBoost.load(); }
-    /** The velocity a model 2 note is played at: r66_decode.write's (level + 10, 20..127; a chord note of a group of
-     *  n > 1 voiced notes / sqrt(n), at least 20), then the mix (melody + melodyBoost; a chord x chordGain if
-     *  underMelody; 1..127). */
-    [[nodiscard]] static auto model2Velocity(int32_t level, R66::Kind kind, int32_t groupSize, float chordGain, int32_t melodyBoost,
-                                             bool underMelody = true) -> int32_t;
+    /**
+     * v1.6: model 2's mix, relative to the pianist (Joel, Dec 6 2026). With p the median velocity of the piano's recent
+     * keys and v the model's own (r66_decode.write's), a note plays at p + (v - p) x k: chords k = chordRel (default
+     * 1.5), never above p (Joel, Dec 6 2026: a chord the model makes louder than the pianist plays at p, a softer one
+     * further down), the melody k = melodyRel (default 1.5: further from it), never below p, at most melodyCap
+     * (120). The pedal plays at v. Checkpoint JSON "model2ChordRel" / "model2MelodyRel" / "model2MelodyCap"; live: the
+     * Reduction Temperature widget. Only what is played: the models' contexts keep v. Before: chords x 0.7 under a
+     * melody, then x 1.2; melody + 8.
+     */
+    auto setModel2ChordRel(float k) -> void { model2ChordRel.store(k); }
+    [[nodiscard]] auto getModel2ChordRel() const -> float { return model2ChordRel.load(); }
+    auto setModel2MelodyRel(float k) -> void { model2MelodyRel.store(k); }
+    [[nodiscard]] auto getModel2MelodyRel() const -> float { return model2MelodyRel.load(); }
+    auto setModel2MelodyCap(int32_t v) -> void { model2MelodyCap.store(v); }
+    [[nodiscard]] auto getModel2MelodyCap() const -> int32_t { return model2MelodyCap.load(); }
+    /** The piano's recent median velocity (the last 64 keys of the last 30 s; 64 before any). */
+    [[nodiscard]] auto pianoMedianVelocity() const -> int32_t;
+    static constexpr int32_t kPianoMedianKeys = 64;
+    static constexpr int64_t kPianoMedianMs = 30000;
+    static constexpr int32_t kPianoMedianDefault = 64;
+    /** r66_decode.write's velocity (level + 10, 20..127; a chord note of a group of n > 1 voiced notes / sqrt(n), at
+     *  least 20): v, what the contexts get. */
+    [[nodiscard]] static auto model2ContextVelocity(int32_t level, R66::Kind kind, int32_t groupSize) -> int32_t;
+    /** The velocity a model 2 note is played at: p + (v - p) x k (chords chordRel, melody melodyRel and at most
+     *  melodyCap; the pedal v), 1..127. */
+    [[nodiscard]] static auto model2Velocity(int32_t level, R66::Kind kind, int32_t groupSize, int32_t pianoMedian, float chordRel,
+                                             float melodyRel, int32_t melodyCap) -> int32_t;
+    /** Both models' mix (Joel, Dec 6 2026): v, the model's own velocity, played at p + (v - p) x k. The melody: k =
+     *  melodyRel, never below p, at most melodyCap; the rest (chords, groups, lone notes): k = chordRel, never above p.
+     *  1..127. */
+    [[nodiscard]] static auto mixVelocity(int32_t v, bool melody, int32_t pianoMedian, float chordRel, float melodyRel,
+                                          int32_t melodyCap) -> int32_t;
     /** Tests: v1.6's model 1 backend and model 2 (owned). */
     auto initV16WithModels(std::unique_ptr<StreamingKv::Backend> silent, std::unique_ptr<R66::Model> harm) -> void;
     /** Tests: other backends (owned). */
@@ -221,6 +249,8 @@ public:
     /** A short WAIT's orchestra note: at its predicted onset (false) or at a redrawn onset (true). */
     auto setShortWaitRedraw(bool on) -> void { shortWaitRedraw.store(on); }
     [[nodiscard]] auto usesSilentModel() const -> bool { return silentActive.load(); }
+    /** Model 1 holds while the piano plays (UserSettings::silentModelOnlyInSilence; tests). */
+    [[nodiscard]] auto heldForPiano() const -> bool { return silentHeldForPiano; }
     [[nodiscard]] auto reason() const -> Reason { return reasonValue.load(); }
     /** ms the pianist has been playing (-1 = not playing): the Active Model widget's progress to model 2. */
     [[nodiscard]] auto playingForMs() const -> int64_t { return playingForValue.load(); }
@@ -274,15 +304,21 @@ private:
     auto applyHarmUpdates(const std::vector<R66::HarmEngine::Update> &updates) -> void;
     /** v1.6: a sent token gets a shorter length (TokenUpdate to the OT, the history, both contexts). */
     /** A sent note's new length (a cut; with longer, R104's legato may also lengthen it): OT, playback, both contexts. */
-    auto shortenSent(Token &old, int32_t durationCs, bool longer = false) -> void;
+    /** contexts false: only what plays (the OT, the playback, the record) changes; model 1's context keeps the length. */
+    auto shortenSent(Token &old, int32_t durationCs, bool longer = false, bool contexts = true) -> void;
     /** v1.6: model 1's sent note joins model 2's context (a group: its voiced pitches). */
-    auto mirrorIntoHarm(const Token &sent, bool melody) -> void;
+    auto mirrorIntoHarm(const Token &sent, bool melody, int32_t contextVelocity) -> void; // model 1's own velocity, not the mix
     std::atomic<bool> model1Melody{false};
     std::atomic<bool> model1Top{false};
     std::atomic<bool> model2Pedal{false};
-    std::atomic<float> model2MelPhrase{0.5f};
-    std::atomic<float> model2ChordGain{0.7f};
-    std::atomic<int32_t> model2MelodyBoost{8};
+    std::atomic<float> model2MelPhrase{0.3f};
+    std::atomic<float> model2FirstMelPhrase{0.1f};
+    std::atomic<float> melodyPitchTau{0.05f};
+    std::atomic<float> model2MelCont{0.5f};
+    std::atomic<float> model2ChordRel{1.5f};
+    std::atomic<float> model2MelodyRel{1.5f};
+    std::atomic<int32_t> model2MelodyCap{120};
+    std::deque<std::pair<int64_t, int32_t>> pianoVelocities; // (wall ms, velocity) of the piano's recent keys
     auto recordDelay(int32_t onsetCs, bool model2) -> void;
     mutable std::mutex delayMutex;
     std::deque<DelaySample> delays;
@@ -385,6 +421,8 @@ private:
     std::shared_ptr<const GroupChord::VoicingBankV4> voicings;
     int64_t playingSinceMs = -1;
     bool silentHeldForPiano = false; // UserSettings::silentModelOnlyInSilence: model 1 holds while the piano plays
+    bool pedalGo = false;         // the pedal was pressed: no kStopMs tail until a key goes down after it (updateHybrid)
+    bool pedalSawRelease = false; // ... no key was down at some point since the press
     std::atomic<int64_t> playingForValue{-1};
     uint64_t silentSeed = 0; // random per run (threadRun); fixed in tests
     uint64_t waitSeed = 1;
@@ -415,6 +453,7 @@ private:
     struct ItemRecord {
         int32_t onsetCs = 0;
         int32_t notes = 1; // a plain note 1, a group its N
+        bool melody = false; // v1.6 cont: a melody note: an onset for OD, never an item for CD (B, N)
     };
     std::mutex itemMutex;
     std::deque<ItemRecord> itemRecords; // the reduction's items, for OD / B / N
@@ -428,6 +467,8 @@ private:
         }
     };
     std::optional<DensityTargets> lastDensityTargets;
+    std::atomic<bool> model2OnGpu{true};      // v1.6: model 2's ONNX session got CUDA (else model 1 keeps playing)
+    std::atomic<bool> model2CpuLogged{false};
     auto resetDensityLevers(const DensityTargets &to) -> void;
     std::atomic<bool> tdResetRequested{false};
     std::atomic<bool> tdSoftResetRequested{false};

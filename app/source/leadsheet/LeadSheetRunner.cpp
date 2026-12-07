@@ -40,6 +40,11 @@ auto LeadSheetRunner::noteOff(int64_t id, double offS) -> void {
     push({Command::Kind::Off, id, offS});
 }
 
+auto LeadSheetRunner::setKey(double tS, std::optional<chords::KeyContext> key) -> void {
+    // pitch: tonic or -1, velocity: minor
+    push({Command::Kind::Key, 0, tS, key.has_value() ? key->tonic : -1, key.has_value() && key->minor ? 1 : 0});
+}
+
 auto LeadSheetRunner::advanceTo(double nowS) -> void {
     push({Command::Kind::Advance, 0, nowS});
 }
@@ -149,6 +154,10 @@ auto LeadSheetRunner::loop() -> void {
             case Command::Kind::Off:
                 feeder->noteOff(c.id, c.t);
                 break;
+            case Command::Kind::Key:
+                feeder->setKey(c.t, c.pitch >= 0 ? std::optional<chords::KeyContext>{chords::KeyContext{c.pitch, c.velocity != 0}}
+                                                 : std::nullopt);
+                break;
             case Command::Kind::Advance:
                 feeder->advanceTo(c.t);
                 heardT = std::max(heardT, c.t);
@@ -172,6 +181,10 @@ auto LeadSheetRunner::loop() -> void {
             if (futureChanged || heardChanged || fresh || ! lastSpeculative || (advanced && t0 - lastSpec >= kSpecEvery)) {
                 TrackerFeeder spec = *feeder; // the checkpoint: everything heard
                 for (const auto &n: *fut) {
+                    if (n.heldOnly) {
+                        spec.noteOff(n.id, n.off); // sounding now: its release, as planned
+                        continue;
+                    }
                     spec.noteOn(n.id, n.on, n.pitch, n.velocity);
                     if (n.off > n.on)
                         spec.noteOff(n.id, n.off);

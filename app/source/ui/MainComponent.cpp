@@ -1,3 +1,4 @@
+#include "VirtualOrch/AccompanimentMix.h"
 #include "VirtualOrch/reduction/ChordTemplates.h"
 #include "VirtualOrch/ui/MainComponent.h"
 
@@ -566,6 +567,16 @@ MainComponent::MainComponent(AppSession &sessionIn) : session(sessionIn) {
         stop();
         updateModel(true);
     };
+
+    addAndMakeVisible(sweepButton);
+    sweepButton.setTooltip("Plays every output channel, its lowest to highest allowed pitch, to check each one sounds");
+    sweepButton.onClick = [this] {
+        if (sweep != nullptr)
+            stopSweep();
+        else
+            startSweep();
+    };
+    sweepTimer.fn = [this] { sweepStep(); };
 
     addAndMakeVisible(modelConfigurationButton);
     modelConfigurationButton.onClick = [this] {
@@ -1523,11 +1534,21 @@ void MainComponent::updateModel(const bool loadDefaultPreset) {
                                        static_cast<bool>(parsedJson.getProperty("model1Top", false)));
                     // model 2's pedal notes: off by default (melody and chords only, Dec 6 2026)
                     hy.setModel2Pedal(static_cast<bool>(parsedJson.getProperty("model2Pedal", false)));
-                    // R105's new-phrase threshold (0.5 = samplingV2); live: the Reduction Temperature widget
-                    hy.setModel2MelPhrase(static_cast<float>(static_cast<double>(parsedJson.getProperty("model2MelPhrase", 0.5))));
-                    // model 2's mix: chord notes x gain, melody + boost (live: the Reduction Temperature widget)
-                    hy.setModel2ChordGain(static_cast<float>(static_cast<double>(parsedJson.getProperty("model2ChordGain", 0.7))));
-                    hy.setModel2MelodyBoost(static_cast<int>(parsedJson.getProperty("model2MelodyBoost", 8)));
+                    // R105's new-phrase and R106's continuation thresholds (samplingV2 0.5; 0.3 since Dec 6 2026); live:
+                    // the Reduction Temperature widget's "New phrase"
+                    hy.setModel2MelPhrase(static_cast<float>(static_cast<double>(parsedJson.getProperty("model2MelPhrase", 0.3))));
+                    // Accompaniment mode's balance at the outputs (Dec 7 2026): the orchestra quieter, the piano louder
+                    AccompanimentMix::orchestraGain.store(static_cast<float>(static_cast<double>(parsedJson.getProperty("accompanimentOrchestraGain", 0.7))));
+                    AccompanimentMix::pianoGain.store(static_cast<float>(static_cast<double>(parsedJson.getProperty("accompanimentPianoGain", 1.25))));
+                    // the first melody after each switch into simultaneous mode: a lower threshold (Dec 7 2026)
+                    hy.setModel2FirstMelPhrase(static_cast<float>(static_cast<double>(parsedJson.getProperty("model2FirstMelPhrase", 0.1))));
+                    hy.setMelodyPitchTau(static_cast<float>(static_cast<double>(parsedJson.getProperty("melodyPitchTau", 0.05))));
+                    hy.setModel2MelCont(static_cast<float>(static_cast<double>(parsedJson.getProperty("model2MelCont", 0.5))));
+                    // model 2's mix relative to the piano's median velocity p: p + (v - p) x k (live: the Reduction
+                    // Temperature widget)
+                    hy.setModel2ChordRel(static_cast<float>(static_cast<double>(parsedJson.getProperty("model2ChordRel", 1.5))));
+                    hy.setModel2MelodyRel(static_cast<float>(static_cast<double>(parsedJson.getProperty("model2MelodyRel", 1.5))));
+                    hy.setModel2MelodyCap(static_cast<int>(parsedJson.getProperty("model2MelodyCap", 120)));
                 }
                 hy.setWaitMode(static_cast<GroupTokenEngine::Mode>(InformativeWaitReductionTransformer::modeFromName(
                     parsedJson.getProperty("iwMode", "unconstrained").toString())));
@@ -2008,7 +2029,9 @@ void MainComponent::resized() {
     auto logitTdArea = area.removeFromTop(36).removeFromRight(getWidth() - 150).reduced(8);
     logitTd.setBounds(logitTdArea.withTrimmedLeft(80));
 
-    outputList.setBounds(area.removeFromTop(36).removeFromRight(getWidth() - 150).reduced(8));
+    auto outputArea = area.removeFromTop(36).removeFromRight(getWidth() - 150).reduced(8);
+    sweepButton.setBounds(outputArea.removeFromRight(240).withTrimmedLeft(20));
+    outputList.setBounds(outputArea);
 
     if (enableOscConfig) {
         oscIp.setVisible(true);
@@ -2051,6 +2074,54 @@ void MainComponent::resized() {
 
     saveLastGenButton.setBounds(area.removeFromBottom(40).reduced(8));
 
+}
+
+// The sound check: one note per tick, each channel from its lowest to its highest allowed pitch, a rest between
+// channels. It plays through whatever output is selected (also while a run plays; its notes then mix in).
+void MainComponent::startSweep() {
+    if (session.outputProcessor == nullptr) {
+        sweepButton.setButtonText("No output selected");
+        return;
+    }
+    sweep = std::make_unique<ChannelSweep::Runner>();
+    SessionLog::add("SWEEP", "channel sweep started");
+    sweepTimer.startTimer(70); // ~55 s for all 16 channels
+    sweepStep();
+}
+
+void MainComponent::stopSweep() {
+    sweepTimer.stopTimer();
+    if (sweep != nullptr && session.outputProcessor != nullptr) {
+        const auto s = sweep->release();
+        if (s.off)
+            session.outputProcessor->send(NoteOffEvent{.instrument = s.offLocalId, .note = s.offPitch});
+    }
+    sweep.reset();
+    sweepButton.setButtonText("Sweep channels");
+}
+
+void MainComponent::sweepStep() {
+    if (sweep == nullptr)
+        return;
+    auto *out = session.outputProcessor.get();
+    if (out == nullptr) { // the output was changed: its notes were cleared with it
+        sweep.reset();
+        sweepTimer.stopTimer();
+        sweepButton.setButtonText("Sweep channels");
+        return;
+    }
+    const auto s = sweep->next();
+    if (s.off)
+        out->send(NoteOffEvent{.instrument = s.offLocalId, .note = s.offPitch});
+    if (s.on) {
+        out->send(NoteOnEvent{.instrument = s.channel.localId, .note = s.pitch, .velocity = 90.0f / 127.0f});
+        sweepButton.setButtonText("Stop sweep (ch " + juce::String(s.channel.channel) + " " + s.channel.name + " "
+                                  + juce::MidiMessage::getMidiNoteName(s.pitch, true, true, 4) + ")");
+    }
+    if (sweep->done() && ! s.on) {
+        SessionLog::add("SWEEP", "channel sweep finished");
+        stopSweep();
+    }
 }
 
 void MainComponent::updateOutputProcessor() {

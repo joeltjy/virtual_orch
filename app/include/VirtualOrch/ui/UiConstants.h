@@ -220,6 +220,8 @@ inline constexpr const char *workspaceAddMenuWaitVisualizerItem = "WAIT Visualiz
 inline constexpr const char *workspaceInputViewName = "InputView";
 inline constexpr const char *workspaceOrchestrationDebugViewName = "OrchestrationDebug";
 inline constexpr const char *workspacePerformanceViewName = "PerformanceView";
+/** The view the app opens with when none is set with Set Default (Joel, Dec 6 2026; was PerformanceView). */
+inline constexpr const char *workspaceStudyViewName = "StudyView";
 /** Text size of the PerformanceView's widgets (not the seating plan): read by an audience. */
 inline constexpr float performanceTextScale = 2.2f;
 inline constexpr int workspaceInputViewTokenRollX = 40;

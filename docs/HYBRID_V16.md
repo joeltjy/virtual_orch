@@ -117,7 +117,7 @@ This is the model of orchestration `docs/v1.6_simultaneous_docs.md` (R100, R101)
 - **R97:** within an octave of the previous melody note when possible.
 - **R82 + R99:** no melody start a semitone from the piano, a sounding group or the pedal.
 - **R98:** a melody note sounding over a piano onset that now clashes ends there, and its rest moves to the nearest non-clashing pitch (ties: in the sounding harmony first, then upward).
-- **R102:** no melody note or piece under 8 cs; lengths are redrawn ≥ 8.
+- **R102:** no melody note or piece under 10 cs (8 until Dec 6 2026, night); lengths are redrawn ≥ 10.
 - **R104 (legato 30):** a new melody note that starts 1–30 cs after the last melody note ends, while that note still sounds, holds the last note on to meet it (unless that breaks an invariant). The longer length reaches the OT, the playback and both contexts.
 - **R105 (new phrase 0.5):** a melody note with no melody sounding in the last 30 cs needs p(melody) ≥ 0.5 at its slot (summed over the allowed melody notes); otherwise melody is masked there.
   - **A setting (Dec 6 2026):** the threshold is the preset JSON's `"model2MelPhrase"` (default 0.5) and, live, the
@@ -132,6 +132,34 @@ This is the model of orchestration `docs/v1.6_simultaneous_docs.md` (R100, R101)
 **Output.**
 - Velocity is the model's level + 10, clamped to 20–127.
 - A chord's notes are divided by √n (minimum 20).
+
+## Model 2: melody and mix, live (Dec 6 2026, after the 15:10 and 15:54 logs)
+
+The melody was scattered and sparse (0.7-1.6 notes/s, phrases of 1-5 notes, notes held 1.4-2.2 s with gaps):
+- **A new melody note cuts the sounding one** (`HarmEngine::setMelodyCutMin`, `R66H::kMelCutMin` 25 cs). samplingV2
+  masks the melody until 5 cs before the sounding note ends. The model draws a note's length before it says melody,
+  often 1-2 s, then wants the next note much earlier (the 15:10 replay: 444 of 650 slots with p(melody) >= 0.3 masked
+  for this). Now, once the sounding note has played 25 cs, a new one may start and the old one ends at its onset. Its
+  tokens keep the length the model wrote (`Event::ctxD`), and the update is `keepContext`: neither model's context
+  is re-encoded, only what plays changes. Stats `melCut`. Live only: not in the Python replay.
+- **The first melody locks in sooner** (Dec 7 2026, Joel): from each switch into simultaneous mode until model 2's
+  first melody note plays, R105 uses "model2FirstMelPhrase" (0.1) instead of "model2MelPhrase"
+  (`HarmEngine::armFirstMelody` / `firstMelodyPlayed`; OpLog `M2_FIRST_MELODY` with `after_cs` since the switch).
+- **Thresholds 0.3** (samplingV2 0.5): a new phrase (R105, "model2MelPhrase", the "New phrase" slider). A phrase
+  continuing at its last note's end (R106, "model2MelCont"): 1.1 = off since Dec 6 2026, night (Joel: sounds better;
+  in the 22:54 run 58 of its 67 notes landed 40-150 ms off a piano onset). No slider.
+- **The mix is relative to the pianist.** With p the median velocity of the piano's last 64 keys (30 s; 64 before any)
+  and v the model's own (r66_decode.write's: level + 10, a chord note / sqrt(n)), a note plays at p + (v - p) x k:
+  chords k 1.5 ("model2ChordRel"; 0.7 until Dec 6 2026, night), never above p (Joel: below 1, k pulled a soft chord up
+  toward the piano, so "Chord x 0.35" made chords louder), the melody k 1.5 ("model2MelodyRel"), never below p and at
+  most 120 ("model2MelodyCap"); the
+  pedal at v; the contexts keep v. Live: the widget's "Chord x" / "Melody x". **Model 1 too** (Dec 6 2026, night;
+  `mixVelocity`): its melody (cont's melody instrument) by Melody x, never below p; the rest (groups, lone notes) by
+  Chord x, never above p; v is model 1's own velocity, which both contexts keep (model 2's mirror of model 1 too). Replaces chords x 0.7 under a melody,
+  then x 1.2 (chords played at a median 38 against the piano's 68), and melody + 8.
+- **Decisions in the oplog:** `M2_PROBE` (each proposal with when it was computed and how long that took, each onset
+  group, each match) and `M2_STEP` (a model 2 step of 20 ms or more). `tools/r66_probe` replays a log with the
+  probabilities (`--realtime` adds the model's time to the clock, `--cpu` when the app holds the GPU).
 
 ## Model 2: speed, onset groups, no pedal (Dec 6 2026)
 
@@ -178,3 +206,98 @@ Replaying the 09:52 piano part (95-127 s) through the engine with the real model
 - **Same-pitch overlaps** (`r66_decode.no_same_pitch_overlap`) are not merged: model 1's groups go out as one chord token, decoded at the OT and playback.
 - **The harmony label of a mirrored model-1 group** is a deterministic rule. The training labels (`harm_label.py`) also use evidence from the piano and a Viterbi pass.
 - **SIL_ON / SIL_OFF** are never inserted (a live mute could insert them).
+
+- **OD counts the melody again (Dec 6 2026, evening).** Every onset is one for OD; CD (B, N) stays on the accompaniment.
+- **Long notes above the melody (Dec 6 2026, model 1).** An accompaniment item whose top (its TOP, else its bass) is
+  above the melody line (the latest melody note at or before its onset, within 2 s) ends no later than that melody note,
+  and lasts at least the minimum duration. Shortens only, and the context gets the shortened length.
+  `Settings::capAboveMelody` (on), counted in `Stats::cappedAboveMelody`. The whole item is cut, its bass included.
+  Model 2 and the orchestration model's own voicing are not covered.
+
+### Dec 6 2026 (evening): held keys, orchestra minimum length
+
+- **Held keys count for model 2's harmony.** The 18:45 run played B4 + F#5 over a left hand holding D#3 + A#3 (D#m), 25
+  times: Bmaj7. The match check (R80 / R90 `fits`) used only the keys struck in the current 30 ms group, so a right hand
+  alternating F#4 / D#4 was all it saw. Now the piano there is the group struck plus every key still down, and an
+  off-onset group's harmony must fit the keys down too (`allowedNotes`, pianoFit). The invariant check itself still
+  writes piano notes 10 cs long, so its `invariant: true` in M2_PROBE does not see held keys.
+- **Orchestra notes sound at least 100 ms** (`OutputPlayback::kMinNoteCs`, every output): a note-off waits until 10 cs
+  after the onset, also after a duration update (the OT's clash release, model 2's cuts); a note on a channel and pitch
+  already sounding ends the old one, or merges into it when that one started under 10 cs ago (PLAY_MERGE), so an old
+  note-off never cuts a fresh note. Before, 4% of the 18:45 run's notes sounded under 40 ms (2.5% at 16:21; an earlier
+  19-32% figure was wrong): 77% of those started late and still ended at their planned end, the rest were cut.
+- **Model 2's latency (not fixed).** In the 18:45 run a chord proposal (the top-8 search for a held on-onset chord) took a
+  median 132 ms, up to 337 ms; model 2 cannot answer a key meanwhile. Matched chords went out a median 50 ms after the
+  first key, but 20% after more than 100 ms (up to 350 ms); a quarter of the melody notes were decided after their
+  onset (median 80 ms late), and only 19% of melody notes sounded within 30 ms of a piano onset.
+  Of the chord search's time (replay on the GPU, 221 searches, 65 ms each) 92% is model calls: 7 in a row (top 8
+  harmonies; bass, shape, top note, batched over the 8; then the precomputed melody's time, length and note).
+- **Model 2's invariant check never sees the piano**: `violations` counts the orchestra's own rules (each chord a chord,
+  no maj7 inside it, at most 2 groups per onset, pedal, melody). The orchestra against the piano is the piano fit, which
+  counts every key held (`piano`, from note-on / note-off). Piano events sit in model 2's tokens 10 cs long only because
+  its format is onset + length, written at the key-down.
+
+## Dec 6 2026 (night): the 5 cs and 8 grids at every model's input
+
+Joel: every velocity that enters any model's context is on the 8 grid (nearest multiple of 8, 0..120), and every
+duration that enters model 1 or IodPretrained is on the 5 cs grid. Model 2's own durations (and its piano notes' 10 cs)
+are left as written.
+- Model 1 (`GroupTokenEngine::tokens`): piano notes were already `q5` / `q8`; the orchestra items (its own, model 2's
+  mirrored, the shortened ones) are now `q5` / `q8` as written too, whatever set them.
+- Model 2 (`R66::snapVel`): the piano's velocity at `noteOn` and model 1's mirrored notes' velocity (`mirror`), in
+  `HarmEngine` and the v1.5 `Engine`. Before, the level was `v / 8` of the raw velocity (87 -> level 11; now 88 -> 12).
+- IodPretrained (`packEncoderWindow`): the model's duration ids on the 5 cs grid; the window keeps the real length for
+  the notes it outputs. IodPretrainedTD already snapped both (`quadIds`); TestModel / InstrumentCombinations snap the
+  velocity they feed.
+
+**No orchestra note under 100 ms in any model's context** (Joel, Dec 6 2026: short notes in the context feed a spiral
+of short draws). The 100 ms floor (`OutputPlayback::kMinNoteCs`) is the playback's only and is never written back.
+- Draws: model 1 v1.6 durations 10..995 cs (`minDurationCs` was 5, v1.5's; 38% of the 22:18 run's notes were 5 cs);
+  model 2's duration slots from 10 cs, its melody minimum (R102) 10 (was 8).
+- Cuts (the OT's clash release, model 2's cuts, same-pitch merges): the note sounds the cut, the context keeps at least
+  10 cs (`GroupTokenEngine::kContextMinCs` in `tokens` / `shortenOrchestraNote`, `R66::kContextMinCs` in
+  `appendTokens`); IodPretrained(TD) read reduction notes as at least 10 cs. Piano notes stay as played (model 2: its
+  10 cs; model 1: the 5 cs grid).
+- Playback, 22:18 run: the floor counted from the planned onset, so a note sent late (88 of the 92 notes under 100 ms)
+  ended at once; it now counts from the note-on. A note held past its own end only by the floor ends when a note a
+  semitone / major 7th / minor 9th from it starts (144 audible clashes were only the floor's, some over the OT's clash
+  release). Left: 337 such intervals inside one onset and 155 planned overlaps, all model 1's (it has no no-maj7 rule).
+
+## Dec 6 2026 (night): a held chord's branches are drawn at its key
+
+Joel's design: a chord for onset t is decided at its key (t − 15 cs), so its top-8 search has the 15 cs to the onset.
+
+- **Proposal:** an on-onset chord stops at `[TIME][DUR]` + its HARM slot (3 model calls). A piano note keyed before
+  t − 15 discards only that; before, the whole search (drawn at the proposal) went with it.
+- **At the key** (`decide`): the 8 branches are drawn from `[TIME][DUR]` (harmony, bass, shape, top, then each branch on
+  to a melody note at its onset or the next onset). Nothing goes into the context: no placeholder chord.
+- **Held:** nothing is proposed until the match or the drop (no melody, no piano guess, no next chord). Piano notes
+  keyed in between go into the context after it and do not touch its branches; an onset less than 10 cs after the key
+  does not match it (as before).
+- **Match:** unchanged (the first branch with p ≥ 0.1 that fits plays at the onset and goes into the context, with its
+  melody). **Drop:** 1 s past its time with no matching onset (the clock; before: a later piano note).
+- Probe: a held proposal's `searchMs`.
+
+Replay of the 18:45 run, `r66_probe --realtime` (the clock moves by each step's time; this machine, GPU, no app load):
+
+| | before | the search at the key, top branch in the stream, proposing goes on | **now** (held, nothing proposed) |
+|---|---|---|---|
+| onsets with a chord (of ~307) | 183 | 157 | 147 |
+| matched chord after its onset, p90 / max | 4 / 18 cs | 4 / 17 cs | **3 / 7 cs** |
+| model 2 melody notes | 278 | 315 | 116 |
+| search | in the proposal | 62 ms (median) | 61 ms (median), 78 ms (p90) |
+
+The cost of the hold: the next onset's chord is only proposed after this one is matched (109 onsets had no chord held,
+44 before), and no melody note is proposed while a chord is held. The replay's searches take half the live time (132 ms
+median live on Dec 6), so live the latency gain should be larger; not yet heard live.
+
+## Dec 7 2026: playback velocities
+
+Both at the outputs only, after every velocity mix; no model's context and no stored note changes (duration updates
+still match by token).
+- **n notes at one onset go out at velocity / sqrt(n)** (`OutputPlayback`, Joel: thick chords were loud). In the
+  00:34 run velocities were already at the piano's (chords 66-69, piano median 63), but many onsets had 4-8 notes
+  across several instruments. Model 2's chord notes were already / sqrt(n) in its own velocity (r66_decode), so they
+  are scaled twice.
+- **Accompaniment mode** (`AccompanimentMix`, set by `OrchestrationTransformer::setMode`): orchestra note-ons x0.7
+  ("accompanimentOrchestraGain"), the piano thru x1.25 ("accompanimentPianoGain", up to 127).

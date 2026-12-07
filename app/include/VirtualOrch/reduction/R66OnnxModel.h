@@ -44,6 +44,9 @@ public:
     auto cut(Kv &kv, int32_t rows) -> void override;
     /** True when the KV cache stays in GPU memory (CUDA session + cudart found). */
     [[nodiscard]] auto deviceKv() const -> bool { return gpu != nullptr; }
+    [[nodiscard]] auto onGpu() const -> bool { return onCuda; }
+    /** Why the model is on the CPU (CUDA's error at init), empty on the GPU. */
+    std::string deviceNote;
     struct Gpu;
 
 private:

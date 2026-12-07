@@ -204,7 +204,7 @@ auto harmAllowed(Pcs sounding) -> std::vector<int32_t> {
 
 auto allowedNotes(const Events &ev, int32_t t, int32_t lastKey, const std::vector<int32_t> &progs,
                   const std::vector<PianoKey> &keys, const std::vector<int32_t> &melHold,
-                  const std::vector<int32_t> &pedHold) -> std::vector<int32_t> {
+                  const std::vector<int32_t> &pedHold, int32_t melCutMin) -> std::vector<int32_t> {
     std::vector<int32_t> out;
     const bool orchOk = t - kLead >= lastKey;
     const auto cs = chordState(ev, t);
@@ -225,7 +225,8 @@ auto allowedNotes(const Events &ev, int32_t t, int32_t lastKey, const std::vecto
             stPcs.push_back(chordPcs(*e));
         }
     }
-    const bool melBlock = (a != nullptr && t < a->t + a->d - 5) || melAtT;
+    // melCutMin >= 0 (v1.6 live): past melCutMin cs into the sounding note, a new one may start (and cuts it)
+    const bool melBlock = (a != nullptr && t < a->t + a->d - 5 && (melCutMin < 0 || t < a->t + melCutMin)) || melAtT;
     const bool melNear = a != nullptr && t - (a->t + a->d) <= 100;
     // R96 (MELREG 2): melody in C4..C7, outside the piano's current register (keys down or struck within 5 cs) when the
     // room left on a side spans at least an octave
@@ -261,8 +262,14 @@ auto allowedNotes(const Events &ev, int32_t t, int32_t lastKey, const std::vecto
         if (prog == kPed && (stPcs.empty() || near(pedHold, t))) // R94: only on a group onset
             continue;
         if (prog == kOn || prog == kOff) { // R100: the harmony first
-            for (const int32_t h: harmAllowed(cs.pcs))
+            for (const int32_t h: harmAllowed(cs.pcs)) {
+                // keys held (Joel, Dec 6 2026: B / F# over a held D#m made Bmaj7): an off-onset group fits the keys down
+                // as an on-onset one fits the struck piano (pianoFit); on-onset groups are checked at their match
+                if (prog == kOff && keysNow != 0 && h != kNone
+                    && ! pianoFit(static_cast<Pcs>(harmPcs(h) | cs.pcs), keysNow))
+                    continue;
                 out.push_back(harmId(prog, h));
+            }
             continue;
         }
         Pcs avoid = 0;
@@ -358,7 +365,7 @@ auto appendTokens(const Event &e, int32_t off, std::vector<int64_t> &ids, std::v
     switch (e.kind) {
         case Kind::Chord: {
             const int32_t h = e.h >= 0 && e.h <= kNone ? e.h : kNone;
-            ids.insert(ids.end(), {t, kDurOffset + e.d, harmId(e.prog, h), noteId(e.prog, e.p), shapeNId(e.shape, e.n),
+            ids.insert(ids.end(), {t, kDurOffset + std::max(kContextMinCs, e.d), harmId(e.prog, h), noteId(e.prog, e.p), shapeNId(e.shape, e.n),
                                    noteId(e.prog, e.top)});
             vels.insert(vels.end(), {0, 0, vlev(e.v), 0, 0, vlev(e.v)});
             break;
@@ -368,7 +375,8 @@ auto appendTokens(const Event &e, int32_t off, std::vector<int64_t> &ids, std::v
             vels.insert(vels.end(), {0, 0, 0});
             break;
         default:
-            ids.insert(ids.end(), {t, kDurOffset + e.d, noteId(e.prog, e.p)});
+            // the piano as written (kPianoDur); the orchestra never under kContextMinCs (a cut sounds, the context keeps 10)
+            ids.insert(ids.end(), {t, kDurOffset + (e.kind == Kind::Piano ? e.d : std::max(kContextMinCs, e.d)), noteId(e.prog, e.p)});
             vels.insert(vels.end(), {0, 0, vlev(e.v)});
             break;
     }

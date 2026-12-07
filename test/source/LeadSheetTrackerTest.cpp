@@ -216,4 +216,28 @@ TEST(LeadSheetTracker, liveSettingsReadEvenNotesAsBinaryBeats) {
     EXPECT_GE(binary, total - 2) << binary << " of " << total << " beats hold 2 or 4 notes (the prototype: 75 of 83)";
 }
 
+TEST(LeadSheetChords, inAKeyAThirdIsNamedByTheChordsOfTheKey) {
+    // Dec 6 2026: E G in F major is C (root left out), not Em with an unheard B; played out-of-key notes still win
+    using namespace chords;
+    const auto best = [](std::initializer_list<int> pitches, std::optional<KeyContext> key) {
+        std::vector<SoundingNote> v;
+        for (const int p: pitches)
+            v.push_back({0.0, 1.0, p});
+        const auto sc = emission(unitProfile(v, 0.0, 1.0), kParams, key);
+        return name(static_cast<int>(std::max_element(sc.begin(), sc.end()) - sc.begin()));
+    };
+    const KeyContext F{5, false}, Am{9, true};
+    EXPECT_EQ(best({64, 67}, std::nullopt), "Em") << "without a key, as the prototype";
+    EXPECT_EQ(best({64, 67}, F), "C");
+    EXPECT_EQ(best({55, 64}, F), "C");
+    EXPECT_EQ(best({52, 55, 59}, F), "Em") << "B played";
+    EXPECT_EQ(best({45, 49, 52, 55}, F), "A7");
+    EXPECT_EQ(best({50, 54, 57}, F), "D");
+    EXPECT_EQ(best({52, 56, 59}, Am), "E");
+    EXPECT_EQ(keyDistance(stateOf(4, Quality::Min), F), 1);
+    EXPECT_EQ(keyDistance(stateOf(0, Quality::Maj), F), 0);
+    EXPECT_EQ(keyDistance(stateOf(2, Quality::Maj), F), 1) << "D is V of G minor, whose relative major Bb is next to F";
+    EXPECT_EQ(keyDistance(stateOf(11, Quality::Maj), F), 2) << "B is V of E minor (relative G major, 2 steps)";
+}
+
 } // namespace virtual_orch_test

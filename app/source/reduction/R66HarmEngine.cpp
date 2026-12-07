@@ -63,24 +63,50 @@ auto jEvent(const Event &e) -> std::string {
         s += ",\"harm\":\"" + R66H::harmName(e.h) + "\",\"top\":" + std::to_string(e.top) + ",\"voicing\":" + jints(voicing(e));
     return s;
 }
-/** The NOTE / HARM slot: the softmax mass of each kind, and the top allowed tokens. */
+/** One softmax normaliser (max, sum of exp) of a logit row, so several probabilities share one pass. */
+struct Softmax {
+    float mx = 0.0f;
+    double z = 0.0;
+    explicit Softmax(const std::vector<float> &l) {
+        mx = *std::max_element(l.begin(), l.end());
+        for (const float x: l)
+            z += std::exp(static_cast<double>(x - mx));
+    }
+    [[nodiscard]] auto p(const std::vector<float> &l, int32_t i) const -> double {
+        return z > 0 && i >= 0 && static_cast<size_t>(i) < l.size() ? std::exp(static_cast<double>(l[static_cast<size_t>(i)] - mx)) / z
+                                                                    : 0.0;
+    }
+};
+/** The NOTE / HARM slot: the softmax mass of each kind, and the top allowed tokens. One pass over the vocabulary (the
+ *  live log has it: Dec 6 2026, ~0.5 ms a pass over 56k tokens, so six passes per slot were too slow). */
 auto jSlot(const std::vector<float> &l, const std::vector<int32_t> &allowed) -> std::string {
-    const auto isAllowed = [&](int32_t i) { return std::find(allowed.begin(), allowed.end(), i) != allowed.end(); };
-    const auto isMel = [](int32_t i) { return ! R66H::isHarmToken(i) && progOfId(i) == kMel; };
-    const auto isPiano = [](int32_t i) { return ! R66H::isHarmToken(i) && progOfId(i) == kPiano; };
-    const auto isPed = [](int32_t i) { return ! R66H::isHarmToken(i) && progOfId(i) == kPed; };
-    const auto isChordOn = [](int32_t i) { return R66H::isHarmToken(i) && R66H::idHarm(i).first == kOn; };
-    std::string s = "\"slot\":{\"piano\":" + jd(softmaxMass(l, isPiano))
-                    + ",\"melOK\":" + jd(softmaxMass(l, [&](int32_t i) { return isMel(i) && isAllowed(i); }))
-                    + ",\"melMasked\":" + jd(softmaxMass(l, [&](int32_t i) { return isMel(i) && ! isAllowed(i); }))
-                    + ",\"chordOK\":" + jd(softmaxMass(l, [&](int32_t i) { return isChordOn(i) && isAllowed(i); }))
-                    + ",\"chordMasked\":" + jd(softmaxMass(l, [&](int32_t i) { return isChordOn(i) && ! isAllowed(i); }))
-                    + ",\"ped\":" + jd(softmaxMass(l, isPed)) + "}";
-    // the top 6 allowed tokens (full softmax)
+    std::vector<char> ok(l.size(), 0);
+    for (const int32_t i: allowed)
+        if (i >= 0 && static_cast<size_t>(i) < l.size())
+            ok[static_cast<size_t>(i)] = 1;
     const float mx = *std::max_element(l.begin(), l.end());
-    double z = 0;
-    for (const float x: l)
-        z += std::exp(static_cast<double>(x - mx));
+    double z = 0, piano = 0, melOK = 0, melMasked = 0, chordOK = 0, chordMasked = 0, ped = 0;
+    for (size_t k = 0; k < l.size(); ++k) {
+        const double x = std::exp(static_cast<double>(l[k] - mx));
+        z += x;
+        const auto i = static_cast<int32_t>(k);
+        if (R66H::isHarmToken(i)) {
+            if (R66H::idHarm(i).first == kOn)
+                (ok[k] ? chordOK : chordMasked) += x;
+        } else {
+            const int32_t prog = progOfId(i);
+            if (prog == kPiano)
+                piano += x;
+            else if (prog == kMel)
+                (ok[k] ? melOK : melMasked) += x;
+            else if (prog == kPed)
+                ped += x;
+        }
+    }
+    const auto m = [&](double v) { return jd(z > 0 ? v / z : 0.0); };
+    std::string s = "\"slot\":{\"piano\":" + m(piano) + ",\"melOK\":" + m(melOK) + ",\"melMasked\":" + m(melMasked)
+                    + ",\"chordOK\":" + m(chordOK) + ",\"chordMasked\":" + m(chordMasked) + ",\"ped\":" + m(ped) + "}";
+    // the top 6 allowed tokens (full softmax)
     std::vector<std::pair<double, int32_t>> top;
     for (const int32_t i: allowed)
         top.push_back({std::exp(static_cast<double>(l[static_cast<size_t>(i)] - mx)) / z, i});
@@ -128,9 +154,28 @@ auto HarmEngine::reset(int32_t nowCs) -> void {
     lastVel.clear();
     st = {};
     lastError.clear();
+    melBias.reset();
+}
+
+auto HarmEngine::melodyLine(int32_t t) const -> DensePitchBias::MelodyPitchBias::Line {
+    DensePitchBias::MelodyPitchBias::Line line;
+    for (const auto &[id, x]: all)
+        if (x.kind == Kind::Mel && x.t <= t)
+            line.emplace_back(x.t, x.p);
+    std::stable_sort(line.begin(), line.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
+    return line;
+}
+
+auto HarmEngine::melBiased(const std::vector<float> &l, int32_t t) -> std::vector<float> {
+    auto b = l;
+    if (melTau > 0.0f)
+        (void) melBias.apply(b, static_cast<size_t>(kNoteOffset + 128 * kMel), melodyLine(t), t, melTau);
+    return b;
 }
 
 auto HarmEngine::addEvent(Event e, bool inContext) -> int64_t {
+    if (e.kind == Kind::Mel && melTau > 0.0f)
+        melBias.count(melodyLine(e.t), e.t, melTau); // one melody note on the bias's ramp
     e.id = nextId++;
     const int64_t id = e.id;
     all[id] = e;
@@ -272,7 +317,7 @@ auto HarmEngine::noteOn(int32_t onsetCs, int32_t pitch, int32_t velocity) -> voi
     e.d = kPianoDur;
     e.prog = kPiano;
     e.p = std::clamp(pitch, 21, 108);
-    e.v = velocity;
+    e.v = snapVel(velocity); // the 8 grid (piano velocities in model 2's context)
     pianoQueue.push_back(e);
     pianoArrivedMs.push_back(msClock ? msClock() : static_cast<double>(onsetCs) * 10.0);
     piano.push_back({onsetCs, INT32_MAX, e.p});
@@ -287,7 +332,7 @@ auto HarmEngine::noteOff(int32_t onsetCs, int32_t pitch, int32_t durationCs) -> 
 }
 
 auto HarmEngine::mirror(int32_t onsetCs, int32_t durationCs, int32_t pitch, int32_t velocity, bool melody, int32_t externalId) -> void {
-    mirrored.push_back({onsetCs, durationCs, std::clamp(pitch, 21, 108), velocity, melody, externalId});
+    mirrored.push_back({onsetCs, durationCs, std::clamp(pitch, 21, 108), snapVel(velocity), melody, externalId}); // the 8 grid
 }
 
 auto HarmEngine::flushMirrored(int32_t nowCs, bool everything) -> void {
@@ -411,7 +456,9 @@ auto HarmEngine::pianoArrived(const Event &p, double arrivedMs, Out & /*out*/) -
     // the real piano note: a proposal decided after it is discarded
     if (pending.has_value() && pending->e.has_value() && keyOf(p) <= keyOf(*pending->e)) {
         ++st.rejects;
+        probePianoT = p.t;
         probeProposal(*pending, "discarded: the piano came first");
+        probePianoT = -1;
         pending.reset();
     } else if (pending.has_value() && ! pending->e.has_value()) {
         pending.reset();
@@ -439,7 +486,9 @@ auto HarmEngine::resolveGroup(const Group &g, Out &out) -> void {
         std::vector<int32_t> ons;
         for (const auto &n: g.notes)
             ons.push_back(n.t);
-        probe("{\"ev\":\"group\",\"now\":" + std::to_string(probeNow) + ",\"t\":" + std::to_string(tp) + ",\"pitches\":"
+        // closedMs: how long after its last note arrived the group was resolved (the quiet window + a step still running)
+        const double closedMs = msClock ? msClock() - g.lastMs : 0.0;
+        probe("{\"ev\":\"group\",\"now\":" + std::to_string(probeNow) + ",\"closedMs\":" + jd(closedMs) + ",\"t\":" + std::to_string(tp) + ",\"pitches\":"
               + jints(ps) + ",\"onsets\":" + jints(ons) + ",\"drawing\":" + (resolving ? "true" : "false") + "}");
     }
     if (resolving == false) {
@@ -490,7 +539,13 @@ auto HarmEngine::resolveGroup(const Group &g, Out &out) -> void {
                 }
             }
     }
-    // R80 + R90: x + every group sounding fits the struck piano (pianoFit) at the onset and after each other group ends
+    // R80 + R90: x + every group sounding fits the struck piano (pianoFit) at the onset and after each other group ends.
+    // The piano is the group struck and the keys still held from before (Joel, Dec 6 2026: a left hand holding D#3 + A#3
+    // under a right hand alternating F#4 / D#4 was not counted, and B + F# fitted the lone F#: Bmaj7)
+    Pcs fitPcs = pcs;
+    for (const auto &k: piano)
+        if (k.on < tp && k.off > tp)
+            fitPcs = static_cast<Pcs>(fitPcs | pcBit(k.pitch));
     const auto fits = [&](const Event &x) {
         Events oth;
         for (const auto *y: orchestra(true))
@@ -506,7 +561,7 @@ auto HarmEngine::resolveGroup(const Group &g, Out &out) -> void {
             for (const auto *y: oth)
                 if (y->t + y->d > tau || (tau == tp && y->t == tp))
                     sp = static_cast<Pcs>(sp | chordPcs(*y));
-            if (! pianoFit(static_cast<Pcs>(chordPcs(x) | sp), pcs))
+            if (! pianoFit(static_cast<Pcs>(chordPcs(x) | sp), fitPcs))
                 return false;
         }
         return true;
@@ -533,7 +588,7 @@ auto HarmEngine::resolveGroup(const Group &g, Out &out) -> void {
         for (size_t r = 0; r < h.top.size(); ++r) {
             const double pr = r < h.topP.size() ? h.topP[r] : 0.0;
             const bool fit = fits(h.top[r]);
-            const bool bad = fit || probe ? badAt(h.top[r]) : true;
+            const bool bad = fit || (probe && probeDetail) ? badAt(h.top[r]) : true;
             const bool ok = fit && ! bad;
             if (probe) {
                 candJ += std::string(r ? "," : "") + "{\"p\":" + jd(pr) + "," + jEvent(h.top[r]) + ",\"fits\":"
@@ -576,7 +631,12 @@ auto HarmEngine::resolveGroup(const Group &g, Out &out) -> void {
                 m.mine = true;
                 const auto allowed = bounded(notesAllowed(window(tp), tp, tp - kLead, {kMel}));
                 const bool inMask = std::find(allowed.begin(), allowed.end(), noteId(kMel, m.p)) != allowed.end();
+                const auto mCut = inMask ? cutForMelody(m) : std::nullopt;
                 const bool viol = inMask && R66H::addsViolation(orchestra(true), m);
+                if (! inMask || viol)
+                    undoMelCut(mCut);
+                else
+                    commitMelCut(mCut, out);
                 if (trace) {
                     std::string ps;
                     for (const auto *x: window(tp))
@@ -792,7 +852,41 @@ auto HarmEngine::notesAllowed(const Events &ev, int32_t t, int32_t lastKeyCs, co
     keys.reserve(piano.size());
     for (const auto &k: piano)
         keys.push_back({k.on, k.off, k.pitch});
-    return R66H::allowedNotes(ev, t, lastKeyCs, progs, keys, melHold, pedHold);
+    return R66H::allowedNotes(ev, t, lastKeyCs, progs, keys, melHold, pedHold, melCutMin);
+}
+
+auto HarmEngine::cutForMelody(const Event &e) -> std::optional<MelCut> {
+    if (melCutMin < 0 || e.kind != Kind::Mel)
+        return std::nullopt;
+    for (auto &[id, x]: all)
+        if (x.kind == Kind::Mel && x.t < e.t && e.t < x.t + x.d - 5 && e.t - x.t >= melCutMin) {
+            MelCut c{id, x.d, x.ctxD};
+            if (x.ctxD < 0)
+                x.ctxD = x.d; // the tokens keep the length the model wrote
+            x.d = e.t - x.t;
+            return c;
+        }
+    return std::nullopt;
+}
+
+auto HarmEngine::undoMelCut(const std::optional<MelCut> &c) -> void {
+    if (! c.has_value())
+        return;
+    if (Event *x = find(c->id)) {
+        x->d = c->oldD;
+        x->ctxD = c->oldCtxD;
+    }
+}
+
+auto HarmEngine::commitMelCut(const std::optional<MelCut> &c, Out &out) -> void {
+    if (! c.has_value())
+        return;
+    if (const Event *x = find(c->id)) {
+        Update u{x->id, x->t, x->d, x->ext};
+        u.keepContext = true;
+        out.updates.push_back(std::move(u));
+        ++st.melCut;
+    }
 }
 
 auto HarmEngine::phraseMask(std::vector<int32_t> notes, const std::vector<float> &logits, int32_t t) -> std::vector<int32_t> {
@@ -811,7 +905,7 @@ auto HarmEngine::phraseMask(std::vector<int32_t> notes, const std::vector<float>
     for (const int32_t id: notes)
         if (isMel(id))
             pm += std::exp(static_cast<double>(logits[static_cast<size_t>(id)] - mx));
-    if (pm / z >= melPhr)
+    if (pm / z >= (firstMelPending && firstMelPhr >= 0 ? firstMelPhr : melPhr)) // the first melody: its own threshold
         return notes;
     ++st.melPhrMasked;
     std::erase_if(notes, isMel);
@@ -832,7 +926,7 @@ auto HarmEngine::drawForced(int32_t tp, int32_t prog, double minPMel) -> std::op
         return std::nullopt;
     const auto lDur = l;
     std::vector<int32_t> durs;
-    for (int32_t d = kDurOffset + 1; d < kDurOffset + 1000; ++d)
+    for (int32_t d = kDurOffset + kContextMinCs; d < kDurOffset + 1000; ++d)
         durs.push_back(d);
     int32_t si = nucleus(l, durs, kTopP);
     if (! runModel(p1, {si}, {0}, p2, l, v))
@@ -840,7 +934,7 @@ auto HarmEngine::drawForced(int32_t tp, int32_t prog, double minPMel) -> std::op
     const auto preGate = bounded(notesAllowed(ev, tp, tp - kLead, {prog}));
     const auto notes = phraseMask(preGate, l, tp);
     lastForcedInfo.clear();
-    if (probe)
+    if (probe && probeDetail)
         lastForcedInfo = jSlot(l, notes) + ",\"phraseGated\":" + (notes.empty() && ! preGate.empty() ? "true" : "false");
     if (notes.empty())
         return std::nullopt;
@@ -854,7 +948,7 @@ auto HarmEngine::drawForced(int32_t tp, int32_t prog, double minPMel) -> std::op
         if (pn / z < minPMel)
             return std::nullopt; // R106: the model does not want a melody note here
     }
-    const int32_t ni = nucleus(l, notes, kTopP);
+    const int32_t ni = nucleus(prog == kMel ? melBiased(l, tp) : l, notes, kTopP); // melody: the pitch bias
     std::vector<int32_t> levels(kVelLevels);
     for (int32_t i = 0; i < kVelLevels; ++i)
         levels[static_cast<size_t>(i)] = i;
@@ -879,7 +973,12 @@ auto HarmEngine::drawForced(int32_t tp, int32_t prog, double minPMel) -> std::op
 auto HarmEngine::drawAfter(int32_t tp, int32_t prog, Out &out) -> bool {
     // kept if it adds no invariant violation
     auto e = drawForced(tp, prog, 0.0);
+    const auto cut = e.has_value() ? cutForMelody(*e) : std::nullopt;
     const bool viol = e.has_value() && R66H::addsViolation(orchestra(true), *e);
+    if (viol || ! e.has_value())
+        undoMelCut(cut);
+    else
+        commitMelCut(cut, out);
     if (probe)
         probe("{\"ev\":\"after\",\"now\":" + std::to_string(probeNow) + ",\"t\":" + std::to_string(tp) + ",\"prog\":\""
               + (prog == kMel ? "mel" : "ped") + "\",\"result\":\""
@@ -938,7 +1037,7 @@ auto HarmEngine::tryContinuation() -> bool {
         contTried.erase(contTried.begin());
     const int32_t tc = std::max(te, lastKey + kLead);
     const int64_t xid = x->id;
-    auto e2 = drawForced(tc, kMel, R66H::kMelCont);
+    auto e2 = drawForced(tc, kMel, melCont);
     if (! e2.has_value() && probe)
         probe("{\"ev\":\"cont\",\"now\":" + std::to_string(probeNow) + ",\"t\":" + std::to_string(tc) + ",\"of\":"
               + std::to_string(x->p) + ",\"result\":\"none: p(melody) < 0.5 or nothing allowed\""
@@ -1018,7 +1117,7 @@ auto HarmEngine::propose(int32_t nowCs) -> Proposal {
         return out;
     const auto lDur = l;
     std::vector<int32_t> durs;
-    for (int32_t d = kDurOffset + 1; d < kDurOffset + 1000; ++d)
+    for (int32_t d = kDurOffset + kContextMinCs; d < kDurOffset + 1000; ++d)
         durs.push_back(d);
     bool markerOk = t - kLead >= lastKey;
     for (const auto *e: ev)
@@ -1026,10 +1125,11 @@ auto HarmEngine::propose(int32_t nowCs) -> Proposal {
     if (markerOk)
         durs.push_back(noChord()); // one marker per onset, never next to a chord
     const int32_t si = nucleus(l, durs, kTopP);
-    if (probe)
-        out.info = "\"pTime\":" + jd(softmaxMass(lastLogits, [&](int32_t i) { return i == ti; })) + ",\"pMarker\":"
-                   + jd(markerOk ? softmaxMass(l, [&](int32_t i) { return i == noChord(); }) : 0.0) + ",\"pDur\":"
-                   + jd(softmaxMass(l, [&](int32_t i) { return i == si; }));
+    if (probe && probeDetail) {
+        const Softmax sl(l);
+        out.info = "\"pTime\":" + jd(Softmax(lastLogits).p(lastLogits, ti)) + ",\"pMarker\":"
+                   + jd(markerOk ? sl.p(l, noChord()) : 0.0) + ",\"pDur\":" + jd(sl.p(l, si));
+    }
     if (si == noChord()) {
         Event e;
         e.kind = Kind::None;
@@ -1044,13 +1144,13 @@ auto HarmEngine::propose(int32_t nowCs) -> Proposal {
         return out;
     const auto progs = pedalOn ? std::vector<int32_t>{kPiano, kMel, kPed, kOn} : std::vector<int32_t>{kPiano, kMel, kOn};
     const auto notes = phraseMask(bounded(withoutHeldMelody(notesAllowed(ev, t, lastKey, progs), t)), l, t); // NO_OFF, R86, bounds, R105
-    if (probe)
+    if (probe && probeDetail)
         out.info += "," + jSlot(l, notes);
     if (notes.empty())
         return out;
-    const int32_t ni = nucleus(l, notes, kTopP);
-    if (probe)
-        out.info += ",\"pChosen\":" + jd(softmaxMass(l, [&](int32_t i) { return i == ni; }));
+    const int32_t ni = nucleus(melBiased(l, t), notes, kTopP); // the melody pitch bias on the melody notes
+    if (probe && probeDetail)
+        out.info += ",\"pChosen\":" + jd(Softmax(l).p(l, ni));
     std::vector<int32_t> levels(kVelLevels);
     for (int32_t i = 0; i < kVelLevels; ++i)
         levels[static_cast<size_t>(i)] = i;
@@ -1062,6 +1162,17 @@ auto HarmEngine::propose(int32_t nowCs) -> Proposal {
     if (R66H::isHarmToken(ni)) {
         // R100: the harmony, then the bass inside it, the shape inside it, the top
         const auto [prog, h] = R66H::idHarm(ni);
+        if (prog == kOn) {
+            // Joel, Dec 6 2026: an on-onset chord is only [TIME][DUR] + "a chord" here. At its key (t - 15 cs) the
+            // top 8 branches are drawn from [TIME][DUR] (topkHarm, in decide), so they have the 15 cs to the onset;
+            // a piano note keyed before it discards only these 3 calls, not the search
+            e.kind = Kind::Chord;
+            e.prog = kOn;
+            e.h = h;
+            out.e = e;
+            out.atKey = true;
+            return out;
+        }
         if (! runModel(p2, {ni}, {vl}, p3, l, v))
             return out;
         const auto basses = bounded(R66H::allowedBass(ev, t, prog, h));
@@ -1087,15 +1198,6 @@ auto HarmEngine::propose(int32_t nowCs) -> Proposal {
         e.n = sn.n;
         e.top = tops.empty() ? b : pitchOf(nucleus(l, tops, kTopP));
         out.e = e;
-        if (prog == kOn) {
-            const auto t0 = std::chrono::steady_clock::now();
-            auto [top8, scores] = topkHarm(e);
-            st.topkMs += msSince(t0);
-            out.top = std::move(top8);
-            out.topP = std::move(scores);
-            out.topMel = std::move(lastTopMel);
-            out.topMel.resize(out.top.size());
-        }
         return out;
     }
     const int32_t prog = progOf(ni), p = pitchOf(ni);
@@ -1340,7 +1442,7 @@ auto HarmEngine::precomputeMelodies(const Event &e, const std::vector<Event> &ca
     if (! run(pasts, tok, std::vector<int64_t>(on.size(), 0), &p6, l6, nullptr))
         return mel;
     std::vector<int32_t> durs, longer;
-    for (int32_t d = kDurOffset + 1; d < kDurOffset + 1000; ++d) {
+    for (int32_t d = kDurOffset + kContextMinCs; d < kDurOffset + 1000; ++d) {
         durs.push_back(d);
         if (d >= kDurOffset + R66H::kMelMin)
             longer.push_back(d);
@@ -1418,7 +1520,7 @@ auto HarmEngine::precomputeMelodies(const Event &e, const std::vector<Event> &ca
         m.kind = Kind::Mel;
         m.t = e.t;
         m.prog = kMel;
-        m.p = pitchOf(nucleus(l, notes, kTopP));
+        m.p = pitchOf(nucleus(melBiased(l, e.t), notes, kTopP)); // the melody pitch bias
         int32_t d = dur[q];
         if (d - kDurOffset < R66H::kMelMin) { // R102: redrawn from the same length distribution, >= 8 cs
             d = nucleus(l6[q], longer, kTopP);
@@ -1468,6 +1570,36 @@ auto HarmEngine::decide(Out &out) -> void {
         pending.reset();
         return;
     }
+    if (e.kind == Kind::Chord && e.prog == kOn && pending->atKey) {
+        // Joel, Dec 6 2026: at the key, the top 8 branches from [TIME][DUR] (harmony, bass, shape, top, then each
+        // branch on to a melody note at its onset or the next onset). Nothing goes into the context: the stream waits
+        // at the branch point until the match (the chosen branch goes in) or the drop; nothing is proposed meanwhile
+        const auto t0 = std::chrono::steady_clock::now();
+        const double m0 = st.modelMs;
+        auto [top8, scores] = topkHarm(e);
+        pending->searchMs = msSince(t0);
+        st.topkMs += pending->searchMs;
+        st.topkModelMs += st.modelMs - m0;
+        ++st.topkCalls;
+        pending->top = std::move(top8);
+        pending->topP = std::move(scores);
+        pending->topMel = std::move(lastTopMel);
+        pending->topMel.resize(pending->top.size());
+        lastKey = keyOf(e);
+        if (pending->top.empty()) {
+            probeProposal(*pending, "no branch allowed");
+            ++st.dropNoCandidate;
+            pending.reset();
+            return;
+        }
+        probeProposal(*pending, "held: waits for the piano onset");
+        ++st.held;
+        Event h = e;
+        h.id = 0; // not in the context (ids start at 1)
+        held.push_back({h, keyOf(e), pending->top, pending->topP, pending->topMel});
+        pending.reset();
+        return;
+    }
     if (e.kind == Kind::Mel) {
         // R86: a melody at a held chord's onset is not kept; it is drawn again once the chord is matched
         bool deferred = false;
@@ -1500,9 +1632,12 @@ auto HarmEngine::decide(Out &out) -> void {
             return;
         }
     }
+    std::optional<MelCut> melCut;
     if ((e.kind == Kind::Mel || e.kind == Kind::Ped || e.kind == Kind::Chord) && ! (e.kind == Kind::Chord && e.prog == kOn)) {
+        melCut = cutForMelody(e); // a melody note while another sounds: that one ends here (checked with the cut)
         // the final guard: never add an invariant violation (held on-onset chords are checked when they sound)
         if (R66H::addsViolation(orchestra(true), e)) {
+            undoMelCut(melCut);
             probeProposal(*pending, "refused: adds an invariant violation");
             ++st.guard;
             if (++refused >= kMaxGuard) {
@@ -1514,7 +1649,8 @@ auto HarmEngine::decide(Out &out) -> void {
         }
     }
     refused = 0;
-    if (e.kind == Kind::Mel)
+    commitMelCut(melCut, out);
+    if (e.kind == Kind::Mel && ! melCut.has_value())
         legatoExtend(e, out); // R104 (before the clock moves: the previous note must still sound)
     Event in = e;
     in.mine = true;
@@ -1552,6 +1688,13 @@ auto HarmEngine::probeProposal(const Proposal &p, const char *outcome) -> void {
         }
         s += "]";
     }
+    s += ",\"madeAt\":" + std::to_string(p.madeAt) + ",\"tookMs\":" + jd(p.tookMs);
+    if (p.atKey)
+        s += ",\"searchMs\":" + jd(p.searchMs);
+    if (p.e.has_value())
+        s += ",\"key\":" + std::to_string(keyOf(*p.e));
+    if (probePianoT >= 0)
+        s += ",\"pianoT\":" + std::to_string(probePianoT);
     probe(s + "}");
 }
 
@@ -1589,10 +1732,30 @@ auto HarmEngine::step(int32_t nowCs) -> Out {
     }
     if (openGroup.has_value()) // the group's held chords are resolved before anything else is drawn
         return out;
+    // Joel, Dec 6 2026: while a chord is held the stream waits at its branch point: nothing is proposed (piano notes
+    // keyed after it go into the context after it, and do not touch its branches). 1 s past its time with no
+    // matching onset it is dropped, and proposing resumes
+    for (auto it = held.begin(); it != held.end();) {
+        if (nowCs > it->e.t + 100) {
+            if (probe)
+                probe("{\"ev\":\"expired\",\"now\":" + std::to_string(nowCs) + ",\"heldT\":" + std::to_string(it->e.t) + "}");
+            ++st.dropNoOnset;
+            unhold(it->e.t);
+            it = held.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    if (! held.empty())
+        return out;
     if (pending.has_value() && pending->e.has_value() && nowCs < keyOf(*pending->e))
         return out; // decided at its key
-    if (! pending.has_value() && ! tryContinuation()) // R106 first, as r66_replay's loop
+    if (! pending.has_value() && ! tryContinuation()) { // R106 first, as r66_replay's loop
+        const auto t0 = std::chrono::steady_clock::now();
         pending = propose(nowCs);
+        pending->madeAt = nowCs; // probe: when it was computed and how long that took
+        pending->tookMs = msSince(t0);
+    }
     if (pending.has_value() && pending->e.has_value() && nowCs < keyOf(*pending->e))
         return out;
     decide(out);

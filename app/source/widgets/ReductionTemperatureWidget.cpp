@@ -61,13 +61,15 @@ ReductionTemperatureWidget::ReductionTemperatureWidget(AppSession &sessionIn)
     configurePropSlider(melPhraseSlider, melPhraseLabel, "New phrase");
     melPhraseSlider.setTooltip("Hybrid v1.6, model 2: the model's p(melody) a melody note needs to start a new phrase "
                                "(no melody in the last 30 cs). 0 = off; 1 = almost never.");
-    configurePropSlider(chordGainSlider, chordGainLabel, "Chord level");
-    chordGainSlider.setRange(0.0, 1.5, 0.05);
-    chordGainSlider.setTooltip("Hybrid v1.6, model 2: each chord note's velocity x this (0.7 ~ -6 dB). Only what is played.");
-    configurePropSlider(melBoostSlider, melBoostLabel, "Melody +");
-    melBoostSlider.setRange(0.0, 30.0, 1.0);
-    melBoostSlider.setNumDecimalPlacesToDisplay(0);
-    melBoostSlider.setTooltip("Hybrid v1.6, model 2: added to each melody note's velocity. Only what is played.");
+    configurePropSlider(chordGainSlider, chordGainLabel, "Chord x");
+    chordGainSlider.setRange(0.0, 2.0, 0.05);
+    chordGainSlider.setTooltip("Hybrid v1.6, both models: a chord / accompaniment note plays at p + (v - p) x this, never above p (p the piano's "
+                               "median velocity, v the model's). Above 1: softer chords go further down (default 1.5). "
+                               "Only what is played.");
+    configurePropSlider(melBoostSlider, melBoostLabel, "Melody x");
+    melBoostSlider.setRange(0.0, 3.0, 0.05);
+    melBoostSlider.setTooltip("Hybrid v1.6, both models: a melody note plays at p + (v - p) x this, never below p, at most 120 (default 1.5). "
+                              "Only what is played.");
 
     auto &host = getContentComponent();
     for (juce::Component *c: {static_cast<juce::Component *>(&onsetLabel),
@@ -135,13 +137,13 @@ ReductionTemperatureWidget::ReductionTemperatureWidget(AppSession &sessionIn)
     melPhraseSlider.onValueChange = [this] {
         session.reductionTransformerHybridV16.setModel2MelPhrase(static_cast<float>(melPhraseSlider.getValue()));
     };
-    chordGainSlider.setValue(session.reductionTransformerHybridV16.getModel2ChordGain(), juce::dontSendNotification);
+    chordGainSlider.setValue(session.reductionTransformerHybridV16.getModel2ChordRel(), juce::dontSendNotification);
     chordGainSlider.onValueChange = [this] {
-        session.reductionTransformerHybridV16.setModel2ChordGain(static_cast<float>(chordGainSlider.getValue()));
+        session.reductionTransformerHybridV16.setModel2ChordRel(static_cast<float>(chordGainSlider.getValue()));
     };
-    melBoostSlider.setValue(session.reductionTransformerHybridV16.getModel2MelodyBoost(), juce::dontSendNotification);
+    melBoostSlider.setValue(session.reductionTransformerHybridV16.getModel2MelodyRel(), juce::dontSendNotification);
     melBoostSlider.onValueChange = [this] {
-        session.reductionTransformerHybridV16.setModel2MelodyBoost(static_cast<int32_t>(melBoostSlider.getValue()));
+        session.reductionTransformerHybridV16.setModel2MelodyRel(static_cast<float>(melBoostSlider.getValue()));
     };
 }
 

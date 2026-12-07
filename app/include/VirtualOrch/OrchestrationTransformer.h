@@ -22,6 +22,7 @@
 #include "VirtualOrch/OctaveDeltaTracker.h"
 #include "VirtualOrch/OrchestrationBalanceTracker.h"
 #include "VirtualOrch/OrchLoopProfile.h"
+#include "VirtualOrch/AccompanimentMix.h"
 #include "VirtualOrch/OrchestraTdMeter.h"
 #include "VirtualOrch/orchestration-models/OrchestrationModel.h"
 #include "VirtualOrch/reduction/ChordTemplates.h"
@@ -189,6 +190,7 @@ public:
 
     auto setMode(OrchestrationMode newMode) -> void {
         modeStorage.set(static_cast<int>(newMode));
+        AccompanimentMix::active.store(newMode == OrchestrationMode::Accompaniment); // the outputs' balance
     }
 
     /** Soft pause (manual / Launchpad): drain/history/ClearQueue continue; skip getOutput. */

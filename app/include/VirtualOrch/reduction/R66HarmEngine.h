@@ -2,6 +2,7 @@
 
 #include "VirtualOrch/reduction/R66Engine.h"
 #include "VirtualOrch/reduction/R66Harm.h"
+#include "VirtualOrch/reduction/DensePitchBias.h"
 
 #include <cstdint>
 #include <functional>
@@ -23,10 +24,12 @@ namespace R66 {
  *     it; a piano guess moves the clock; an orchestra event passes the invariant guard (4 refusals: clock + 1 cs);
  *   - a chord is [HARM][bass][SHAPE_N][top]: the harmony first (harmonies allowed with what sounds, no maj7 types),
  *     then bass, shape and top inside it;
- *   - an on-onset chord (48) is held with topk_harm's candidates: the top 8 harmonies of the HARM slot (renormalized
- *     over the allowed ones), one voicing drawn inside each. At the first piano onset group >= 10 cs after its key the
+ *   - an on-onset chord (48) is proposed as [TIME][DUR] + its HARM slot only; at its key the top 8 harmonies of the
+ *     HARM slot (renormalized over the allowed ones) are drawn, one voicing (and the melody at its onset) inside each,
+ *     and it is held with them, out of the context; nothing is proposed while it is held (Joel, Dec 6 2026: the
+ *     branches get the 15 cs from the key to the onset). At the first piano onset group >= 10 cs after its key the
  *     first candidate with p(harmony) >= 0.1 that fits (R80 + R90) and adds no invariant break plays; else nothing (no
- *     doubling). At most 1 group per onset. A held chord is dropped when a piano note comes more than 1 s after its time;
+ *     doubling). At most 1 group per onset. A held chord is dropped 1 s after its time with no such group;
  *   - the pedal only starts on a group onset (proposed near a held chord: drawn after it is matched, R94); the melody
  *     at a held chord's onset is drawn after the match (R86); the melody in C4..C7, outside the piano's register when
  *     there is an octave of room (R96), within an octave of the last when possible (R97), no start a semitone from the
@@ -59,6 +62,7 @@ public:
         int32_t onsetCs = 0;
         int32_t durationCs = 0;
         std::vector<int32_t> external; // a mirrored event: the other model's note ids (Engine::mirror)
+        bool keepContext = false;      // what plays changes, the models' contexts keep the length they wrote
     };
     struct Out {
         std::vector<Note> notes;
@@ -72,11 +76,14 @@ public:
         int pedDeferred = 0, pedAfter = 0, pedAfterNone = 0; // R94
         int melShift = 0, melShiftCut = 0, melShortKeep = 0, melMinRedrawn = 0; // R98, R102
         int melLegato = 0, melPhrMasked = 0, melCont = 0, melContNone = 0;  // R104, R105, R106
+        int melCut = 0; // a sounding melody note cut by the next (cutForMelody)
         // the melody precomputed with each held chord candidate (Dec 6 2026): played with its chord, refused at the
         // match (the rules with the real piano; drawn after the match instead), or none (the branch's next event was
         // at a later onset, or not a melody note)
         int melPre = 0, melPreRefused = 0, melPreNone = 0;
         double modelMs = 0, topkMs = 0;
+        double topkModelMs = 0; // the model calls inside topkMs (the rest: the rule masks)
+        int topkCalls = 0;
         std::vector<int> topkRank;
     };
 
@@ -88,6 +95,24 @@ public:
     /** R105's threshold (--melphr, default 0.5): a melody note that starts a new phrase (no melody sounding in the last
      *  30 cs) needs p(melody) >= this at its slot. 0 = off; above 1 = no new phrase ever starts. Dec 6 2026: a setting. */
     auto setMelPhrase(double p) -> void { melPhr = p; }
+    /** R105 for model 2's first melody note after it starts accompanying (Joel, Dec 7 2026: lock in to a melody
+     *  sooner): armFirstMelody() (at each switch into simultaneous mode) makes phraseMask use this threshold instead
+     *  of melPhrase until a melody note of model 2's plays (firstMelodyPlayed). < 0: off. */
+    auto setFirstMelPhrase(double p) -> void { firstMelPhr = p; }
+    auto armFirstMelody() -> void { firstMelPending = true; }
+    auto firstMelodyPlayed() -> void { firstMelPending = false; }
+    [[nodiscard]] auto firstMelodyPending() const -> bool { return firstMelPending; }
+    /** The melody-only pitch bias's base τ / τ′ (DensePitchBias::MelodyPitchBias, Dec 6 2026); 0 off. */
+    auto setMelodyPitchTau(float tau) -> void { melTau = tau; }
+    /** A new melody note may start once the sounding one has played this long (cs), and cuts it there (Joel, Dec 6
+     *  2026: the mask held the next note back until the last one ended, and the model draws a note's length before it
+     *  says melody, often 1-2 s). The cut note's tokens keep their length: no re-encoding, in either model.
+     *  -1 = samplingV2's rule (no melody until 5 cs before the sounding note ends). */
+    auto setMelodyCutMin(int32_t cs) -> void { melCutMin = cs; }
+    /** R106's threshold (--melcont, samplingV2 0.5): a phrase continues at its last note's end only if p(melody) >= this. */
+    auto setMelCont(double p) -> void { melCont = p; }
+    [[nodiscard]] auto melContinue() const -> double { return melCont; }
+    [[nodiscard]] auto melodyCutMin() const -> int32_t { return melCutMin; }
     [[nodiscard]] auto melPhrase() const -> double { return melPhr; }
     /**
      * Piano onset groups (Joel, Dec 6 2026): a group closes once no new piano note has arrived for quietMs (30) since
@@ -110,6 +135,9 @@ public:
      *  and what became of it, each piano onset group, each held chord's match (every candidate, p, fit), each
      *  precomputed melody and each melody drawn after a match or as a continuation. */
     std::function<void(const std::string &)> probe;
+    /** The probe's probabilities (softmax masses, every match candidate's fit): off live (the app's oplog), where only
+     *  the decisions and their timing are written, so the logging adds no latency to speak of. */
+    bool probeDetail = true;
     [[nodiscard]] auto pedal() const -> bool { return pedalOn; }
     /** The mood preset's pitch bounds (RegisterRange; v1.4's clampToRegister): the orchestra's bass, melody, pedal
      *  and top notes stay within [low, high]; a doubling outside is refused. The piano's guesses are not bounded. */
@@ -164,6 +192,10 @@ public:
         std::vector<std::optional<Event>> topMel; // each candidate's melody at its onset, decoded with it (batched)
         int64_t contOf = -1; // R106: a melody continuation of this melody event (decided at its key, no clock move)
         std::string info;    // probe only: the proposal's probabilities (JSON members)
+        int32_t madeAt = -1; // probe: the clock (cs) when it was computed, and how long that took
+        double tookMs = 0.0;
+        bool atKey = false;    // an on-onset chord: its top 8 branches are drawn at its key (decide), not here
+        double searchMs = 0.0; // probe: how long those branches took
     };
 
 private:
@@ -182,6 +214,17 @@ private:
     /** probe: one proposal's record (its info + what became of it) */
     auto probeProposal(const Proposal &p, const char *outcome) -> void;
     int32_t probeNow = 0;
+    int32_t melCutMin = R66H::kMelCutMin;
+    struct MelCut {
+        int64_t id = -1;
+        int32_t oldD = 0, oldCtxD = -1;
+    };
+    /** e (a melody note) starts while another sounds: that one now ends at e's onset (its context keeps its length).
+     *  Undo it if e is not kept; commit it (an Update) if it is. */
+    auto cutForMelody(const Event &e) -> std::optional<MelCut>;
+    auto undoMelCut(const std::optional<MelCut> &c) -> void;
+    auto commitMelCut(const std::optional<MelCut> &c, Out &out) -> void;
+    int32_t probePianoT = -1; // probe: the piano onset that discarded the proposal
     std::string lastForcedInfo; // probe: drawForced's slot
     struct Group {
         int32_t t = 0;
@@ -250,6 +293,15 @@ private:
     int32_t refused = 0;
     bool pedalOn = true;
     double melPhr = R66H::kMelPhr;
+    double firstMelPhr = -1.0;
+    bool firstMelPending = false;
+    float melTau = 0.0f;
+    DensePitchBias::MelodyPitchBias melBias;
+    /** The melody line at or before t ((onset, pitch), in onset order), for the melody pitch bias. */
+    [[nodiscard]] auto melodyLine(int32_t t) const -> DensePitchBias::MelodyPitchBias::Line;
+    /** l with the melody pitch bias on the melody notes (their total kept); l itself when it is off. */
+    [[nodiscard]] auto melBiased(const std::vector<float> &l, int32_t t) -> std::vector<float>;
+    double melCont = R66H::kMelCont;
     bool resolving = false; // step (drawing) vs absorb: only a drawing model 2 resolves held chords / cuts
     std::vector<PianoNote> piano;           // for MELSEMI's keys still down
     std::vector<Event> pianoQueue;          // arrived, not yet in the context

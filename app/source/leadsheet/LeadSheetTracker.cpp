@@ -532,7 +532,7 @@ auto LeadSheetTracker::onBeatCommitted(double t) -> void {
                 win.push_back(x);
         const auto prof = chords::unitProfile(win, u0, u1);
         units.push_back({u0, u1, ob, prof.total < chords::kParams.minSound});
-        for (const auto &cm: vit.push(chords::emission(prof), ob)) {
+        for (const auto &cm: vit.push(chords::emission(prof, chords::kParams, chordKey), ob)) {
             const auto &u = units[static_cast<size_t>(cm.unit)];
             chordList.push_back({cm.unit, u.start, u.end, cm.state, t});
         }
@@ -612,12 +612,19 @@ auto TrackerFeeder::noteOff(int64_t id, double off) -> void {
     pending.insert(Event{off, 0, seq++, id, 0, 0});
 }
 
+auto TrackerFeeder::setKey(double t, std::optional<chords::KeyContext> key) -> void {
+    pending.insert(Event{clampLate(t), 2, seq++, 0, key.has_value() ? key->tonic : -1, key.has_value() && key->minor ? 1 : 0});
+}
+
 auto TrackerFeeder::fire(const Event &e) -> void {
     while (tk + 0.02 < e.t) {
         tk += 0.02;
         tracker.advance(tk);
     }
-    if (e.kind == 1)
+    if (e.kind == 2)
+        tracker.setKey(e.pitch >= 0 ? std::optional<chords::KeyContext>{chords::KeyContext{e.pitch, e.velocity != 0}}
+                                    : std::nullopt);
+    else if (e.kind == 1)
         tracker.noteOn(e.t, e.id, e.pitch, e.velocity);
     else
         tracker.noteOff(e.t, e.id);

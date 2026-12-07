@@ -87,6 +87,7 @@ auto OnnxModel::init(const std::string &path, std::string &error, int threads, b
     gpu.reset();
     session.reset();
     onCuda = false;
+    deviceNote = allowCuda ? "" : "CUDA not asked for";
 #ifdef __linux__
     (void) sharedOrtEnv(); // before the CUDA provider (see StreamingKv::OnnxBackend::init)
     if (allowCuda) try {
@@ -99,6 +100,7 @@ auto OnnxModel::init(const std::string &path, std::string &error, int threads, b
         onCuda = true;
     } catch (const Ort::Exception &ex) {
         std::fprintf(stderr, "[r66] CUDA unavailable for %s: %s (using the CPU)\n", path.c_str(), ex.what());
+        deviceNote = std::string("CUDA unavailable: ") + ex.what();
         session.reset();
     }
 #endif

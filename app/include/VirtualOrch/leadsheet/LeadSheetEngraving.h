@@ -138,7 +138,24 @@ struct LineNote {
 struct ChordMark {
     int s = 0;
     std::string name;
+    /** false while the chords change too fast to read (chordRateHidden): the name is not drawn; the chord still
+     * spells the notes under it. */
+    bool shown = true;
 };
+
+/**
+ * Chord names change too fast to read (Dec 6 2026): walking the beats, the names go off once more than kChordRateOn
+ * changes fell in the last kChordRateWindowCs (over 2 per second), and on again once at most kChordRateOff did.
+ * changeCs: the time of each chord change (cs, ascending); beatCs: the beat times. Per change: shown?
+ */
+/** A chord name as the viewer shows it (Dec 6 2026): only a dominant seventh keeps its 7 (C7); Cmaj7 -> C,
+ * Cm7 -> Cm, Cø7 / Cdim7 -> Cdim. */
+[[nodiscard]] auto triadName(const std::string &name) -> std::string;
+inline constexpr double kChordRateWindowCs = 300.0;
+inline constexpr int kChordRateOn = 6;
+inline constexpr int kChordRateOff = 4;
+[[nodiscard]] auto chordRateShown(const std::vector<double> &changeCs, const std::vector<double> &beatCs)
+    -> std::vector<bool>;
 struct BarSpec {
     int start = 0; // ticks
     int bpb = 4;
@@ -176,10 +193,13 @@ struct ViewState {
  * own name (Eb in G major stays Eb; the prototype respells it D#).
  * mergeRepeats (Dec 6 2026, the app): consecutive melody notes of one pitch with no rest between them (after the
  * short rests are absorbed) are written as one note.
+ * appChords (Dec 6 2026, the app): chord names as triadName gives them (only a dominant seventh keeps its 7), and off
+ * while they change too fast (chordRateShown, ChordMark::shown).
  */
 [[nodiscard]] auto buildViewState(const Snapshot &A, const std::vector<NoteRow> &rows, const std::optional<Key> &key,
                                   double t, std::optional<double> clockCs = std::nullopt,
-                                  bool chordSpelling = false, bool mergeRepeats = false) -> std::optional<ViewState>;
+                                  bool chordSpelling = false, bool mergeRepeats = false, bool appChords = false)
+    -> std::optional<ViewState>;
 
 // ------------------------------------------------------------------ engraving
 

@@ -35,9 +35,9 @@ public:
         if (t >= Engine::kVel0 && t < Engine::kVel0 + 128) {
             set(40, 30.0f); // the onset step: onset 40
         } else if (t <= Engine::kOnsetMax) {
-            set(Engine::kDur0 + 50, 30.0f);
+            set(Engine::kDur0 + (firstDur > 0 && durSteps++ == 0 ? firstDur : 50), 30.0f);
         } else if (t >= Engine::kDur0 && t < Engine::kPiano0) {
-            set(Engine::kMel0 + 72, 30.0f); // melody C5 first
+            set(Engine::kMel0 + melPitch, 30.0f); // melody C5 first
             set(Engine::kOrch0 + 48, 20.0f); // then the bass C3
         } else if (t >= Engine::kMel0 && t < Engine::kMel0 + 128) {
             set(Engine::kVel0 + 64, 30.0f);
@@ -71,6 +71,9 @@ public:
         return false;
     }
     Dims d;
+    int32_t melPitch = 72;
+    int32_t firstDur = 0;         // > 0: the first duration drawn (the melody's), the rest 50
+    mutable int durSteps = 0;
     mutable bool lastWasShape = false;
     int32_t prevToken = -1;
 };
@@ -173,4 +176,68 @@ TEST(GroupTokenEngineCont, TheTopIsMaskedToTheBanksSpansForTheShape) {
     EXPECT_EQ(voiced, (std::vector<int32_t>{48, 52, 55, 60, 64})); // the bank voicing with exactly that span
     const auto filled = bank->decodeTop(48, kMaj3, 67, 1);  // no voicing with span 19: bass, top, filled downward
     EXPECT_EQ(filled, (std::vector<int32_t>{48, 64, 67}));
+}
+
+TEST(GroupTokenEngineCont, AGroupAboveTheMelodyEndsWithTheMelodyNote) {
+    // melody G4 (67) for 20 cs, then a C major group on C3 with its top G4... above E4: melody E4 (64)
+    ContScript model;
+    model.melPitch = 64;
+    model.firstDur = 20;
+    Engine e;
+    contEngine(e, model, true);
+    e.noteOn(0, 60, 80);
+    e.noteOff(0, 60, 20);
+    std::vector<Engine::OutNote> out;
+    for (int32_t t = 0; t <= 12 && out.size() < 2; ++t) {
+        const auto o = e.step(t);
+        out.insert(out.end(), o.begin(), o.end());
+    }
+    ASSERT_GE(out.size(), 2u);
+    ASSERT_TRUE(out[0].melody);
+    EXPECT_EQ(out[0].pitch, 64);
+    EXPECT_EQ(out[0].durationCs, 20);
+    ASSERT_FALSE(out[1].melody);
+    EXPECT_EQ(out[1].top, 67);
+    EXPECT_EQ(out[1].durationCs, 20) << "drawn 50, above the melody: ends with it";
+    EXPECT_EQ(e.stats().cappedAboveMelody, 1);
+    const auto toks = e.tokens();
+    ASSERT_GE(toks.size(), 10u);
+    EXPECT_EQ(toks[9], Engine::kDur0 + 20) << "the context holds the length it plays";
+}
+
+TEST(GroupTokenEngineCont, AGroupBelowTheMelodyKeepsItsLength) {
+    ContScript model; // melody C5, group top G4
+    model.firstDur = 20;
+    Engine e;
+    contEngine(e, model, true);
+    e.noteOn(0, 60, 80);
+    e.noteOff(0, 60, 20);
+    std::vector<Engine::OutNote> out;
+    for (int32_t t = 0; t <= 12 && out.size() < 2; ++t) {
+        const auto o = e.step(t);
+        out.insert(out.end(), o.begin(), o.end());
+    }
+    ASSERT_GE(out.size(), 2u);
+    EXPECT_EQ(out[1].durationCs, 50);
+    EXPECT_EQ(e.stats().cappedAboveMelody, 0);
+}
+
+// No orchestra note under 100 ms in model 1's context (Joel, Dec 6 2026): a cut to 3 cs is written as 10.
+TEST(GroupTokenEngineCont, ACutNoteIsWrittenAtLeastTenCsLong) {
+    ContScript model;
+    Engine e;
+    contEngine(e, model, true);
+    e.noteOn(0, 60, 80);
+    e.noteOff(0, 60, 20);
+    std::vector<Engine::OutNote> out;
+    for (int32_t t = 0; t <= 12 && out.size() < 2; ++t) {
+        const auto o = e.step(t);
+        out.insert(out.end(), o.begin(), o.end());
+    }
+    ASSERT_GE(out.size(), 1u);
+    ASSERT_TRUE(e.shortenOrchestraNote(out[0].onsetCs, out[0].pitch, 3));
+    const auto toks = e.tokens();
+    ASSERT_GE(toks.size(), 8u);
+    EXPECT_EQ(toks[6], Engine::kMel0 + 72);
+    EXPECT_EQ(toks[5], Engine::kDur0 + Engine::kContextMinCs);
 }

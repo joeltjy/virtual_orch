@@ -210,7 +210,7 @@ auto appendTokens(const Event &e, int32_t off, std::vector<int64_t> &ids, std::v
             vels.insert(vels.end(), {0, 0, 0});
             break;
         default:
-            ids.insert(ids.end(), {t, kDurOffset + e.d, noteId(e.prog, e.p)});
+            ids.insert(ids.end(), {t, kDurOffset + (e.ctxD >= 0 ? e.ctxD : e.d), noteId(e.prog, e.p)});
             vels.insert(vels.end(), {0, 0, vlev(e.v)});
             break;
     }

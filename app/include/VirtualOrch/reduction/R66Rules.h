@@ -62,6 +62,11 @@ auto pianoFit(Pcs orchestra, Pcs piano) -> bool;
 
 inline auto noteId(int32_t prog, int32_t pitch) -> int32_t { return kNoteOffset + prog * 128 + pitch; }
 inline auto vlev(int32_t velocity) -> int32_t { return 1 + std::min(15, std::max(0, velocity) / 8); }
+/** Every velocity entering a model's context is on the 8 grid (nearest multiple of 8, 0..120; Joel, Dec 6 2026). */
+/** No orchestra note in a model's context is shorter than this (Joel, Dec 6 2026: short notes in the context feed a
+ *  spiral of short draws). Draws start here; a later cut is written as at least this; the playback plays the real one. */
+constexpr int32_t kContextMinCs = 10;
+inline auto snapVel(int32_t velocity) -> int32_t { return std::clamp(((std::max(0, velocity) + 4) / 8) * 8, 0, 120); }
 
 enum class Kind : uint8_t { Piano, Chord, Mel, Ped, None };
 
@@ -80,6 +85,9 @@ struct Event {
     int64_t id = 0;
     std::vector<int32_t> ext; // mirrored: the other model's note ids it was made from
     int32_t h = -1;           // v1.6 (R66H, harmony-first): the chord's harmony id; -1 = none set (v1.5 ignores it)
+    /** The length its tokens keep (>= 0) when it was cut after it was written without re-encoding the context (v1.6
+     *  live: a melody note cut by the next one, HarmEngine::cutForMelody); -1 = its length d. */
+    int32_t ctxD = -1;
 };
 
 auto keyOf(const Event &e) -> int32_t;

@@ -50,7 +50,7 @@ inline constexpr int kCount = 8;
     using namespace LaunchpadLighting;
     static const std::array<Preset, kCount> presets{{
         //                                                         register mix: below C3, C3-C5, above C5
-        {"Solemn", kBlue, {6, 10, 12, 13, 14}, 0, RegisterRange::kLow, RegisterMix::Mix{0.45f, 0.50f, 0.05f}, 2, 0, 72},
+        {"Solemn", kBlue, {6, 10, 12, 13, 14}, 0, RegisterRange::kLow, RegisterMix::Mix{0.45f, 0.50f, 0.05f}, 2, 0, 60}, // below C4 (Dec 6 2026; was C5)
         {"Mysterious", kPurple, {4, 9, 10}, 3, RegisterRange::kLow, RegisterMix::Mix{0.35f, 0.45f, 0.20f}, 2, 0, 74},
         {"Tender", kSky, {6, 9, 12}, 1, RegisterRange::kAuto, RegisterMix::Mix{0.10f, 0.70f, 0.20f}, 4, 48, 0},
         {"Playful", kLime, {5, 7, 8, 10}, 3, RegisterRange::kHigh, RegisterMix::Mix{0.05f, 0.45f, 0.50f}, 8, 60, 0},

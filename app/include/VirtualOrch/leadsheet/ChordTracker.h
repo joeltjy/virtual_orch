@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -35,6 +36,12 @@ struct Params {
     double changeOff = 0.6;  // CHANGE_OFF
     double minSound = 0.05;  // MIN_SOUND
     double bassW = 0.5;      // BASS_W
+    // the key (Dec 6 2026, not in the prototype): with a key, a chord pays keyStep per circle-of-fifths step from the
+    // key to the nearest key it belongs to, and keyUnheard per tone outside the key that is not sounding (E G in F
+    // major: C, not Em with an unheard B)
+    double keyStep = 0.1;
+    double keyUnheard = 0.4;
+    double keyDim = 0.2; // with a key, a bare diminished triad (vii°, the least common one; E G in F major: C)
 };
 inline constexpr Params kParams{};
 
@@ -65,8 +72,22 @@ struct UnitProfile {
 
 using Scores = std::array<double, kStates>;
 
-/** chords.emission: every state's score for one unit (all zero when too little sounds). */
-[[nodiscard]] auto emission(const UnitProfile &profile, const Params &p = kParams) -> Scores;
+/** The key the chords are heard in (the viewer's key estimate). */
+struct KeyContext {
+    int tonic = 0; // pitch class
+    bool minor = false;
+};
+/**
+ * Circle-of-fifths steps (0..6) from the key to the nearest key whose scale holds every tone of the chord: a major
+ * scale, or a harmonic minor counted as its relative major (V and vii°7 of a minor key are in it). 6 when none does.
+ */
+[[nodiscard]] auto keyDistance(int state, const KeyContext &key) -> int;
+/** The key's own tones: the major scale, or the natural minor with its raised seventh. */
+[[nodiscard]] auto keyTones(const KeyContext &key) -> std::array<bool, 12>;
+
+/** chords.emission: every state's score for one unit (all zero when too little sounds); with a key, the key costs. */
+[[nodiscard]] auto emission(const UnitProfile &profile, const Params &p = kParams,
+                            const std::optional<KeyContext> &key = std::nullopt) -> Scores;
 
 [[nodiscard]] inline auto changeCost(bool onBeat, const Params &p = kParams) -> double {
     return onBeat ? p.change : p.change + p.changeOff;

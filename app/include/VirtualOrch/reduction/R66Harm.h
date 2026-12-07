@@ -37,7 +37,7 @@ constexpr int32_t kVocab = kSilOff + 1; // 56,075
 // samplingV2 (fixed): samplingV1 + --melmin 8 --mellegato 30 --melcont 0.5 --melphr 0.5
 constexpr int32_t kMaxGroups = 1;  // --max_groups 1 (R93)
 constexpr double kMinP = 0.1;      // --minp 0.1 (R85): min p(harmony) of the played candidate
-constexpr int32_t kMelMin = 8;     // --melmin 8 (R102)
+constexpr int32_t kMelMin = 10;     // --melmin 8 (R102)
 constexpr int32_t kMelLo = 60;     // --melreg 2 (R96): melody in C4..C7
 constexpr int32_t kMelHi = 96;
 constexpr int32_t kMelLegato = 30; // --mellegato 30 (R104): a sounding melody note held over a gap up to 30 cs
@@ -84,7 +84,11 @@ struct PianoKey {
  */
 [[nodiscard]] auto allowedNotes(const Events &ev, int32_t t, int32_t lastKey, const std::vector<int32_t> &progs,
                                 const std::vector<PianoKey> &keys, const std::vector<int32_t> &melHold,
-                                const std::vector<int32_t> &pedHold) -> std::vector<int32_t>;
+                                const std::vector<int32_t> &pedHold, int32_t melCutMin = -1) -> std::vector<int32_t>;
+/** v1.6 live (Joel, Dec 6 2026): a new melody note may start while the last one sounds once that one has sounded this
+ *  long (cs); it is then cut at the new onset (HarmEngine::cutForMelody). samplingV2 masks the melody until 5 cs
+ *  before the sounding note ends (melCutMin -1). */
+constexpr int32_t kMelCutMin = 25;
 /** mask_bass_h: bass NOTE ids inside harmony h that make a chord with the sounding pitch classes. */
 [[nodiscard]] auto allowedBass(const Events &ev, int32_t t, int32_t prog, int32_t h) -> std::vector<int32_t>;
 /** mask_shape(ev, t, b, h): SHAPE_N ids over bass b inside harmony h (h < 0: no harmony test). */

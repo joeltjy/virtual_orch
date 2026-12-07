@@ -247,4 +247,49 @@ TEST(DensePitchBias, ApplyNoteLogitsBiasNoopWhenEmpty) {
     EXPECT_FLOAT_EQ(logits[DenseVocab::NoteOffset], 1.0f);
 }
 
+TEST(DensePitchBias, theMelodyBiasKeepsTheMelodysMassAndOnlyTouchesItsBand) {
+    using DensePitchBias::MelodyPitchBias;
+    MelodyPitchBias bias;
+    MelodyPitchBias::Line line{{0, 60}, {20, 62}, {40, 64}};
+    std::vector<float> logits(400, 0.0f);
+    for (size_t i = 0; i < 128; ++i)
+        logits[200 + i] = static_cast<float>(i % 7) * 0.3f;
+    const auto mass = [&](const std::vector<float> &l) {
+        double z = 0.0;
+        for (size_t i = 0; i < 128; ++i)
+            z += std::exp(static_cast<double>(l[200 + i]));
+        return z;
+    };
+    auto b = logits;
+    const auto taus = bias.apply(b, 200, line, 60, DensePitchBias::MelodyTauBase);
+    EXPECT_FLOAT_EQ(taus.tau, DensePitchBias::MelodyTauBase);
+    EXPECT_NEAR(mass(b), mass(logits), 1e-3 * mass(logits));
+    for (size_t i = 0; i < 200; ++i)
+        EXPECT_EQ(b[i], logits[i]);
+    EXPECT_LT(b[200 + 64] - logits[200 + 64], b[200 + 70] - logits[200 + 70]) << "a used pitch loses to an unused one";
+    auto off = logits;
+    (void) bias.apply(off, 200, line, 60, 0.0f);
+    EXPECT_EQ(off, logits) << "0: off";
+}
+
+TEST(DensePitchBias, theMelodyBiasRampsOnALongScaleFromASmallBase) {
+    // a long scale repeats its steps: tau' climbs from the base (x2 per 10 notes after the hold, at most x8)
+    using DensePitchBias::MelodyPitchBias;
+    MelodyPitchBias bias;
+    MelodyPitchBias::Line line;
+    std::vector<float> logits(128, 0.0f);
+    float last = 0.0f;
+    int p = 48;
+    for (int k = 0; k < 40; ++k) {
+        const int32_t t = k * 12;
+        auto b = logits;
+        last = bias.apply(b, 0, line, t, DensePitchBias::MelodyTauBase).tauPrime;
+        bias.count(line, t, DensePitchBias::MelodyTauBase);
+        line.emplace_back(t, p);
+        p += (k % 7 == 2 || k % 7 == 6) ? 1 : 2; // a major scale
+    }
+    EXPECT_GT(last, 3.0f * DensePitchBias::MelodyTauBase);
+    EXPECT_LE(last, DensePitchBias::MelodyTauBase * DensePitchBias::TauRampCapMultiplier + 1e-6f);
+}
+
 } // namespace virtual_orch_test

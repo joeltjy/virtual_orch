@@ -235,7 +235,7 @@ auto Engine::noteOn(int32_t onsetCs, int32_t pitch, int32_t velocity) -> void {
     e.d = kPianoDur;
     e.prog = kPiano;
     e.p = std::clamp(pitch, 21, 108);
-    e.v = velocity;
+    e.v = snapVel(velocity); // the 8 grid (piano velocities in model 2's context)
     pianoQueue.push_back(e);
     piano.push_back({onsetCs, INT32_MAX, e.p});
 }
@@ -249,7 +249,7 @@ auto Engine::noteOff(int32_t onsetCs, int32_t pitch, int32_t durationCs) -> void
 }
 
 auto Engine::mirror(int32_t onsetCs, int32_t durationCs, int32_t pitch, int32_t velocity, bool melody, int32_t externalId) -> void {
-    mirrored.push_back({onsetCs, durationCs, std::clamp(pitch, 21, 108), velocity, melody, externalId});
+    mirrored.push_back({onsetCs, durationCs, std::clamp(pitch, 21, 108), snapVel(velocity), melody, externalId}); // the 8 grid
 }
 
 auto Engine::flushMirrored(int32_t nowCs, bool everything) -> void {

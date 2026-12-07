@@ -667,6 +667,11 @@ auto AppSession::loadUserSettings() -> void {
     UserSettings::setOuterVoicesOutward(flag("outerVoicesOutward", UserSettings::kOuterVoicesOutwardDefault));
     UserSettings::setOneInstrumentPerOctave(flag("oneInstrumentPerOctave", UserSettings::kOneInstrumentPerOctaveDefault));
     UserSettings::setShowKeySignature(flag("showKeySignature", UserSettings::kShowKeySignatureDefault));
+    UserSettings::setMelodyPitchBias(flag("melodyPitchBias", UserSettings::kMelodyPitchBiasDefault));
+    UserSettings::setMelodyContinuation(flag("melodyContinuation", UserSettings::kMelodyContinuationDefault));
+    UserSettings::setScoreViewerModes(u.isValid() && u.hasProperty("scoreViewerModes")
+                                          ? static_cast<int>(u.getProperty("scoreViewerModes"))
+                                          : UserSettings::kScoreViewerModesDefault);
 }
 
 auto AppSession::saveUserSettings() -> void {
@@ -674,6 +679,9 @@ auto AppSession::saveUserSettings() -> void {
     u.setProperty("outerVoicesOutward", UserSettings::outerVoicesOutward(), nullptr);
     u.setProperty("oneInstrumentPerOctave", UserSettings::oneInstrumentPerOctave(), nullptr);
     u.setProperty("showKeySignature", UserSettings::showKeySignature(), nullptr);
+    u.setProperty("scoreViewerModes", UserSettings::scoreViewerModes(), nullptr);
+    u.setProperty("melodyPitchBias", UserSettings::melodyPitchBias(), nullptr);
+    u.setProperty("melodyContinuation", UserSettings::melodyContinuation(), nullptr);
     presetStore.saveSettings();
 }
 

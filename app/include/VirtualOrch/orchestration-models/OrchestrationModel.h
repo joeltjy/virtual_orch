@@ -21,6 +21,8 @@ struct OrchestrationNote {
     int32_t localInstrumentId = 0;
     int32_t sourceNoteId = -1; // the reduction note (r) it orchestrates; user notes carry token.keyId
     int64_t outputId = -1;     // operation log `o` id, assigned when the note leaves the OT
+    int32_t holdUntilCs = -1;  // playback only: sound at least until this clock time (OutputPlayback::kMinNoteCs)
+    int32_t startedCs = -1;    // playback only: the clock time its note-on went out (later than token.time when late)
 };
 
 /**

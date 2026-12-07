@@ -113,7 +113,7 @@ auto IodPretrainedTD::init(const char *modelPath) -> void {
 
 auto IodPretrainedTD::quadIds(const Token &token, int32_t rebaseCs) -> std::array<int64_t, 4> {
     const int32_t onset = std::clamp(token.time - rebaseCs, 0, kMaxOnsetCs);
-    const int32_t durCs = std::clamp(((token.getRealDuration() + 2) / 5) * 5, 5, 995);
+    const int32_t durCs = std::clamp(((token.getRealDuration() + 2) / 5) * 5, 10, 995); // >= 100 ms in the context
     const int32_t pitch = std::clamp(token.getPitch(), 0, 127);
     const int32_t vel = token.velocity > 0 ? token.velocity : 64;
     const int32_t velQ = std::clamp(((vel + 4) / 8) * 8, 0, 120);

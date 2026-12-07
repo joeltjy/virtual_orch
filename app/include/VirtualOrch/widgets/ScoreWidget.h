@@ -81,6 +81,10 @@ private:
     AppSession &session;
     LeadSheetView view;
     juce::ToggleButton keySignatureToggle{"Key signature"};
+    juce::TextButton modesButton{"Show in..."}; // the modes the viewer is shown in (UserSettings::scoreViewerModes)
+    juce::Label offLabel;                       // shown instead of the score in the other modes
+    /** The current mode's bit (UserSettings::ScoreViewerMode) and its name. */
+    [[nodiscard]] auto currentViewerMode() const -> std::pair<int, juce::String>;
     leadsheet::LeadSheetRunner runner{leadsheet::liveTrackerParams()}; // steady model timing (Dec 5 2026)
     leadsheet::KeyTimeline keyTimeline;
     const ReductionTransformer *reduction = nullptr; // the reduction the run belongs to
@@ -91,7 +95,10 @@ private:
     std::vector<int32_t> open;                        // handed over, not yet released
     std::unordered_map<int32_t, size_t> rowIndex;     // noteId -> index in rows
     std::vector<leadsheet::NoteRow> rows;             // heard notes (onset <= now), cs relative to originCs
-    std::optional<int32_t> originCs;                  // the clock at tracker time 0 (1 s before the first note)
+    std::optional<int32_t> originCs;
+    // the chord key handed to the tracker, and every change of it in this run (replayed after a cut)
+    std::optional<leadsheet::chords::KeyContext> sentKey;
+    std::vector<std::pair<double, std::optional<leadsheet::chords::KeyContext>>> keyChanges;                  // the clock at tracker time 0 (1 s before the first note)
     int32_t lastNowCs = INT32_MIN;
     int32_t lastEndCs = 0;                            // latest note end heard (relative)
     std::vector<leadsheet::LeadSheetRunner::FutureNote> lastFuture; // the look-ahead last handed to the runner

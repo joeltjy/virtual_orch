@@ -40,13 +40,20 @@ public:
     auto noteOn(int64_t id, double onS, int pitch, int velocity) -> void;
     auto noteOff(int64_t id, double offS) -> void;
     auto advanceTo(double nowS) -> void;
+    /** The chord key from tS on (none: chords named without a key). */
+    auto setKey(double tS, std::optional<chords::KeyContext> key) -> void;
 
-    /** A generated note that has not been handed over as heard yet (seconds, as noteOn / noteOff). */
+    /**
+     * A generated note that has not been handed over as heard yet (seconds, as noteOn / noteOff). heldOnly: a note
+     * already handed over and still sounding; the look-ahead only takes its planned release (off), which the heard
+     * tracker gets once it is reached. Without it the look-ahead held such notes to its horizon (Dec 6 2026).
+     */
     struct FutureNote {
         int64_t id = 0;
         double on = 0.0, off = 0.0;
         int pitch = 60;
         int velocity = 64;
+        bool heldOnly = false;
     };
     /**
      * The look-ahead: replaces the future notes (empty: none). horizonS = how far the generation is known (the
@@ -75,7 +82,7 @@ public:
 
 private:
     struct Command {
-        enum class Kind { Reset, On, Off, Advance } kind;
+        enum class Kind { Reset, On, Off, Advance, Key } kind;
         int64_t id = 0;
         double t = 0.0;
         int pitch = 0;

@@ -767,8 +767,7 @@ private:
         if (visible != generationMarkerVisible) {
             generationMarkerVisible = visible;
             generationStartPending = visible;
-            if (! visible && session.outputPlayback.isThreadRunning() && ! session.isGenerationStopping())
-                session.stopGeneration();
+            session.midiInputProcess.setPedal(! visible, "Generation marker");
         }
         if (generationStartPending && ! session.isGenerationStopping()) {
             generationStartPending = false;

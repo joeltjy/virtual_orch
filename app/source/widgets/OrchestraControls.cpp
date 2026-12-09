@@ -311,6 +311,8 @@ private:
 };
 
 class OrchestraControls::TangiblePage final : public juce::Component, private juce::Timer {
+    enum VolumeMapping { slideVolume = 1, turnVolume, volumeOff };
+
 public:
     explicit TangiblePage(AppSession &sessionIn) : session(sessionIn) {
         camera.setTextWhenNothingSelected("Camera");
@@ -328,11 +330,16 @@ public:
         };
         cameraButton.setTitle("Start camera");
         cameraButton.setEnabled(false);
-        volumeMode.addItem("Slide", 1);
-        volumeMode.addItem("Turn", 2);
-        volumeMode.setSelectedId(1);
+        volumeMode.addItem("Off", volumeOff);
+        volumeMode.addItem("Slide", slideVolume);
+        volumeMode.addItem("Turn", turnVolume);
+        volumeMode.setSelectedId(volumeOff, juce::dontSendNotification);
+        volumeMode.onChange = [this] {
+            if (volumeMode.getSelectedId() == volumeOff)
+                Sympathetic::state().setPartLevel(~uint32_t{0}, 127);
+        };
         volumeMode.setTitle("Mapping Mode");
-        volumeMode.setTooltip("Mapping Mode: slide up or turn clockwise for louder. Shake once for short notes, repeatedly for tremolo, or move closer to accent new notes.");
+        volumeMode.setTooltip("Mapping Mode: Off resets part volumes to 100%. Slide up or turn clockwise for louder. Shake once for short notes, repeatedly for tremolo, or move closer to accent new notes.");
         prepareStatus(status);
         status.setMinimumHorizontalScale(0.75f);
         status.setFont(juce::Font(12.0f));
@@ -437,8 +444,9 @@ public:
         camera.setBounds(take(usable - startWidth - printWidth - mappingWidth));
         cameraButton.setBounds(take(startWidth));
         volumeMode.setBounds(take(mappingWidth));
-        volumeMode.changeItemText(1, mappingWidth >= 112 ? "Mapping: Slide" : "Slide");
-        volumeMode.changeItemText(2, mappingWidth >= 112 ? "Mapping: Turn" : "Turn");
+        volumeMode.changeItemText(volumeOff, mappingWidth >= 112 ? "Mapping: Off" : "Off");
+        volumeMode.changeItemText(slideVolume, mappingWidth >= 112 ? "Mapping: Slide" : "Slide");
+        volumeMode.changeItemText(turnVolume, mappingWidth >= 112 ? "Mapping: Turn" : "Turn");
         printButton.setBounds(toolbar);
         printButton.setButtonText(printWidth >= 91 ? "Print Markers" : "Print");
 
@@ -841,6 +849,7 @@ private:
         const auto previousSelection = gestures.tangibleSelection.load();
         MarkerSnapshot markerDetails;
         const auto handStatus = frame.getProperty("hand_status", {}).toString();
+        const auto mapping = volumeMode.getSelectedId();
 
         const auto markers = frame.getProperty("markers", {});
         if (const auto *array = markers.getArray()) {
@@ -861,7 +870,7 @@ private:
                 auto &previous = motion[static_cast<size_t>(id - 1)];
                 const int sample = marker.getProperty("sample", 0);
                 if (sample > previous.sample) {
-                    const bool turn = volumeMode.getSelectedId() == 2;
+                    const bool turn = mapping == turnVolume;
                     const auto size = static_cast<float>(marker.getProperty("size", 0.0));
                     const auto aspect = static_cast<float>(marker.getProperty("aspect", 1.0));
                     const bool frontFacing = aspect >= 0.85f;
@@ -877,7 +886,7 @@ private:
                     } else {
                         previous.angle = angle;
                     }
-                    if (! continuous || turn || previous.wasTurning != (turn && frontFacing)) {
+                    if (! continuous || mapping != slideVolume || previous.wasTurning) {
                         previous.volumeY = y;
                     } else if (std::abs(y - previous.volumeY) >= 0.015f) {
                         const float target = juce::jlimit(0.0f, 1.0f, (0.94f - y) / 0.88f);
